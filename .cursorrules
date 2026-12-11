@@ -1,0 +1,62 @@
+# Regras do projeto — Consultor Financeiro
+
+## Idioma
+
+- Código, variáveis e nomes técnicos em inglês.
+- Textos de interface, mensagens de erro e documentação em português do Brasil.
+- Commits em português imperativo (ex.: "adiciona validação de OTP").
+
+## Privacidade (inegociável)
+
+- Nunca enviar o arquivo bruto de extrato ao servidor. Parsing e sanitização acontecem no cliente.
+- O payload de importação contém apenas: `data`, `descricao_comercial_limpa`, `valor`,
+  `parcela_atual`, `parcela_total`, `categoria`, `flag_reembolsavel`.
+- Nunca logar CPF, CNPJ, cartão, agência, conta, IBAN, Pix, endereço ou contrato.
+- Toda descrição que chega ao servidor passa novamente pelo sanitizador.
+- Não usar `dangerouslySetInnerHTML` com conteúdo do usuário.
+
+## Segurança
+
+- Rotas mutantes exigem `guardRequest` (CSRF) e `requireApiUser`.
+- Toda query Prisma deve filtrar por `userId`.
+- Validação de entrada com Zod `.strict()`.
+- Senhas: bcrypt custo 12; nunca logar ou devolver hash.
+- Segredos sempre por variável de ambiente; nunca commitar `.env.local`.
+- Cookies: `HttpOnly`, `Secure` em produção, `SameSite=Strict`.
+
+## Arquitetura
+
+- App Router; componentes de servidor por padrão, `"use client"` apenas quando necessário.
+- Regras de negócio em `src/lib`; UI não acessa banco diretamente.
+- Repositório abstrai Prisma e modo demo; mantenha as duas implementações em paridade.
+- Tipos de domínio em `src/lib/types.ts`.
+- Componentes no padrão shadcn-style, sem dependências Radix.
+
+## Estilo
+
+- TypeScript estrito; evitar `any` (exceto mapeamento de Prisma já tipado como `any` no repository).
+- Tailwind com tokens do tema (`bg-card`, `text-muted-foreground`), não cores cruas.
+- Português nos textos, datas em `pt-BR`, moeda com `formatBRL`.
+- Componentes de UI reutilizáveis em `src/components/ui`.
+- Ícones com `lucide-react`.
+
+## Financeiro
+
+- Valores monetários com duas casas; arredondar apenas na borda.
+- Juros compostos mensais; documentar premissas em `docs/TECHNICAL_DOCS.md`.
+- Nunca apresentar estimativa como garantia.
+- Seed usa dados anonimizados de referência; não inserir PII real.
+
+## Docs-as-Code
+
+- Manual em `docs/USER_MANUAL.md`; doc técnica em `docs/TECHNICAL_DOCS.md`.
+- Blocos entre `<!-- BEGIN GENERATED -->` e `<!-- END GENERATED -->` são gerados por
+  `scripts/generate-docs.ts`; não editar manualmente.
+- Mudou comportamento? Atualize o manual e a doc técnica no mesmo PR.
+
+## Testes antes do PR
+
+```bash
+npm run typecheck
+npm run build
+```

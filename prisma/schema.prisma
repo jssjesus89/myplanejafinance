@@ -1,0 +1,268 @@
+// Prisma schema — PostgreSQL (Neon / Supabase)
+// Segurança: dados financeiros isolados por usuário; nenhuma PII bancária é armazenada.
+// RLS: aplique as políticas descritas em docs/TECHNICAL_DOCS.md no provedor.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum EmailTokenPurpose {
+  VERIFY_EMAIL
+  RESET_PASSWORD
+  TWO_FACTOR
+}
+
+enum CategoryKind {
+  INCOME
+  EXPENSE
+  BOTH
+}
+
+enum TransactionType {
+  INCOME
+  EXPENSE
+  REFUND
+  TRANSFER
+}
+
+enum ReimbursementStatus {
+  NONE
+  PENDING
+  RECEIVED
+  REJECTED
+}
+
+enum ImportSource {
+  MANUAL
+  CSV
+  OFX
+  PDF
+}
+
+enum DebtKind {
+  OVERDRAFT
+  VEHICLE
+  PAYROLL_LOAN
+  CREDIT_CARD
+  OTHER
+}
+
+model User {
+  id                  String    @id @default(cuid())
+  firstName           String
+  email               String    @unique
+  passwordHash        String
+  emailVerified       DateTime?
+  failedLoginAttempts Int       @default(0)
+  lockedUntil         DateTime?
+  passwordUpdatedAt   DateTime  @default(now())
+  sessionVersion      Int       @default(0)
+  twoFactorEnabled    Boolean   @default(false)
+  twoFactorSecret     String? // AES-256-GCM ciphertext
+  acceptedTermsAt     DateTime?
+  createdAt           DateTime  @default(now())
+  updatedAt           DateTime  @updatedAt
+
+  categories      Category[]
+  transactions    Transaction[]
+  accounts        Account[]
+  debts           Debt[]
+  recurring       RecurringExpense[]
+  refundPocket    RefundPocket?
+  emailTokens     EmailToken[]
+  passwordHistory PasswordHistory[]
+  recoveryCodes   RecoveryCode[]
+  merchantRules   MerchantRule[]
+  importBatches   ImportBatch[]
+  auditLogs       AuditLog[]
+
+  @@index([email])
+}
+
+model EmailToken {
+  id        String            @id @default(cuid())
+  userId    String
+  tokenHash String            @unique
+  otpHash   String
+  purpose   EmailTokenPurpose
+  expiresAt DateTime
+  usedAt    DateTime?
+  createdAt DateTime          @default(now())
+  user      User              @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, purpose])
+  @@index([expiresAt])
+}
+
+model PasswordHistory {
+  id           String   @id @default(cuid())
+  userId       String
+  passwordHash String
+  createdAt    DateTime @default(now())
+  user         User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, createdAt])
+}
+
+model RecoveryCode {
+  id        String    @id @default(cuid())
+  userId    String
+  codeHash  String // SHA-256(userId + código normalizado)
+  usedAt    DateTime?
+  createdAt DateTime  @default(now())
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, usedAt])
+}
+
+model Category {
+  id        String       @id @default(cuid())
+  userId    String
+  name      String
+  slug      String
+  color     String       @default("#64748b")
+  icon      String       @default("Wallet")
+  kind      CategoryKind @default(EXPENSE)
+  isDefault Boolean      @default(false)
+  createdAt DateTime     @default(now())
+  user      User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  transactions  Transaction[]
+  merchantRules MerchantRule[]
+  recurring     RecurringExpense[]
+
+  @@unique([userId, slug])
+  @@index([userId])
+}
+
+model Transaction {
+  id                 String              @id @default(cuid())
+  userId             String
+  type               TransactionType     @default(EXPENSE)
+  description        String
+  merchant           String?
+  amount             Decimal             @db.Decimal(14, 2)
+  occurredAt         DateTime            @default(now())
+  categoryId         String?
+  isReimbursable     Boolean             @default(false)
+  reimbursementStatus ReimbursementStatus @default(NONE)
+  installmentCurrent Int?
+  installmentTotal   Int?
+  source             ImportSource        @default(MANUAL)
+  cleanFingerprint   String? // SHA-256 de data+valor+descrição limpa (dedupe)
+  notesEncrypted     String? // AES-256-GCM
+  createdAt          DateTime            @default(now())
+  updatedAt          DateTime            @updatedAt
+  user               User                @relation(fields: [userId], references: [id], onDelete: Cascade)
+  category           Category?           @relation(fields: [categoryId], references: [id], onDelete: SetNull)
+
+  @@index([userId, occurredAt])
+  @@index([userId, categoryId])
+  @@index([userId, cleanFingerprint])
+}
+
+model Account {
+  id             String   @id @default(cuid())
+  userId         String
+  name           String   @default("Conta corrente")
+  kind           String   @default("checking")
+  balance        Decimal  @db.Decimal(14, 2) @default(0)
+  overdraftLimit Decimal? @db.Decimal(14, 2)
+  monthlyRate    Decimal  @db.Decimal(6, 4) @default(0.08)
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+  user           User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+}
+
+model Debt {
+  id                 String   @id @default(cuid())
+  userId             String
+  name               String
+  kind               DebtKind
+  outstandingBalance Decimal  @db.Decimal(14, 2)
+  payoffBalance      Decimal? @db.Decimal(14, 2)
+  onTimeBalance      Decimal? @db.Decimal(14, 2)
+  installmentAmount  Decimal? @db.Decimal(14, 2)
+  monthlyRate        Decimal  @db.Decimal(6, 4) // 0.0171 = 1,71% a.m.
+  totalInstallments  Int?
+  paidInstallments   Int      @default(0)
+  creditLimit        Decimal? @db.Decimal(14, 2)
+  isActive           Boolean  @default(true)
+  createdAt          DateTime @default(now())
+  updatedAt          DateTime @updatedAt
+  user               User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, isActive])
+}
+
+model RecurringExpense {
+  id         String   @id @default(cuid())
+  userId     String
+  name       String
+  amount     Decimal  @db.Decimal(14, 2)
+  frequency  String   @default("monthly")
+  alertLevel String   @default("review") // review | cut | keep
+  categoryId String?
+  isActive   Boolean  @default(true)
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  category   Category? @relation(fields: [categoryId], references: [id], onDelete: SetNull)
+
+  @@index([userId, isActive])
+}
+
+model RefundPocket {
+  id        String   @id @default(cuid())
+  userId    String   @unique
+  balance   Decimal  @db.Decimal(14, 2) @default(0)
+  updatedAt DateTime @updatedAt
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+model MerchantRule {
+  id           String   @id @default(cuid())
+  userId       String
+  merchantKey  String // nome comercial normalizado, sem PII
+  categoryId   String?
+  reimbursable Boolean  @default(false)
+  hits         Int      @default(1)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+  user         User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  category     Category? @relation(fields: [categoryId], references: [id], onDelete: SetNull)
+
+  @@unique([userId, merchantKey])
+  @@index([userId])
+}
+
+model ImportBatch {
+  id        String       @id @default(cuid())
+  userId    String
+  rows      Int
+  source    ImportSource
+  createdAt DateTime     @default(now())
+  user      User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, createdAt])
+}
+
+model AuditLog {
+  id        String   @id @default(cuid())
+  userId    String?
+  action    String
+  ipHash    String?
+  metadata  Json?
+  createdAt DateTime @default(now())
+  user      User?    @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  @@index([userId, createdAt])
+  @@index([action])
+}

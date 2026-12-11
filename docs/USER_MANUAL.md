@@ -1,0 +1,426 @@
+# Manual do Usuário — Consultor Financeiro
+
+> Versão 1.0 · Atualizado em dezembro de 2026
+>
+> Este manual é a fonte oficial de uso do produto. A página **Manual do usuário** dentro da aplicação
+> renderiza exatamente este arquivo.
+
+## Sumário
+
+1. [Visão geral](#1-visão-geral)
+2. [Primeiros passos](#2-primeiros-passos)
+3. [Segurança e privacidade](#3-segurança-e-privacidade)
+4. [Dashboard](#4-dashboard)
+5. [Lançamentos](#5-lançamentos)
+6. [Importação de extratos](#6-importação-de-extratos)
+7. [Reembolsos corporativos](#7-reembolsos-corporativos)
+8. [Câmbio e indicadores](#8-câmbio-e-indicadores)
+9. [Investimentos](#9-investimentos)
+10. [Simulador de amortização](#10-simulador-de-amortização)
+11. [Configurações de segurança](#11-configurações-de-segurança)
+12. [Perguntas frequentes](#12-perguntas-frequentes)
+13. [Solução de problemas](#13-solução-de-problemas)
+
+---
+
+## 1. Visão geral
+
+O **Consultor Financeiro** organiza a vida financeira pessoal em um único lugar: receitas, despesas,
+dívidas, patrimônio, câmbio e investimentos. O diferencial é a **privacidade por design**:
+
+- Extratos são lidos **100% no navegador**. O arquivo original nunca é enviado ao servidor.
+- Antes de qualquer envio, CPF, CNPJ, cartão, agência, conta, IBAN, chave Pix, endereço e número de
+  contrato são removidos por um motor de sanitização local.
+- O servidor recebe apenas o mínimo necessário: data, descrição comercial limpa, valor, parcela,
+  categoria e flag de reembolso.
+
+### O que você encontra em cada área
+
+| Área | Para que serve |
+| --- | --- |
+| Dashboard | Visão consolidada de patrimônio, dívidas, fluxo de caixa e comprometimento da renda. |
+| Lançamentos | Cadastro, edição e exclusão manual de receitas e despesas. |
+| Importar extrato | Leitura local de CSV, OFX e PDF com pré-visualização e selo de privacidade. |
+| Reembolsos | Controle do dinheiro corporativo e do cofre blindado de reembolsos. |
+| Câmbio | Cotação USD/BRL e EUR/BRL atualizada a cada 30 segundos + calculadora. |
+| Investimentos | Sugestões em três fases, comparação de produtos e taxa Selic/CDI. |
+| Simulador | Amortização inversa: descubra quanto abater para encurtar uma dívida. |
+| Segurança | Senha, 2FA e políticas ativas da conta. |
+| Manual | Esta documentação, sempre atualizada com o produto. |
+
+---
+
+## 2. Primeiros passos
+
+### 2.1 Criar a conta
+
+1. Acesse a página inicial e clique em **Criar conta**.
+2. Informe nome, e-mail e uma senha forte.
+3. Leia e aceite os termos de uso e a política de privacidade (LGPD).
+4. O sistema envia um link e um código OTP para o e-mail cadastrado.
+
+### 2.2 Verificar o e-mail
+
+- O acesso fica **totalmente bloqueado** até a verificação.
+- O link e o código têm validade de **24 horas**.
+- Se o e-mail não chegar, use **Reenviar verificação** na tela de confirmação.
+- Em ambiente de desenvolvimento, o token e o OTP aparecem na própria resposta da API para facilitar
+  os testes. Em produção eles só vão por e-mail.
+
+### 2.3 Entrar
+
+1. Informe e-mail e senha.
+2. Se o 2FA estiver ativo, digite o código de 6 dígitos do aplicativo autenticador.
+3. A sessão dura **exatamente 15 dias** e é renovada apenas em um novo login.
+
+### 2.4 Renovação obrigatória de senha
+
+A política de segurança exige uma nova senha a cada **15 dias**. Ao completar o prazo:
+
+- O dashboard e todas as APIs ficam bloqueados.
+- Você é conduzido à tela **Renovar senha**.
+- A nova senha não pode ser igual às **3 últimas** utilizadas.
+- Após a troca, todas as sessões antigas são invalidadas.
+
+### 2.5 Modo demonstração
+
+Quando `DATABASE_URL` não está configurada (ou `DEMO_MODE=true`), a aplicação roda com dados em memória:
+
+- Usuário: `demo@consultor.finance`
+- Senha: `Demo@12345`
+
+O modo demo é apenas para avaliação. Reiniciar o servidor restaura os dados de exemplo. Nenhuma
+informação é persistida.
+
+---
+
+## 3. Segurança e privacidade
+
+### 3.1 Proteções da conta
+
+| Controle | Como funciona |
+| --- | --- |
+| Senha | Hash bcrypt com custo 12; nunca armazenada em texto puro. |
+| Histórico | As 3 últimas senhas são comparadas para impedir reutilização. |
+| Sessão | JWT assinado em cookie `HttpOnly`, `Secure`, `SameSite=Strict`, com 15 dias. |
+| Rate limit | 5 tentativas de login; bloqueio temporário após exceder. |
+| E-mail | Verificação obrigatória com token + OTP de 24 horas. |
+| 2FA | TOTP opcional (Google Authenticator, Authy, 1Password). |
+| CSRF | Validação de `Origin` em todas as requisições mutantes. |
+| IDOR | Toda consulta e alteração é escopada pelo usuário autenticado. |
+| Criptografia | Campos sensíveis usam AES-256-GCM com chave dedicada. |
+
+### 3.2 LGPD
+
+- **Minimização:** o servidor não recebe o arquivo do extrato nem identificadores bancários.
+- **Finalidade:** os dados são usados apenas para gerar as análises que você vê.
+- **Transparência:** o selo de privacidade mostra exatamente o que foi removido e o que será enviado.
+- **Exclusão:** ao excluir a conta, os registros vinculados são removidos em cascata.
+- **Auditoria:** eventos sensíveis (login, troca de senha, 2FA) são registrados com IP em hash.
+
+### 3.3 Boas práticas recomendadas
+
+- Use uma senha única e um gerenciador de senhas.
+- Ative o 2FA em **Segurança**.
+- Não compartilhe o link de verificação de e-mail.
+- Evite usar redes públicas para importar extratos.
+- Revise os lançamentos marcados como reembolsáveis antes de confirmar.
+
+---
+
+## 4. Dashboard
+
+O dashboard reúne cinco indicadores principais:
+
+1. **Patrimônio líquido** — ativos (conta + cofre) menos dívidas ativas.
+2. **Dívida total** — soma dos saldos devedores.
+3. **Reembolsos pendentes** — valores corporativos ainda não recebidos.
+4. **Fluxo de caixa livre** — receitas menos despesas do mês.
+5. **Comprometimento da renda** — parcela da renda mensal comprometida com dívidas.
+
+### Gráficos
+
+- **Despesas por categoria:** distribuição do mês nas 9 categorias principais.
+- **Fluxo de caixa:** receitas, despesas e despesas de trabalho nos últimos meses.
+- **Curva da dívida:** projeção do saldo devedor com e sem amortização extra.
+
+### Blocos de apoio
+
+- **Dívidas ativas:** veículo, consignado, fatura de cartão e parcelas futuras.
+- **Despesas recorrentes:** seguros, assinaturas e doações, com nível de alerta.
+- **Reembolsos:** pendências e valores já recebidos.
+- **Últimos lançamentos:** tabela com categoria, valor e status.
+
+> Todos os valores são recalculados a cada lançamento. Use **Atualizar** no cabeçalho para recarregar.
+
+---
+
+## 5. Lançamentos
+
+### 5.1 Criar um lançamento
+
+1. Abra **Lançamentos** e clique em **Novo lançamento**.
+2. Escolha o tipo: receita, despesa, reembolso ou transferência.
+3. Preencha descrição, valor, data e categoria.
+4. Marque **Reembolsável** quando a despesa for corporativa.
+5. Se for parcelado, informe parcela atual e total.
+6. Salve.
+
+### 5.2 Editar e excluir
+
+- Clique no lançamento para editar.
+- Use o ícone de lixeira para excluir; a ação pede confirmação.
+- Lançamentos importados também podem ser corrigidos manualmente.
+
+### 5.3 Categorias
+
+As 9 categorias padrão são:
+
+1. Salário e Proventos
+2. Reembolsos Corporativos
+3. Manutenção carro
+4. Combustível
+5. Deslocamento Uber
+6. Refeição
+7. Alimentação
+8. Viagens e Hospedagem
+9. Saúde e Farmácia
+10. Seguros, Taxas e Assinaturas
+11. Compras e Outros
+
+Você pode criar categorias próprias em **Lançamentos → Categorias**.
+
+### 5.4 Regras de comerciante
+
+Ao corrigir a categoria de um lançamento, o sistema aprende a associação pelo nome comercial
+normalizado. Nas próximas importações, a regra é aplicada automaticamente. Ajuste ou remova regras em
+**Lançamentos → Regras**.
+
+---
+
+## 6. Importação de extratos
+
+### 6.1 Formatos suportados
+
+| Formato | Como é lido |
+| --- | --- |
+| CSV | Papaparse no navegador, com detecção de delimitador e colunas. |
+| OFX | Parser próprio para `STMTTRN`, com fallback para SGML. |
+| PDF | `pdfjs-dist` no navegador, extração de texto e reconhecimento de linhas. |
+
+### 6.2 Fluxo em quatro etapas
+
+1. **Selecionar arquivo** — o arquivo permanece na memória do navegador.
+2. **Sanitizar** — o motor remove PII e mostra o selo de privacidade.
+3. **Revisar** — confira data, descrição, valor, parcela e categoria sugerida.
+4. **Confirmar** — somente o payload sanitizado é enviado.
+
+### 6.3 O que é removido
+
+- CPF e CNPJ
+- Números de cartão
+- Agência e conta
+- IBAN
+- Chaves Pix (e-mail, telefone, CPF, aleatória)
+- Endereços
+- Números de contrato
+
+### 6.4 Selo de privacidade
+
+O selo exibe:
+
+- Quantidade de linhas processadas localmente.
+- Campos removidos por tipo.
+- Confirmação de que o arquivo original não foi enviado.
+- Hash do payload final.
+
+### 6.5 Deduplicação
+
+Cada linha gera uma impressão digital SHA-256 de `data + valor + descrição limpa`. Reimportar o mesmo
+extrato não duplica lançamentos.
+
+### 6.6 Categorização e reembolso automáticos
+
+- O dicionário de palavras-chave classifica a descrição limpa.
+- Corridas de Uber fora da Região Metropolitana de São Paulo são marcadas como reembolsáveis.
+- Regras de comerciante têm prioridade sobre o dicionário.
+
+---
+
+## 7. Reembolsos corporativos
+
+### 7.1 Conceito
+
+Despesas de trabalho saem do seu bolso e depois são ressarcidas pela empresa. O módulo separa esse
+dinheiro do seu patrimônio pessoal.
+
+### 7.2 Cofre blindado
+
+O **cofre** é um saldo separado que só recebe valores de reembolso confirmados. Ele não entra no fluxo
+de caixa pessoal até você decidir usá-lo.
+
+### 7.3 Fluxo
+
+1. Marque a despesa como reembolsável (manual ou automaticamente).
+2. O lançamento entra como **Pendente**.
+3. Ao receber o valor, clique em **Confirmar recebimento**.
+4. O valor é creditado no cofre e o status muda para **Recebido**.
+5. Se a empresa recusar, marque como **Rejeitado**.
+
+### 7.4 Ajuste manual do cofre
+
+Use **Ajustar saldo** para corrigir divergências. O valor é registrado e refletido no dashboard.
+
+---
+
+## 8. Câmbio e indicadores
+
+### 8.1 Cotações
+
+- USD/BRL e EUR/BRL via AwesomeAPI.
+- Atualização automática a cada **30 segundos** (SWR).
+- Em caso de indisponibilidade, o sistema usa uma cotação de referência e sinaliza a origem.
+
+### 8.2 Calculadora
+
+Converta valores entre BRL, USD e EUR nos dois sentidos. O resultado usa a cotação de compra ou venda
+conforme a operação escolhida.
+
+### 8.3 Indicadores
+
+- **Selic** e **CDI** são consultados no Banco Central.
+- Quando a API está indisponível, valores de referência são exibidos com aviso.
+- As taxas mensais são calculadas a partir das anuais para comparação com dívidas e investimentos.
+
+---
+
+## 9. Investimentos
+
+O motor de sugestões trabalha em **três fases**, sempre priorizando segurança e liquidez:
+
+### Fase 1 — Reserva de emergência
+
+- Objetivo: cobrir de 3 a 6 meses de despesas.
+- Produtos: Tesouro Selic, CDB de liquidez diária, fundo DI.
+- Foco: liquidez e baixo risco.
+
+### Fase 2 — Quitação de dívidas caras
+
+- Compare a taxa da dívida com o retorno líquido do investimento.
+- Dívidas acima do CDI costumam compensar quitação antecipada.
+- O simulador mostra o efeito de cada aporte.
+
+### Fase 3 — Construção de patrimônio
+
+- Produtos de médio e longo prazo.
+- Diversificação entre renda fixa e variável.
+- Comparação de rentabilidade mensal e anual.
+
+### Comparação de produtos
+
+Cada produto exibe liquidez, risco, retorno mensal/anual esperado e observação tributária. As
+estimativas são educativas e não constituem recomendação de investimento.
+
+---
+
+## 10. Simulador de amortização
+
+### 10.1 Objetivo
+
+Responder: **quanto preciso abater para quitar a dívida em menos tempo?**
+
+### 10.2 Como usar
+
+1. Selecione a dívida (veículo, consignado, cartão etc.).
+2. Informe o valor do aporte extra.
+3. Escolha entre reduzir prazo ou reduzir parcela.
+4. Veja o gráfico com o saldo projetado e a economia de juros.
+
+### 10.3 Amortização inversa
+
+O modo inverso calcula o aporte necessário para atingir um prazo-alvo. Exemplo: quitar o veículo em 12
+meses em vez dos 22 restantes.
+
+### 10.4 Premissas
+
+- Juros compostos mensais.
+- Parcelas fixas (tabela Price).
+- Sem tarifas ou seguros adicionais.
+- Resultados são estimativas; confirme com o credor.
+
+---
+
+## 11. Configurações de segurança
+
+Em **Segurança** você encontra:
+
+- Status de verificação do e-mail.
+- Idade da senha e dias restantes até a expiração.
+- Status do 2FA.
+- Informações da sessão.
+
+### 11.1 Alterar senha
+
+1. Informe a senha atual.
+2. Digite a nova senha e confirme.
+3. O medidor mostra força, entropia e requisitos.
+4. Ao salvar, todas as sessões antigas são invalidadas.
+
+### 11.2 Ativar 2FA
+
+1. Clique em **Configurar 2FA**.
+2. Copie a chave secreta ou importe a URI no autenticador.
+3. Digite o código de 6 dígitos.
+4. Confirme. O 2FA passa a ser exigido no próximo login.
+
+### 11.3 Desativar 2FA
+
+Informe a senha atual e confirme. Recomenda-se manter o 2FA ativo.
+
+---
+
+## 12. Perguntas frequentes
+
+**O arquivo do meu extrato é enviado para algum servidor?**
+Não. A leitura e a sanitização acontecem no navegador. Apenas o payload limpo é enviado.
+
+**O que acontece se eu fechar o navegador durante a importação?**
+Nada é salvo até a confirmação. Reabra e importe novamente.
+
+**Por que minha senha expira a cada 15 dias?**
+É uma política de segurança do produto. Você pode antecipar a troca a qualquer momento.
+
+**Posso usar o mesmo e-mail em duas contas?**
+Não. O e-mail é único por conta.
+
+**O modo demonstração salva meus dados?**
+Não. Os dados ficam em memória e são restaurados ao reiniciar.
+
+**Os valores de investimento são garantidos?**
+Não. São estimativas educativas baseadas em taxas de referência.
+
+**Como excluo minha conta?**
+Solicite a exclusão em **Segurança** ou pelo canal de suporte. Os dados vinculados são removidos.
+
+---
+
+## 13. Solução de problemas
+
+| Sintoma | Causa provável | Solução |
+| --- | --- | --- |
+| Não recebo o e-mail de verificação | Spam, e-mail incorreto ou provedor lento | Verifique spam e use **Reenviar verificação**. |
+| Login bloqueado | 5 tentativas inválidas | Aguarde o bloqueio temporário ou redefina a senha. |
+| “Senha expirou” | 15 dias desde a última troca | Renove a senha na tela indicada. |
+| Importação não encontra transações | Layout de arquivo não reconhecido | Confira o formato e tente CSV exportado pelo banco. |
+| Cotação indisponível | API externa fora do ar | O sistema usa fallback e sinaliza a origem. |
+| PDF sem texto | Documento escaneado (imagem) | Use CSV/OFX ou um PDF com texto selecionável. |
+| Erro de CSRF | Origem diferente do domínio da aplicação | Acesse pelo domínio oficial e recarregue. |
+
+---
+
+## Suporte
+
+- Consulte também `docs/TECHNICAL_DOCS.md` para detalhes de arquitetura.
+- Abra uma issue no repositório do projeto.
+- Em caso de incidente de segurança, envie e-mail para `security@myplanejafinance.com.br`
+  ou siga o canal descrito em `SECURITY.md`.

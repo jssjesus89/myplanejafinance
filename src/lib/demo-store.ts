@@ -1,0 +1,77 @@
+import { randomUUID } from "node:crypto";
+import { buildDemoSeed, type DemoState, type DemoUserRecord } from "@/lib/demo-data";
+import type { AppUser } from "@/lib/types";
+
+const globalForDemo = globalThis as unknown as {
+  __consultorDemoState?: DemoState;
+  __consultorDemoSeed?: Promise<DemoState>;
+};
+
+export async function getDemoState(): Promise<DemoState> {
+  if (!globalForDemo.__consultorDemoState) {
+    if (!globalForDemo.__consultorDemoSeed) {
+      globalForDemo.__consultorDemoSeed = buildDemoSeed();
+    }
+    globalForDemo.__consultorDemoState = await globalForDemo.__consultorDemoSeed;
+  }
+  return globalForDemo.__consultorDemoState;
+}
+
+export function resetDemoState() {
+  globalForDemo.__consultorDemoState = undefined;
+  globalForDemo.__consultorDemoSeed = undefined;
+}
+
+export function toAppUser(user: DemoUserRecord): AppUser {
+  return {
+    id: user.id,
+    firstName: user.firstName,
+    email: user.email,
+    emailVerified: user.emailVerified,
+    passwordUpdatedAt: user.passwordUpdatedAt,
+    twoFactorEnabled: user.twoFactorEnabled,
+    createdAt: user.createdAt,
+  };
+}
+
+export async function findDemoUserByEmail(email: string) {
+  const state = await getDemoState();
+  return state.users.find((u) => u.email.toLowerCase() === email.toLowerCase()) ?? null;
+}
+
+export async function findDemoUserById(id: string) {
+  const state = await getDemoState();
+  return state.users.find((u) => u.id === id) ?? null;
+}
+
+export async function createDemoUser(data: {
+  firstName: string;
+  email: string;
+  passwordHash: string;
+}) {
+  const state = await getDemoState();
+  const now = new Date().toISOString();
+  const user: DemoUserRecord = {
+    id: `user-${randomUUID()}`,
+    firstName: data.firstName,
+    email: data.email.toLowerCase(),
+    passwordHash: data.passwordHash,
+    emailVerified: null,
+    failedLoginAttempts: 0,
+    lockedUntil: null,
+    passwordUpdatedAt: now,
+    sessionVersion: 1,
+    twoFactorEnabled: false,
+    twoFactorSecret: null,
+    createdAt: now,
+  };
+  state.users.push(user);
+  state.refundPockets.set(user.id, 0);
+  state.passwordHistory.push({
+    id: `pwd-${randomUUID()}`,
+    userId: user.id,
+    passwordHash: data.passwordHash,
+    createdAt: now,
+  });
+  return user;
+}

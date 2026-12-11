@@ -1,0 +1,1140 @@
+import { randomUUID } from "node:crypto";
+import { DEFAULT_CATEGORIES, MONTHLY_REFERENCE } from "@/lib/constants";
+import { decryptSensitive, encryptSensitive } from "@/lib/crypto";
+import {
+  buildCashflowSeries,
+  buildCategoryBreakdown,
+  buildDebtCurve,
+  computeMetrics,
+} from "@/lib/finance";
+import { env } from "@/lib/env";
+import { getPrisma } from "@/lib/prisma";
+import {
+  createDemoUser,
+  findDemoUserByEmail,
+  findDemoUserById,
+  getDemoState,
+  toAppUser,
+} from "@/lib/demo-store";
+import type {
+  Account,
+  AppUser,
+  Category,
+  DashboardData,
+  Debt,
+  ImportSource,
+  RecurringExpense,
+  ReimbursementStatus,
+  Transaction,
+  TransactionType,
+} from "@/lib/types";
+import { normalizeText } from "@/lib/utils";
+
+export const isDemoMode = () => env.demoMode;
+
+export type UserRecord = AppUser & {
+  passwordHash: string;
+  failedLoginAttempts: number;
+  lockedUntil: string | null;
+  sessionVersion: number;
+  twoFactorSecret: string | null;
+};
+
+function db() {
+  const client = getPrisma();
+  if (!client) {
+    throw new Error("Banco de dados não configurado. Defina DATABASE_URL ou use DEMO_MODE=true.");
+  }
+  return client;
+}
+
+const n = (value: unknown) => Number(value ?? 0);
+const iso = (value: Date | string | null | undefined) =>
+  value ? (typeof value === "string" ? value : value.toISOString()) : null;
+
+function mapPrismaUser(user: any): UserRecord {
+  return {
+    id: user.id,
+    firstName: user.firstName,
+    email: user.email,
+    emailVerified: iso(user.emailVerified),
+    passwordUpdatedAt: iso(user.passwordUpdatedAt) ?? new Date().toISOString(),
+    twoFactorEnabled: Boolean(user.twoFactorEnabled),
+    createdAt: iso(user.createdAt) ?? new Date().toISOString(),
+    passwordHash: user.passwordHash,
+    failedLoginAttempts: user.failedLoginAttempts ?? 0,
+    lockedUntil: iso(user.lockedUntil),
+    sessionVersion: user.sessionVersion ?? 1,
+    twoFactorSecret: user.twoFactorSecret ?? null,
+  };
+}
+
+function mapDemoUser(user: any): UserRecord {
+  return {
+    ...toAppUser(user),
+    passwordHash: user.passwordHash,
+    failedLoginAttempts: user.failedLoginAttempts ?? 0,
+    lockedUntil: user.lockedUntil ?? null,
+    sessionVersion: user.sessionVersion ?? 1,
+    twoFactorSecret: user.twoFactorSecret ?? null,
+  };
+}
+
+function mapCategory(category: any): Category {
+  return {
+    id: category.id,
+    name: category.name,
+    slug: category.slug,
+    color: category.color,
+    icon: category.icon,
+    kind: category.kind,
+    isDefault: Boolean(category.isDefault),
+  };
+}
+
+function mapTransaction(tx: any): Transaction {
+  return {
+    id: tx.id,
+    type: tx.type,
+    description: tx.description,
+    merchant: tx.merchant ?? null,
+    amount: n(tx.amount),
+    occurredAt: iso(tx.occurredAt) ?? new Date().toISOString(),
+    categoryId: tx.categoryId ?? null,
+    category: tx.category ? mapCategory(tx.category) : null,
+    isReimbursable: Boolean(tx.isReimbursable),
+    reimbursementStatus: tx.reimbursementStatus ?? "NONE",
+    installmentCurrent: tx.installmentCurrent ?? null,
+    installmentTotal: tx.installmentTotal ?? null,
+    source: tx.source ?? "MANUAL",
+    notes: tx.notesEncrypted ? decryptSensitive(tx.notesEncrypted) : tx.notes ?? null,
+    createdAt: iso(tx.createdAt) ?? new Date().toISOString(),
+  };
+}
+
+function mapDebt(debt: any): Debt {
+  return {
+    id: debt.id,
+    name: debt.name,
+    kind: debt.kind,
+    outstandingBalance: n(debt.outstandingBalance),
+    payoffBalance: debt.payoffBalance == null ? null : n(debt.payoffBalance),
+    onTimeBalance: debt.onTimeBalance == null ? null : n(debt.onTimeBalance),
+    installmentAmount: debt.installmentAmount == null ? null : n(debt.installmentAmount),
+    monthlyRate: n(debt.monthlyRate),
+    totalInstallments: debt.totalInstallments ?? null,
+    paidInstallments: debt.paidInstallments ?? 0,
+    creditLimit: debt.creditLimit == null ? null : n(debt.creditLimit),
+    isActive: Boolean(debt.isActive),
+  };
+}
+
+function mapAccount(account: any): Account {
+  return {
+    id: account.id,
+    name: account.name,
+    kind: account.kind,
+    balance: n(account.balance),
+    overdraftLimit: account.overdraftLimit == null ? null : n(account.overdraftLimit),
+    monthlyRate: n(account.monthlyRate),
+  };
+}
+
+function mapRecurring(item: any): RecurringExpense {
+  return {
+    id: item.id,
+    name: item.name,
+    amount: n(item.amount),
+    frequency: item.frequency,
+    alertLevel: item.alertLevel,
+    categoryId: item.categoryId ?? null,
+    isActive: Boolean(item.isActive),
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Usuários e autenticação
+// ---------------------------------------------------------------------------
+
+export async function findUserByEmail(email: string): Promise<UserRecord | null> {
+  if (isDemoMode()) {
+    const user = await findDemoUserByEmail(email);
+    return user ? mapDemoUser(user) : null;
+  }
+  const user = await db().user.findUnique({ where: { email: email.toLowerCase() } });
+  return user ? mapPrismaUser(user) : null;
+}
+
+export async function findUserById(id: string): Promise<UserRecord | null> {
+  if (isDemoMode()) {
+    const user = await findDemoUserById(id);
+    return user ? mapDemoUser(user) : null;
+  }
+  const user = await db().user.findUnique({ where: { id } });
+  return user ? mapPrismaUser(user) : null;
+}
+
+export async function createUser(data: {
+  firstName: string;
+  email: string;
+  passwordHash: string;
+}): Promise<UserRecord> {
+  if (isDemoMode()) {
+    const user = await createDemoUser(data);
+    return mapDemoUser(user);
+  }
+  const user = await db().user.create({
+    data: {
+      firstName: data.firstName,
+      email: data.email.toLowerCase(),
+      passwordHash: data.passwordHash,
+      passwordHistory: { create: { passwordHash: data.passwordHash } },
+    },
+  });
+  return mapPrismaUser(user);
+}
+
+export async function verifyUserEmail(userId: string) {
+  if (isDemoMode()) {
+    const state = await getDemoState();
+    const user = state.users.find((u) => u.id === userId);
+    if (user) user.emailVerified = new Date().toISOString();
+    return;
+  }
+  await db().user.update({ where: { id: userId }, data: { emailVerified: new Date() } });
+}
+
+export async function markLoginFailure(userId: string) {
+  const now = new Date();
+  if (isDemoMode()) {
+    const state = await getDemoState();
+    const user = state.users.find((u) => u.id === userId);
+    if (!user) return { attempts: 0, lockedUntil: null };
+    user.failedLoginAttempts += 1;
+    if (user.failedLoginAttempts >= 5) {
+      user.lockedUntil = new Date(now.getTime() + 15 * 60_000).toISOString();
+    }
+    return { attempts: user.failedLoginAttempts, lockedUntil: user.lockedUntil };
+  }
+  const user = await db().user.findUnique({ where: { id: userId } });
+  if (!user) return { attempts: 0, lockedUntil: null };
+  const attempts = user.failedLoginAttempts + 1;
+  const lockedUntil = attempts >= 5 ? new Date(now.getTime() + 15 * 60_000) : null;
+  await db().user.update({
+    where: { id: userId },
+    data: { failedLoginAttempts: attempts, lockedUntil },
+  });
+  return { attempts, lockedUntil: lockedUntil?.toISOString() ?? null };
+}
+
+export async function clearLoginFailures(userId: string) {
+  if (isDemoMode()) {
+    const state = await getDemoState();
+    const user = state.users.find((u) => u.id === userId);
+    if (user) {
+      user.failedLoginAttempts = 0;
+      user.lockedUntil = null;
+    }
+    return;
+  }
+  await db().user.update({
+    where: { id: userId },
+    data: { failedLoginAttempts: 0, lockedUntil: null },
+  });
+}
+
+export async function getRecentPasswordHashes(userId: string, limit = 3): Promise<string[]> {
+  if (isDemoMode()) {
+    const state = await getDemoState();
+    const user = state.users.find((u) => u.id === userId);
+    const history = state.passwordHistory
+      .filter((p) => p.userId === userId)
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+      .slice(0, limit)
+      .map((p) => p.passwordHash);
+    return user ? [user.passwordHash, ...history].slice(0, limit) : history;
+  }
+  const user = await db().user.findUnique({ where: { id: userId } });
+  const history = await db().passwordHistory.findMany({
+    where: { userId },
+    orderBy: { createdAt: "desc" },
+    take: limit,
+  });
+  return [user?.passwordHash, ...history.map((h: any) => h.passwordHash)]
+    .filter(Boolean)
+    .slice(0, limit) as string[];
+}
+
+export async function updateUserPassword(userId: string, passwordHash: string) {
+  if (isDemoMode()) {
+    const state = await getDemoState();
+    const user = state.users.find((u) => u.id === userId);
+    if (!user) return;
+    user.passwordHash = passwordHash;
+    user.passwordUpdatedAt = new Date().toISOString();
+    user.sessionVersion += 1;
+    user.failedLoginAttempts = 0;
+    user.lockedUntil = null;
+    state.passwordHistory.push({
+      id: `pwd-${randomUUID()}`,
+      userId,
+      passwordHash,
+      createdAt: new Date().toISOString(),
+    });
+    return;
+  }
+  await db().$transaction(async (tx: any) => {
+    await tx.user.update({
+      where: { id: userId },
+      data: {
+        passwordHash,
+        passwordUpdatedAt: new Date(),
+        sessionVersion: { increment: 1 },
+        failedLoginAttempts: 0,
+        lockedUntil: null,
+      },
+    });
+    await tx.passwordHistory.create({ data: { userId, passwordHash } });
+    const old = await tx.passwordHistory.findMany({
+      where: { userId },
+      orderBy: { createdAt: "desc" },
+      skip: 10,
+      select: { id: true },
+    });
+    if (old.length) {
+      await tx.passwordHistory.deleteMany({ where: { id: { in: old.map((o: any) => o.id) } } });
+    }
+  });
+}
+
+export async function bumpSessionVersion(userId: string): Promise<number> {
+  if (isDemoMode()) {
+    const state = await getDemoState();
+    const user = state.users.find((u) => u.id === userId);
+    if (!user) return 0;
+    user.sessionVersion += 1;
+    return user.sessionVersion;
+  }
+  const user = await db().user.update({
+    where: { id: userId },
+    data: { sessionVersion: { increment: 1 } },
+  });
+  return user.sessionVersion;
+}
+
+export async function deleteUserAccount(userId: string): Promise<void> {
+  if (isDemoMode()) {
+    const state = await getDemoState();
+    // O modo demo é um sandbox de usuário único: limpar os dados equivale a
+    // excluir a conta e o seed é reconstruído no próximo acesso.
+    state.users = state.users.filter((u) => u.id !== userId);
+    state.categories = [];
+    state.transactions = [];
+    state.accounts = [];
+    state.debts = [];
+    state.recurring = [];
+    state.refundPockets.clear();
+    state.merchantRules = [];
+    state.importBatches = [];
+    state.tokens = [];
+    state.passwordHistory = [];
+    state.recoveryCodes = [];
+    state.auditLogs = state.auditLogs.map((log) =>
+      log.userId === userId ? { ...log, userId: null, metadata: null } : log,
+    );
+    return;
+  }
+  await db().user.delete({ where: { id: userId } });
+}
+
+export async function replaceRecoveryCodes(userId: string, codeHashes: string[]) {
+  if (isDemoMode()) {
+    const state = await getDemoState();
+    state.recoveryCodes = state.recoveryCodes.filter((code) => code.userId !== userId);
+    const now = new Date().toISOString();
+    state.recoveryCodes.push(
+      ...codeHashes.map((codeHash) => ({
+        id: `rc-${randomUUID()}`,
+        userId,
+        codeHash,
+        usedAt: null,
+        createdAt: now,
+      })),
+    );
+    return;
+  }
+  await db().$transaction(async (tx: any) => {
+    await tx.recoveryCode.deleteMany({ where: { userId } });
+    await tx.recoveryCode.createMany({
+      data: codeHashes.map((codeHash) => ({ userId, codeHash })),
+    });
+  });
+}
+
+export async function countUnusedRecoveryCodes(userId: string): Promise<number> {
+  if (isDemoMode()) {
+    const state = await getDemoState();
+    return state.recoveryCodes.filter((code) => code.userId === userId && !code.usedAt).length;
+  }
+  return db().recoveryCode.count({ where: { userId, usedAt: null } });
+}
+
+export async function consumeRecoveryCode(userId: string, codeHash: string): Promise<boolean> {
+  if (isDemoMode()) {
+    const state = await getDemoState();
+    const code = state.recoveryCodes.find(
+      (item) => item.userId === userId && item.codeHash === codeHash && !item.usedAt,
+    );
+    if (!code) return false;
+    code.usedAt = new Date().toISOString();
+    return true;
+  }
+  const code = await db().recoveryCode.findFirst({
+    where: { userId, codeHash, usedAt: null },
+  });
+  if (!code) return false;
+  await db().recoveryCode.update({ where: { id: code.id }, data: { usedAt: new Date() } });
+  return true;
+}
+
+export async function clearRecoveryCodes(userId: string) {
+  if (isDemoMode()) {
+    const state = await getDemoState();
+    state.recoveryCodes = state.recoveryCodes.filter((code) => code.userId !== userId);
+    return;
+  }
+  await db().recoveryCode.deleteMany({ where: { userId } });
+}
+
+export async function setTwoFactor(userId: string, enabled: boolean, encryptedSecret: string | null) {
+  if (isDemoMode()) {
+    const state = await getDemoState();
+    const user = state.users.find((u) => u.id === userId);
+    if (user) {
+      user.twoFactorEnabled = enabled;
+      user.twoFactorSecret = encryptedSecret;
+    }
+    return;
+  }
+  await db().user.update({
+    where: { id: userId },
+    data: { twoFactorEnabled: enabled, twoFactorSecret: encryptedSecret },
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Tokens de e-mail / OTP
+// ---------------------------------------------------------------------------
+
+export async function createEmailToken(data: {
+  userId: string;
+  tokenHash: string;
+  otpHash: string;
+  purpose: "VERIFY_EMAIL" | "RESET_PASSWORD" | "TWO_FACTOR";
+  expiresAt: Date;
+}) {
+  if (isDemoMode()) {
+    const state = await getDemoState();
+    state.tokens.push({
+      id: `tok-${randomUUID()}`,
+      userId: data.userId,
+      tokenHash: data.tokenHash,
+      otpHash: data.otpHash,
+      purpose: data.purpose,
+      expiresAt: data.expiresAt.toISOString(),
+      usedAt: null,
+    });
+    return;
+  }
+  await db().emailToken.create({
+    data: {
+      userId: data.userId,
+      tokenHash: data.tokenHash,
+      otpHash: data.otpHash,
+      purpose: data.purpose as any,
+      expiresAt: data.expiresAt,
+    },
+  });
+}
+
+export async function consumeEmailToken(tokenHash: string, purpose: "VERIFY_EMAIL" | "RESET_PASSWORD") {
+  if (isDemoMode()) {
+    const state = await getDemoState();
+    const token = state.tokens.find(
+      (t) =>
+        t.tokenHash === tokenHash &&
+        t.purpose === purpose &&
+        !t.usedAt &&
+        new Date(t.expiresAt).getTime() > Date.now(),
+    );
+    if (!token) return null;
+    token.usedAt = new Date().toISOString();
+    return { userId: token.userId };
+  }
+  const token = await db().emailToken.findUnique({ where: { tokenHash } });
+  if (!token || token.usedAt || token.purpose !== purpose || token.expiresAt.getTime() < Date.now()) {
+    return null;
+  }
+  await db().emailToken.update({ where: { id: token.id }, data: { usedAt: new Date() } });
+  return { userId: token.userId };
+}
+
+export async function consumeEmailOtp(
+  userId: string,
+  otpHash: string,
+  purpose: "VERIFY_EMAIL" | "RESET_PASSWORD",
+) {
+  if (isDemoMode()) {
+    const state = await getDemoState();
+    const token = state.tokens
+      .filter(
+        (t) =>
+          t.userId === userId &&
+          t.purpose === purpose &&
+          !t.usedAt &&
+          new Date(t.expiresAt).getTime() > Date.now(),
+      )
+      .sort((a, b) => b.expiresAt.localeCompare(a.expiresAt))
+      .find((t) => t.otpHash === otpHash);
+    if (!token) return false;
+    token.usedAt = new Date().toISOString();
+    return true;
+  }
+  const token = await db().emailToken.findFirst({
+    where: {
+      userId,
+      purpose: purpose as any,
+      otpHash,
+      usedAt: null,
+      expiresAt: { gt: new Date() },
+    },
+    orderBy: { createdAt: "desc" },
+  });
+  if (!token) return false;
+  await db().emailToken.update({ where: { id: token.id }, data: { usedAt: new Date() } });
+  return true;
+}
+
+// ---------------------------------------------------------------------------
+// Provisionamento do template financeiro (após validação de e-mail)
+// ---------------------------------------------------------------------------
+
+export async function provisionUserData(userId: string) {
+  if (isDemoMode()) return; // dataset compartilhado de demonstração
+  const client = db();
+  const existing = await client.category.count({ where: { userId } });
+  if (existing > 0) return;
+
+  await client.$transaction(async (tx: any) => {
+    const categoryIds = new Map<string, string>();
+    for (const category of DEFAULT_CATEGORIES) {
+      const created = await tx.category.create({
+        data: {
+          userId,
+          name: category.name,
+          slug: category.slug,
+          color: category.color,
+          icon: category.icon,
+          kind: (category.kind ?? "EXPENSE") as any,
+          isDefault: true,
+        },
+      });
+      categoryIds.set(category.slug, created.id);
+    }
+
+    await tx.account.create({
+      data: {
+        userId,
+        name: "Conta corrente",
+        kind: "checking",
+        balance: MONTHLY_REFERENCE.overdraftBalance,
+        overdraftLimit: MONTHLY_REFERENCE.overdraftLimit,
+        monthlyRate: MONTHLY_REFERENCE.overdraftMonthlyRate,
+      },
+    });
+
+    await tx.debt.createMany({
+      data: [
+        {
+          userId,
+          name: "Financiamento veicular (hatch compacto)",
+          kind: "VEHICLE" as any,
+          outstandingBalance: MONTHLY_REFERENCE.vehiclePayoff,
+          payoffBalance: MONTHLY_REFERENCE.vehiclePayoff,
+          onTimeBalance: MONTHLY_REFERENCE.vehicleOnTime,
+          installmentAmount: MONTHLY_REFERENCE.vehicleInstallment,
+          monthlyRate: MONTHLY_REFERENCE.vehicleRate,
+          totalInstallments: MONTHLY_REFERENCE.vehicleTotal,
+          paidInstallments: MONTHLY_REFERENCE.vehiclePaid,
+        },
+        {
+          userId,
+          name: "Empréstimo consignado CLT",
+          kind: "PAYROLL_LOAN" as any,
+          outstandingBalance: 24300,
+          payoffBalance: 24300,
+          onTimeBalance: MONTHLY_REFERENCE.payrollMax,
+          installmentAmount: 620,
+          monthlyRate: MONTHLY_REFERENCE.payrollRateMax,
+          totalInstallments: 48,
+          paidInstallments: 12,
+        },
+        {
+          userId,
+          name: "Cartão de crédito — fatura atual",
+          kind: "CREDIT_CARD" as any,
+          outstandingBalance: MONTHLY_REFERENCE.cardInvoice,
+          payoffBalance: MONTHLY_REFERENCE.cardInvoice,
+          installmentAmount: MONTHLY_REFERENCE.cardInvoice,
+          monthlyRate: 0.149,
+        },
+        {
+          userId,
+          name: "Parcelas futuras cartão (4 meses)",
+          kind: "CREDIT_CARD" as any,
+          outstandingBalance: MONTHLY_REFERENCE.futureInstallments,
+          payoffBalance: MONTHLY_REFERENCE.futureInstallments,
+          installmentAmount: 349.36,
+          monthlyRate: 0.03,
+          totalInstallments: 4,
+        },
+      ],
+    });
+
+    await tx.recurringExpense.createMany({
+      data: [
+        {
+          userId,
+          name: "Seguros bancários",
+          amount: MONTHLY_REFERENCE.insurance,
+          alertLevel: "cut",
+          categoryId: categoryIds.get("seguros-taxas-assinaturas"),
+        },
+        {
+          userId,
+          name: "Doações recorrentes",
+          amount: MONTHLY_REFERENCE.donations,
+          alertLevel: "review",
+          categoryId: categoryIds.get("seguros-taxas-assinaturas"),
+        },
+      ],
+    });
+
+    await tx.refundPocket.create({ data: { userId, balance: 0 } });
+
+    await tx.merchantRule.createMany({
+      data: [
+        {
+          userId,
+          merchantKey: "uber",
+          categoryId: categoryIds.get("deslocamento-uber"),
+          reimbursable: true,
+        },
+        {
+          userId,
+          merchantKey: "posto shell",
+          categoryId: categoryIds.get("combustivel"),
+          reimbursable: false,
+        },
+      ],
+    });
+
+    const now = new Date();
+    const atDay = (day: number) =>
+      new Date(now.getFullYear(), now.getMonth(), Math.min(day, Math.max(1, now.getDate())), 12, 0, 0);
+
+    const template = [
+      { type: "INCOME" as const, description: "Salário base — empregador principal", merchant: "Empregador Principal", amount: MONTHLY_REFERENCE.salary, day: 5, slug: "salario" },
+      { type: "INCOME" as const, description: "Adiantamento quinzenal", merchant: "Empregador Principal", amount: MONTHLY_REFERENCE.biweeklyAdvance, day: 20, slug: "salario" },
+      { type: "EXPENSE" as const, description: "Parcela financiamento veicular", merchant: "Banco Financiador", amount: MONTHLY_REFERENCE.vehicleInstallment, day: 10, slug: "manutencao-carro" },
+      { type: "EXPENSE" as const, description: "Pagamento fatura cartão de crédito", merchant: "Cartão de Crédito", amount: MONTHLY_REFERENCE.cardInvoice, day: 12, slug: "compras-outros" },
+      { type: "EXPENSE" as const, description: "Uber — deslocamento a trabalho", merchant: "Uber", amount: 192, day: 6, slug: "deslocamento-uber", reimbursable: true },
+      { type: "EXPENSE" as const, description: "Posto Shell — combustível", merchant: "Posto Shell", amount: 486, day: 3, slug: "combustivel" },
+      { type: "EXPENSE" as const, description: "Supermercado Carrefour", merchant: "Carrefour", amount: 968, day: 7, slug: "alimentacao" },
+      { type: "EXPENSE" as const, description: "Restaurante e delivery", merchant: "Restaurante", amount: 562, day: 9, slug: "refeicao" },
+      { type: "EXPENSE" as const, description: "Seguro bancário — débito recorrente", merchant: "Seguros Banco", amount: MONTHLY_REFERENCE.insurance, day: 15, slug: "seguros-taxas-assinaturas" },
+      { type: "EXPENSE" as const, description: "Doação recorrente", merchant: "ONG", amount: MONTHLY_REFERENCE.donations, day: 16, slug: "seguros-taxas-assinaturas" },
+    ];
+
+    for (const item of template) {
+      await tx.transaction.create({
+        data: {
+          userId,
+          type: item.type as any,
+          description: item.description,
+          merchant: item.merchant,
+          amount: item.amount,
+          occurredAt: atDay(item.day),
+          categoryId: categoryIds.get(item.slug),
+          isReimbursable: Boolean(item.reimbursable),
+          reimbursementStatus: item.reimbursable ? ("PENDING" as any) : ("NONE" as any),
+          source: "MANUAL" as any,
+        },
+      });
+    }
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Dados financeiros
+// ---------------------------------------------------------------------------
+
+export async function getCategories(userId: string): Promise<Category[]> {
+  if (isDemoMode()) {
+    const state = await getDemoState();
+    return state.categories.map((c) => ({ ...c }));
+  }
+  const rows = await db().category.findMany({ where: { userId }, orderBy: { name: "asc" } });
+  return rows.map(mapCategory);
+}
+
+export async function createCategory(userId: string, data: { name: string; color?: string; kind?: "INCOME" | "EXPENSE" | "BOTH" }) {
+  const slug = normalizeText(data.name).replace(/[^a-z0-9]+/g, "-").replace(/(^-|-$)/g, "");
+  if (isDemoMode()) {
+    const state = await getDemoState();
+    const category: Category = {
+      id: `cat-${randomUUID()}`,
+      name: data.name,
+      slug,
+      color: data.color ?? "#64748b",
+      icon: "Tag",
+      kind: data.kind ?? "EXPENSE",
+      isDefault: false,
+    };
+    state.categories.push(category);
+    return category;
+  }
+  const row = await db().category.upsert({
+    where: { userId_slug: { userId, slug } },
+    create: {
+      userId,
+      name: data.name,
+      slug,
+      color: data.color ?? "#64748b",
+      icon: "Tag",
+      kind: (data.kind ?? "EXPENSE") as any,
+    },
+    update: { name: data.name, color: data.color ?? "#64748b" },
+  });
+  return mapCategory(row);
+}
+
+export async function getTransactions(userId: string, options?: { limit?: number }): Promise<Transaction[]> {
+  if (isDemoMode()) {
+    const state = await getDemoState();
+    return state.transactions
+      .slice()
+      .sort((a, b) => b.occurredAt.localeCompare(a.occurredAt))
+      .slice(0, options?.limit ?? 500);
+  }
+  const rows = await db().transaction.findMany({
+    where: { userId },
+    include: { category: true },
+    orderBy: { occurredAt: "desc" },
+    take: options?.limit ?? 500,
+  });
+  return rows.map(mapTransaction);
+}
+
+export type TransactionInput = {
+  type?: TransactionType;
+  description: string;
+  merchant?: string | null;
+  amount: number;
+  occurredAt?: string | Date;
+  categoryId?: string | null;
+  isReimbursable?: boolean;
+  reimbursementStatus?: ReimbursementStatus;
+  installmentCurrent?: number | null;
+  installmentTotal?: number | null;
+  source?: ImportSource;
+  notes?: string | null;
+};
+
+export async function createTransaction(userId: string, input: TransactionInput): Promise<Transaction> {
+  const occurredAt = input.occurredAt ? new Date(input.occurredAt) : new Date();
+  if (isDemoMode()) {
+    const state = await getDemoState();
+    const category = state.categories.find((c) => c.id === input.categoryId) ?? null;
+    const tx: Transaction = {
+      id: `txn-${randomUUID()}`,
+      type: input.type ?? "EXPENSE",
+      description: input.description,
+      merchant: input.merchant ?? null,
+      amount: Number(input.amount.toFixed(2)),
+      occurredAt: occurredAt.toISOString(),
+      categoryId: input.categoryId ?? null,
+      category,
+      isReimbursable: Boolean(input.isReimbursable),
+      reimbursementStatus: input.reimbursementStatus ?? "NONE",
+      installmentCurrent: input.installmentCurrent ?? null,
+      installmentTotal: input.installmentTotal ?? null,
+      source: input.source ?? "MANUAL",
+      notes: input.notes ?? null,
+      createdAt: new Date().toISOString(),
+    };
+    state.transactions.unshift(tx);
+    return tx;
+  }
+  const row = await db().transaction.create({
+    data: {
+      userId,
+      type: (input.type ?? "EXPENSE") as any,
+      description: input.description,
+      merchant: input.merchant ?? null,
+      amount: input.amount,
+      occurredAt,
+      categoryId: input.categoryId ?? null,
+      isReimbursable: Boolean(input.isReimbursable),
+      reimbursementStatus: (input.reimbursementStatus ?? "NONE") as any,
+      installmentCurrent: input.installmentCurrent ?? null,
+      installmentTotal: input.installmentTotal ?? null,
+      source: (input.source ?? "MANUAL") as any,
+      notesEncrypted: input.notes ? encryptSensitive(input.notes) : null,
+    },
+    include: { category: true },
+  });
+  return mapTransaction(row);
+}
+
+export async function updateTransaction(
+  userId: string,
+  id: string,
+  input: Partial<TransactionInput>,
+): Promise<Transaction | null> {
+  if (isDemoMode()) {
+    const state = await getDemoState();
+    const tx = state.transactions.find((t) => t.id === id);
+    if (!tx) return null;
+    if (input.description !== undefined) tx.description = input.description;
+    if (input.merchant !== undefined) tx.merchant = input.merchant;
+    if (input.amount !== undefined) tx.amount = Number(input.amount.toFixed(2));
+    if (input.occurredAt !== undefined) tx.occurredAt = new Date(input.occurredAt).toISOString();
+    if (input.categoryId !== undefined) {
+      tx.categoryId = input.categoryId;
+      tx.category = state.categories.find((c) => c.id === input.categoryId) ?? null;
+    }
+    if (input.isReimbursable !== undefined) tx.isReimbursable = input.isReimbursable;
+    if (input.reimbursementStatus !== undefined) tx.reimbursementStatus = input.reimbursementStatus;
+    if (input.notes !== undefined) tx.notes = input.notes;
+    return { ...tx };
+  }
+  const data: any = {};
+  if (input.description !== undefined) data.description = input.description;
+  if (input.merchant !== undefined) data.merchant = input.merchant;
+  if (input.amount !== undefined) data.amount = input.amount;
+  if (input.occurredAt !== undefined) data.occurredAt = new Date(input.occurredAt);
+  if (input.categoryId !== undefined) data.categoryId = input.categoryId;
+  if (input.isReimbursable !== undefined) data.isReimbursable = input.isReimbursable;
+  if (input.reimbursementStatus !== undefined) data.reimbursementStatus = input.reimbursementStatus as any;
+  if (input.type !== undefined) data.type = input.type as any;
+  if (input.notes !== undefined) data.notesEncrypted = input.notes ? encryptSensitive(input.notes) : null;
+  const row = await db().transaction.update({
+    where: { id, userId },
+    data,
+    include: { category: true },
+  });
+  return mapTransaction(row);
+}
+
+export async function deleteTransaction(userId: string, id: string) {
+  if (isDemoMode()) {
+    const state = await getDemoState();
+    const index = state.transactions.findIndex((t) => t.id === id);
+    if (index >= 0) state.transactions.splice(index, 1);
+    return index >= 0;
+  }
+  await db().transaction.delete({ where: { id, userId } });
+  return true;
+}
+
+export async function getAccounts(userId: string): Promise<Account[]> {
+  if (isDemoMode()) {
+    const state = await getDemoState();
+    return state.accounts.map((a) => ({ ...a }));
+  }
+  const rows = await db().account.findMany({ where: { userId } });
+  return rows.map(mapAccount);
+}
+
+export async function getDebts(userId: string): Promise<Debt[]> {
+  if (isDemoMode()) {
+    const state = await getDemoState();
+    return state.debts.map((d) => ({ ...d }));
+  }
+  const rows = await db().debt.findMany({ where: { userId, isActive: true } });
+  return rows.map(mapDebt);
+}
+
+export async function getRecurring(userId: string): Promise<RecurringExpense[]> {
+  if (isDemoMode()) {
+    const state = await getDemoState();
+    return state.recurring.map((r) => ({ ...r }));
+  }
+  const rows = await db().recurringExpense.findMany({ where: { userId, isActive: true } });
+  return rows.map(mapRecurring);
+}
+
+export async function getRefundPocket(userId: string): Promise<number> {
+  if (isDemoMode()) {
+    const state = await getDemoState();
+    return state.refundPockets.get(userId) ?? 0;
+  }
+  const pocket = await db().refundPocket.findUnique({ where: { userId } });
+  if (pocket) return n(pocket.balance);
+  await db().refundPocket.create({ data: { userId, balance: 0 } });
+  return 0;
+}
+
+export async function setRefundPocket(userId: string, balance: number) {
+  if (isDemoMode()) {
+    const state = await getDemoState();
+    state.refundPockets.set(userId, Number(balance.toFixed(2)));
+    return Number(balance.toFixed(2));
+  }
+  const pocket = await db().refundPocket.upsert({
+    where: { userId },
+    create: { userId, balance },
+    update: { balance },
+  });
+  return n(pocket.balance);
+}
+
+export async function getMerchantRules(userId: string) {
+  if (isDemoMode()) {
+    const state = await getDemoState();
+    return state.merchantRules.map((rule) => ({
+      merchantKey: rule.merchantKey,
+      categorySlug: state.categories.find((c) => c.id === rule.categoryId)?.slug ?? "compras-outros",
+      isReimbursable: rule.reimbursable,
+      hits: rule.hits,
+    }));
+  }
+  const rows = await db().merchantRule.findMany({
+    where: { userId },
+    include: { category: true },
+    orderBy: { hits: "desc" },
+  });
+  return rows.map((rule: any) => ({
+    merchantKey: rule.merchantKey,
+    categorySlug: rule.category?.slug ?? "compras-outros",
+    isReimbursable: rule.reimbursable,
+    hits: rule.hits,
+  }));
+}
+
+export async function upsertMerchantRule(
+  userId: string,
+  data: { merchantKey: string; categorySlug: string; reimbursable: boolean },
+) {
+  if (isDemoMode()) {
+    const state = await getDemoState();
+    const category = state.categories.find((c) => c.slug === data.categorySlug);
+    const existing = state.merchantRules.find((r) => r.merchantKey === data.merchantKey);
+    if (existing) {
+      existing.categoryId = category?.id ?? existing.categoryId;
+      existing.reimbursable = data.reimbursable;
+      existing.hits += 1;
+    } else {
+      state.merchantRules.push({
+        id: `rule-${randomUUID()}`,
+        merchantKey: data.merchantKey,
+        categoryId: category?.id ?? null,
+        reimbursable: data.reimbursable,
+        hits: 1,
+      });
+    }
+    return;
+  }
+  const client = db();
+  const category = await client.category.findFirst({ where: { userId, slug: data.categorySlug } });
+  await client.merchantRule.upsert({
+    where: { userId_merchantKey: { userId, merchantKey: data.merchantKey } },
+    create: {
+      userId,
+      merchantKey: data.merchantKey,
+      categoryId: category?.id ?? null,
+      reimbursable: data.reimbursable,
+    },
+    update: {
+      categoryId: category?.id ?? null,
+      reimbursable: data.reimbursable,
+      hits: { increment: 1 },
+    },
+  });
+}
+
+export async function createImportBatch(
+  userId: string,
+  data: { rows: number; source: "CSV" | "OFX" | "PDF" | "MANUAL" },
+) {
+  if (isDemoMode()) {
+    const state = await getDemoState();
+    state.importBatches.unshift({
+      id: `batch-${randomUUID()}`,
+      userId,
+      rows: data.rows,
+      source: data.source,
+      createdAt: new Date().toISOString(),
+    });
+    return;
+  }
+  await db().importBatch.create({
+    data: { userId, rows: data.rows, source: data.source as any },
+  });
+}
+
+export async function addAuditLog(data: {
+  userId?: string | null;
+  action: string;
+  ipHash?: string | null;
+  metadata?: Record<string, unknown>;
+}) {
+  if (isDemoMode()) {
+    const state = await getDemoState();
+    state.auditLogs.unshift({
+      id: `audit-${randomUUID()}`,
+      userId: data.userId ?? null,
+      action: data.action,
+      ipHash: data.ipHash ?? null,
+      metadata: data.metadata ?? null,
+      createdAt: new Date().toISOString(),
+    });
+    return;
+  }
+  await db().auditLog.create({
+    data: {
+      userId: data.userId ?? null,
+      action: data.action,
+      ipHash: data.ipHash ?? null,
+      metadata: data.metadata as any,
+    },
+  });
+}
+
+export async function getDashboardData(userId: string): Promise<DashboardData> {
+  if (isDemoMode()) {
+    const state = await getDemoState();
+    const user = state.users.find((u) => u.id === userId) ?? state.users[0];
+    const transactions = state.transactions.slice().sort((a, b) => b.occurredAt.localeCompare(a.occurredAt));
+    const refundPocket = state.refundPockets.get(user?.id ?? userId) ?? 0;
+    const metrics = computeMetrics({
+      transactions,
+      debts: state.debts,
+      accounts: state.accounts,
+      recurring: state.recurring,
+      refundPocket,
+    });
+    return {
+      user: toAppUser(user),
+      metrics,
+      transactions,
+      categories: state.categories,
+      accounts: state.accounts,
+      debts: state.debts,
+      recurring: state.recurring,
+      refundPocket,
+      series: {
+        byCategory: buildCategoryBreakdown(transactions, state.categories),
+        cashflow: buildCashflowSeries(transactions),
+        debtCurve: buildDebtCurve(state.debts),
+      },
+      isDemo: true,
+    };
+  }
+
+  const client = db();
+  const [user, transactions, categories, accounts, debts, recurring, pocket] = await Promise.all([
+    client.user.findUnique({ where: { id: userId } }),
+    client.transaction.findMany({
+      where: { userId },
+      include: { category: true },
+      orderBy: { occurredAt: "desc" },
+      take: 500,
+    }),
+    client.category.findMany({ where: { userId }, orderBy: { name: "asc" } }),
+    client.account.findMany({ where: { userId } }),
+    client.debt.findMany({ where: { userId, isActive: true } }),
+    client.recurringExpense.findMany({ where: { userId, isActive: true } }),
+    client.refundPocket.findUnique({ where: { userId } }),
+  ]);
+
+  if (!user) throw new Error("Usuário não encontrado.");
+
+  const mappedTransactions = transactions.map(mapTransaction);
+  const mappedCategories = categories.map(mapCategory);
+  const mappedDebts = debts.map(mapDebt);
+  const mappedAccounts = accounts.map(mapAccount);
+  const mappedRecurring = recurring.map(mapRecurring);
+  const refundPocket = n(pocket?.balance);
+
+  const metrics = computeMetrics({
+    transactions: mappedTransactions,
+    debts: mappedDebts,
+    accounts: mappedAccounts,
+    recurring: mappedRecurring,
+    refundPocket,
+  });
+
+  return {
+    user: mapPrismaUser(user),
+    metrics,
+    transactions: mappedTransactions,
+    categories: mappedCategories,
+    accounts: mappedAccounts,
+    debts: mappedDebts,
+    recurring: mappedRecurring,
+    refundPocket,
+    series: {
+      byCategory: buildCategoryBreakdown(mappedTransactions, mappedCategories),
+      cashflow: buildCashflowSeries(mappedTransactions),
+      debtCurve: buildDebtCurve(mappedDebts),
+    },
+    isDemo: false,
+  };
+}
+
+export async function exportUserData(userId: string) {
+  const [user, categories, transactions, accounts, debts, recurring, refundPocket, merchantRules] =
+    await Promise.all([
+      findUserById(userId),
+      getCategories(userId),
+      getTransactions(userId, { limit: 5000 }),
+      getAccounts(userId),
+      getDebts(userId),
+      getRecurring(userId),
+      getRefundPocket(userId),
+      getMerchantRules(userId),
+    ]);
+
+  if (!user) throw new Error("Conta não encontrada.");
+
+  return {
+    exportedAt: new Date().toISOString(),
+    formatVersion: 1,
+    user: {
+      id: user.id,
+      firstName: user.firstName,
+      email: user.email,
+      emailVerified: user.emailVerified,
+      twoFactorEnabled: user.twoFactorEnabled,
+      createdAt: user.createdAt,
+    },
+    refundPocket,
+    categories,
+    transactions,
+    accounts,
+    debts,
+    recurring,
+    merchantRules,
+  };
+}
+
+export async function getAdminStats() {
+  if (isDemoMode()) {
+    const state = await getDemoState();
+    return { users: state.users.length, transactions: state.transactions.length };
+  }
+  const [users, transactions] = await Promise.all([db().user.count(), db().transaction.count()]);
+  return { users, transactions };
+}

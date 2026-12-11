@@ -1,0 +1,529 @@
+# Documentação Técnica — Consultor Financeiro
+
+> Documento vivo. Partes geradas por `scripts/generate-docs.ts` são marcadas com
+> `<!-- BEGIN GENERATED -->
+
+<!-- Gerado automaticamente por scripts/generate-docs.ts em 2026-12-11. -->
+
+### Categorias padrão
+
+| Categoria | Slug | Tipo | Cor |
+| --- | --- | --- | --- |
+| Salário e Proventos | `salario` | INCOME | `#16a34a` |
+| Reembolsos Corporativos | `reembolsos` | INCOME | `#0d9488` |
+| Manutenção carro | `manutencao-carro` | EXPENSE | `#f97316` |
+| Combustível | `combustivel` | EXPENSE | `#eab308` |
+| Deslocamento Uber | `deslocamento-uber` | EXPENSE | `#0ea5e9` |
+| Refeição | `refeicao` | EXPENSE | `#ec4899` |
+| Alimentação | `alimentacao` | EXPENSE | `#22c55e` |
+| Viagens e Hospedagem | `viagens-hospedagem` | EXPENSE | `#8b5cf6` |
+| Saúde e Farmácia | `saude-farmacia` | EXPENSE | `#10b981` |
+| Seguros, Taxas e Assinaturas | `seguros-taxas-assinaturas` | EXPENSE | `#64748b` |
+| Compras e Outros | `compras-outros` | EXPENSE | `#a855f7` |
+
+### Valores financeiros de referência (seed anonimizado)
+
+| Item | Valor | Observação |
+| --- | --- | --- |
+| Salário líquido | R$ 5.929,94 | Receita mensal de referência |
+| Adiantamento salarial | R$ 2.501,66 | Receita quinzenal |
+| Cheque especial (saldo) | -R$ 4.222,06 | Saldo devedor da conta |
+| Limite do cheque especial | R$ 14.220,00 | Crédito disponível |
+| Cheque especial (taxa) | 8,00% | Ao mês |
+| Parcela do veículo | R$ 1.390,06 | Financiamento |
+| Taxa do veículo | 1,71% | Ao mês |
+| Taxa anual do veículo | 22,56% | Ao ano |
+| Parcelas pagas | 38/60 | Financiamento do veículo |
+| Quitação do veículo | R$ 25.637,87 | Saldo para quitar hoje |
+| Veículo em dia | R$ 30.581,32 | Saldo mantendo as parcelas |
+| Consignado (mín.) | R$ 21.067,15 | Saldo devedor mínimo |
+| Consignado (máx.) | R$ 27.510,48 | Saldo devedor máximo |
+| Fatura do cartão | R$ 3.894,54 | Fatura atual |
+| Parcelas futuras | R$ 1.397,44 | Compromisso futuro |
+| Seguros | R$ 249,39 | Recorrente mensal |
+| Doações | R$ 175,00 | Recorrente mensal |
+
+### Políticas de segurança
+
+| Política | Valor |
+| --- | --- |
+| Duração da sessão | 15 dias |
+| Validade da senha | 15 dias |
+| Histórico de senhas | 3 últimas |
+| Tentativas de login | 5 antes do bloqueio |
+| Bloqueio temporário | 15 minutos |
+| Validade do token de e-mail | 24 horas |
+| Hash de senha | bcrypt custo 12 |
+| Criptografia de campos | AES-256-GCM |
+| Cookie de sessão | HttpOnly, Secure, SameSite=Strict |
+
+### Modelos do banco
+
+Modelos: `User`, `EmailToken`, `PasswordHistory`, `RecoveryCode`, `Category`, `Transaction`, `Account`, `Debt`, `RecurringExpense`, `RefundPocket`, `MerchantRule`, `ImportBatch`, `AuditLog`.
+
+Enums: `EmailTokenPurpose`, `CategoryKind`, `TransactionType`, `ReimbursementStatus`, `ImportSource`, `DebtKind`.
+
+<!-- END GENERATED -->`. Não edite esses blocos manualmente.
+
+## 1. Visão geral
+
+O Consultor Financeiro é uma aplicação web de controle financeiro pessoal, câmbio e patrimônio com
+privacidade por design. O sistema foi construído para operar com o mínimo de dados sensíveis: extratos
+são processados no navegador e apenas um payload sanitizado chega ao backend.
+
+### Princípios
+
+1. **Privacidade por padrão** — nenhum upload de arquivo bruto.
+2. **Defesa em profundidade** — múltiplas camadas de autenticação, autorização e validação.
+3. **Isolamento por usuário** — toda consulta é escopada por `userId`.
+4. **Docs-as-Code** — documentação versionada e sincronizada por CI.
+5. **Degradação graciosa** — APIs externas têm fallback explícito.
+
+## 2. Stack
+
+| Camada | Tecnologia |
+| --- | --- |
+| Framework | Next.js 15 (App Router) + React 19 |
+| Linguagem | TypeScript 5.7 estrito |
+| Estilo | Tailwind CSS 3.4 + componentes shadcn-style |
+| Gráficos | Recharts 2.15 |
+| Banco | PostgreSQL (Neon/Supabase) + Prisma 6.19 |
+| Autenticação | JWT com `jose`, bcryptjs custo 12, TOTP próprio |
+| E-mail | Resend 4 |
+| Dados remotos | AwesomeAPI (câmbio), BCB (Selic/CDI), SWR |
+| Parsers | Papaparse, `pdfjs-dist`, parser OFX próprio |
+| Deploy | Vercel + GitHub Actions |
+
+## 3. Arquitetura
+
+```text
+Navegador
+├── Leitura e sanitização local (CSV/OFX/PDF)
+├── Pré-visualização + selo de privacidade
+└── Envio apenas do payload limpo
+        │ HTTPS + cookie SameSite=Strict
+        ▼
+Next.js (Vercel)
+├── Middleware de sessão
+├── Route Handlers /api/*
+├── Validação Zod + guardRequest (CSRF)
+├── Repositório (Prisma ou demo em memória)
+└── Integrações externas (Resend, AwesomeAPI, BCB)
+        │
+        ▼
+PostgreSQL (Neon/Supabase)
+```
+
+### Estrutura de diretórios
+
+```text
+src/
+  app/
+    (auth)/            login, cadastro, verificação, recuperação, renovação
+    (app)/             dashboard, transações, importar, reembolsos,
+                       câmbio, investimentos, simulador, configurações, manual
+    api/               route handlers
+  components/
+    ui/                primitivos shadcn-style
+    charts/            gráficos Recharts
+  lib/
+    auth/              sessão, senha, tokens, TOTP, rate limit, e-mail
+    import/            parsers client-side
+    repository.ts      camada de dados (Prisma + demo)
+prisma/
+  schema.prisma
+  seed.ts
+docs/
+scripts/
+```
+
+## 4. Modelo de dados
+
+### Entidades
+
+- **User** — credenciais, verificação, 2FA, versão de sessão.
+- **EmailToken** — token + OTP com finalidade e expiração.
+- **PasswordHistory** — hashes das últimas senhas.
+- **Category** — categorias por usuário (9 padrão + customizadas).
+- **Transaction** — lançamentos com dedupe por fingerprint.
+- **Account** — conta corrente e limite de cheque especial.
+- **Debt** — dívidas com taxa, parcelas e saldos de quitação.
+- **RecurringExpense** — despesas recorrentes com nível de alerta.
+- **RefundPocket** — cofre blindado de reembolsos.
+- **MerchantRule** — aprendizado de categorização por comerciante.
+- **ImportBatch** — auditoria de importações (contagem + origem).
+- **AuditLog** — eventos sensíveis com IP em hash.
+
+### Regras
+
+- `Transaction.cleanFingerprint` é único por usuário na prática (índice composto).
+- `Category.slug` é único por usuário.
+- `RefundPocket.userId` é único.
+- Exclusões em cascata a partir de `User`.
+
+### Row Level Security (opcional, recomendado em Supabase)
+
+Caso use Supabase com acesso direto pelo cliente, aplique RLS:
+
+```sql
+alter table "Transaction" enable row level security;
+create policy "own transactions" on "Transaction"
+  using (auth.uid()::text = "userId")
+  with check (auth.uid()::text = "userId");
+
+alter table "Category" enable row level security;
+create policy "own categories" on "Category"
+  using (auth.uid()::text = "userId")
+  with check (auth.uid()::text = "userId");
+
+alter table "Debt" enable row level security;
+create policy "own debts" on "Debt"
+  using (auth.uid()::text = "userId")
+  with check (auth.uid()::text = "userId");
+```
+
+> A aplicação acessa o banco apenas pelo servidor. A RLS é uma camada adicional, não substituta do
+> escopo por `userId` no repositório.
+
+## 5. Autenticação e sessão
+
+### Cadastro
+
+1. Validação Zod (nome, e-mail, senha forte, aceite dos termos).
+2. Hash bcrypt custo 12.
+3. Criação do usuário e dos dados provisionados.
+4. Geração de token (32 bytes) + OTP de 6 dígitos; ambos armazenados em hash.
+5. Envio por Resend; TTL de 24 horas.
+
+### Verificação
+
+- `POST /api/auth/verify-email` aceita `token` ou `email + otp`.
+- Enquanto não verificado, o middleware redireciona para `/verificar-email`.
+- APIs retornam `403 EMAIL_UNVERIFIED`.
+
+### Login
+
+1. Rate limit por e-mail + IP (5 tentativas).
+2. Verificação bcrypt.
+3. Se 2FA ativo, exige TOTP válido **ou** um código de recuperação não utilizado.
+4. Emite JWT HS256 com `sub`, `sv` (sessionVersion), `ev`, `jti`.
+5. Cookie `cf_session`: `HttpOnly`, `Secure` em produção, `SameSite=Strict`, `maxAge` 15 dias.
+
+O endpoint de login aceita `totp` (6 dígitos) ou `recoveryCode`. Códigos de recuperação são
+normalizados, comparados por SHA-256 com escopo do usuário e consumidos de forma atômica
+(`usedAt`), impedindo reutilização.
+
+### Expiração de senha
+
+- `passwordUpdatedAt` é comparado com a data atual.
+- Ao atingir 15 dias, `getAuthStatus` retorna `password_expired`.
+- Páginas redirecionam para `/renovar-senha`; APIs retornam `403 PASSWORD_EXPIRED`.
+- A troca incrementa `sessionVersion`, invalidando JWTs antigos.
+
+### 2FA TOTP
+
+- Segredo de 20 bytes em base32.
+- URI `otpauth://totp/...` compatível com aplicativos padrão.
+- Segredo armazenado cifrado com AES-256-GCM.
+- Ativação exige código válido; desativação exige senha.
+- Na ativação são gerados **10 códigos de recuperação** de uso único, exibidos apenas uma vez.
+- Desativar o 2FA invalida todos os códigos pendentes.
+- O painel `/configuracoes` exibe a quantidade restante de códigos.
+
+### Sessões e privacidade (LGPD)
+
+- `POST /api/auth/logout-all` incrementa `sessionVersion`, invalidando todos os JWTs emitidos.
+- `GET /api/account` exporta todos os dados do usuário em JSON (`Content-Disposition: attachment`).
+- `DELETE /api/account` exige senha + confirmação literal `EXCLUIR` e remove a conta em cascata.
+- O evento `privacy.account_deleted` é auditado antes da exclusão.
+
+## 6. Segurança
+
+### Cabeçalhos
+
+Configurados em `next.config.mjs` e `src/middleware.ts`:
+
+- `Content-Security-Policy` gerada por requisição com `nonce` e `strict-dynamic`; o middleware
+  injeta o nonce no header da requisição para o Next propagar aos scripts inline.
+- `Strict-Transport-Security` com `preload`.
+- `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`.
+- `Referrer-Policy`, `Permissions-Policy`, `Cross-Origin-Opener-Policy`,
+  `Cross-Origin-Resource-Policy` e `X-Permitted-Cross-Domain-Policies`.
+- `Cache-Control: no-store` em `/api/*`.
+
+### CSRF
+
+- `SameSite=Strict` no cookie de sessão.
+- `guardRequest` valida `Origin` contra a origem da requisição e `APP_URL` em todo método mutante.
+- Requisições sem `Origin` são rejeitadas.
+
+### XSS
+
+- React escapa conteúdo por padrão.
+- Markdown do manual é renderizado com `react-markdown` (sem `dangerouslySetInnerHTML`).
+- Nenhum HTML arbitrário do usuário é injetado.
+
+### IDOR
+
+- `requireApiUser` resolve o usuário a partir da sessão.
+- Repositório sempre filtra por `userId`.
+- Atualizações e exclusões usam `where: { id, userId }`.
+
+### Senhas
+
+- bcrypt custo 12.
+- Requisitos: 10+ caracteres, maiúscula, minúscula, número e símbolo.
+- Histórico das 3 últimas.
+- Rate limit e bloqueio temporário.
+
+### Criptografia
+
+- AES-256-GCM para segredos TOTP e notas sensíveis.
+- Chave em `ENCRYPTION_KEY` (base64 de 32 bytes).
+- IV aleatório por operação; tag de autenticação verificada.
+
+### Auditoria
+
+Eventos registrados em `AuditLog`:
+
+- `auth.login_success`, `auth.login_failed`
+- `auth.password_changed`, `auth.password_reset`
+- `auth.recovery_code_used`, `auth.logout_all`
+- `security.2fa_enabled`, `security.2fa_disabled`
+- `privacy.account_deleted`
+- `import.confirmed`
+
+IPs são armazenados como hash SHA-256 com sal do servidor. Logs de aplicação usam JSON
+estruturado em `src/lib/logger.ts`, com redação automática de campos sensíveis.
+
+## 7. Sanitização client-side
+
+O motor em `src/lib/sanitizer.ts` aplica expressões regulares antes de qualquer envio.
+
+| Dado | Estratégia |
+| --- | --- |
+| CPF | `\d{3}\.?\d{3}\.?\d{3}-?\d{2}` → `[CPF]` |
+| CNPJ | `\d{2}\.?\d{3}\.?\d{3}/?\d{4}-?\d{2}` → `[CNPJ]` |
+| Cartão | 13–19 dígitos com separadores → `[CARTAO]` |
+| Agência/Conta | rótulos `ag`, `agência`, `conta`, `c/c` + dígitos → `[CONTA]` |
+| IBAN | `[A-Z]{2}\d{2}[A-Z0-9]{11,30}` → `[IBAN]` |
+| Pix | e-mail, telefone, CPF/CNPJ e chave aleatória (UUID) → `[PIX]` |
+| Endereço | logradouro + número + CEP → `[ENDERECO]` |
+| Contrato | `contrato`, `apólice`, `protocolo` + identificador → `[CONTRATO]` |
+
+### Contrato do payload
+
+```json
+{
+  "source": "CSV",
+  "rows": [
+    {
+      "data": "2026-12-01",
+      "descricao_comercial_limpa": "UBER TRIP",
+      "valor": -28.9,
+      "parcela_atual": null,
+      "parcela_total": null,
+      "categoria": "deslocamento-uber",
+      "flag_reembolsavel": true
+    }
+  ]
+}
+```
+
+O endpoint `/api/import` usa Zod `.strict()`: qualquer campo extra é rejeitado. O servidor re-sanitiza a
+descrição e recalcula o fingerprint de deduplicação.
+
+## 8. Categorização automática
+
+1. Normaliza a descrição (sem acentos, minúscula).
+2. Consulta `MerchantRule` do usuário (prioridade).
+3. Aplica o dicionário de `DEFAULT_CATEGORIES`.
+4. Se nada casar, usa `compras-outros`.
+5. Marca reembolso quando:
+   - a descrição contém Uber/99/táxi **e**
+   - a cidade extraída não pertence à RMSP; ou
+   - a regra do comerciante define `reimbursable=true`.
+
+## 9. APIs
+
+| Método | Rota | Descrição |
+| --- | --- | --- |
+| POST | `/api/auth/register` | Cria conta e dispara verificação. |
+| POST | `/api/auth/verify-email` | Verifica token ou OTP. |
+| POST | `/api/auth/resend-verification` | Reenvia verificação. |
+| POST | `/api/auth/login` | Autentica e cria sessão (TOTP ou código de recuperação). |
+| POST | `/api/auth/logout` | Encerra sessão. |
+| POST | `/api/auth/logout-all` | Invalida todas as sessões do usuário. |
+| GET | `/api/auth/session` | Estado da sessão e idade da senha. |
+| POST | `/api/auth/forgot-password` | Inicia recuperação. |
+| POST | `/api/auth/reset-password` | Redefine com token/OTP. |
+| POST | `/api/auth/change-password` | Troca autenticada. |
+| GET/POST | `/api/auth/2fa` | Status/contagem e `start`, `enable`, `disable`. |
+| GET/DELETE | `/api/account` | Exportação (LGPD) e exclusão definitiva. |
+| GET/POST | `/api/transactions` | Lista e cria lançamentos. |
+| PATCH/DELETE | `/api/transactions/[id]` | Atualiza e exclui. |
+| GET/POST | `/api/categories` | Lista e cria categorias. |
+| POST | `/api/import` | Recebe payload sanitizado. |
+| GET/PATCH | `/api/refunds` | Cofre de reembolsos. |
+| GET/POST | `/api/merchant-rules` | Regras de categorização. |
+| GET | `/api/rates` | Câmbio USD/EUR. |
+| GET | `/api/indicators` | Selic/CDI. |
+| GET | `/api/investments` | Motor de três fases. |
+| GET | `/api/health` | Saúde e modo de operação. |
+
+Todas as rotas mutantes usam `guardRequest` (CSRF) e `requireApiUser` (autenticação + escopo).
+
+## 10. Motor financeiro
+
+### Métricas
+
+- Patrimônio líquido = conta + cofre − dívidas ativas.
+- Comprometimento = parcelas mensais / renda mensal.
+- Fluxo livre = receitas − despesas.
+- Taxa de poupança = fluxo livre / receitas.
+
+### Amortização
+
+Tabela Price:
+
+```text
+PMT = PV · i / (1 − (1 + i)^−n)
+```
+
+A simulação aplica aportes extras e recalcula prazo ou parcela. A amortização inversa resolve o aporte
+necessário para atingir um prazo-alvo por busca binária.
+
+### Investimentos
+
+- Fase 1: reserva de emergência (3–6 meses).
+- Fase 2: comparação dívida × investimento pelo custo efetivo.
+- Fase 3: carteira de longo prazo.
+- Taxas mensais derivadas das anuais: `(1 + anual)^(1/12) − 1`.
+
+## 11. Integrações externas
+
+| Serviço | Uso | Fallback |
+| --- | --- | --- |
+| AwesomeAPI | USD/BRL e EUR/BRL | USD 5,47 / EUR 5,92 |
+| BCB SGS 11/12 | Selic e CDI | Selic 15% / CDI 14,9% |
+| Resend | E-mail transacional | Log em desenvolvimento |
+
+Chamadas usam `fetch` com `cache: "no-store"` e timeout. O campo `source` indica a origem do dado.
+
+## 12. Variáveis de ambiente
+
+```env
+DATABASE_URL=postgresql://...
+AUTH_SECRET=...            # >= 32 bytes
+ENCRYPTION_KEY=...         # base64 de 32 bytes
+RESEND_API_KEY=re_...
+EMAIL_FROM="Consultor Financeiro <nao-responda@myplanejafinance.com.br>"
+NEXT_PUBLIC_APP_URL=https://myplanejafinance.com.br
+DEMO_MODE=false
+UPSTASH_REDIS_REST_URL=    # opcional para rate limit distribuído
+UPSTASH_REDIS_REST_TOKEN=
+```
+
+`assertProductionSecrets()` impede o boot em produção sem `AUTH_SECRET` e `ENCRYPTION_KEY`.
+Sem `DATABASE_URL`, a aplicação só inicia com `DEMO_MODE=true` (dados em memória).
+
+## 13. Deploy
+
+### Vercel
+
+1. Importe o repositório `jssjesus89/myplanejafinance`.
+2. Configure as variáveis de ambiente (`AUTH_SECRET`, `ENCRYPTION_KEY`,
+   `NEXT_PUBLIC_APP_URL=https://myplanejafinance.com.br`, `DEMO_MODE=true` enquanto não houver banco).
+3. Build command: `npm run build`.
+4. Com PostgreSQL, aplique as migrações: `npm run db:deploy` (job separado ou local).
+5. Com PostgreSQL, execute o seed uma vez: `npm run db:seed` (exige `SEED_PASSWORD` forte).
+
+`vercel.json` define região, headers e função de health.
+
+### Domínio `myplanejafinance.com.br`
+
+1. Adicione o domínio no painel da Vercel (Project → Settings → Domains).
+2. No Registro.br, aponte o DNS para a Vercel:
+   - `A @ 76.76.21.21`
+   - `CNAME www cname.vercel-dns.com`
+3. Aguarde a propagação e valide HTTPS automático (Let's Encrypt via Vercel).
+
+### Banco
+
+- Neon: use connection string com `sslmode=require` e pooler.
+- Supabase: use a URL do pooler e habilite RLS se expuser o banco.
+
+### CI/CD
+
+Os workflows prontos estão em `docs/ci/`. Para ativá-los, copie para `.github/workflows/` e faça
+push com um token que tenha o escopo `workflow` (`gh auth refresh -s workflow`).
+
+`docs/ci/ci.yml`:
+
+- `npm ci`
+- `npm run typecheck`
+- `npm run build`
+- `npm audit --omit=dev` (não bloqueante)
+- Playwright: instala Chromium e roda `npm run test:e2e`
+
+`docs/ci/sync-docs.yml`:
+
+- Executa `npm run docs:generate`.
+- Se houver diff em `docs/`, faz commit automático.
+
+## 14. Testes e qualidade
+
+- `npm run typecheck` — TypeScript estrito.
+- `npm run build` — build de produção.
+- `npm run lint` — regras do Next.
+- `npm run test:e2e` — Playwright E2E (login, proteção de rotas, importação e CSRF).
+
+### Playwright
+
+```bash
+npx playwright install chromium
+npm run test:e2e
+```
+
+A suíte sobe o app em modo demo na porta `3100` (`DEMO_MODE=true`). Em CI, o workflow instala o
+Chromium e publica o relatório em caso de falha.
+
+### Cenários críticos a testar
+
+1. Cadastro → verificação → login.
+2. Bloqueio de acesso sem verificação.
+3. Expiração de senha em 15 dias.
+4. Reutilização das 3 últimas senhas.
+5. Rate limit após 5 tentativas.
+6. 2FA start/enable/disable e login com código de recuperação.
+7. Importação com PII e verificação do payload.
+8. Deduplicação de reimportação.
+9. IDOR em transações de outro usuário.
+10. CSRF com Origin inválida.
+11. Exportação e exclusão de conta (LGPD).
+12. Encerramento de todas as sessões.
+
+## 15. Observabilidade
+
+- `/api/health` retorna status, modo (demo/produção) e versão.
+- `src/lib/logger.ts` centraliza logs JSON com redação de campos sensíveis.
+- `global-error.tsx` registra erros de UI com `digest`, sem dados financeiros.
+- Alertas sugeridos: falhas de login, erros 5xx, latência de APIs externas.
+
+## 16. Roadmap técnico
+
+- Adicionar WebAuthn/passkeys.
+- OpenTelemetry + Sentry.
+- Suporte a múltiplas moedas e cartões.
+- OCR para PDFs escaneados.
+- Banco gerenciado (Neon/Supabase) com migrações versionadas.
+
+## 17. Limitações conhecidas
+
+- PDFs escaneados (imagem) não são lidos por OCR.
+- Cotações e indicadores dependem de APIs públicas.
+- O modo demo não persiste dados.
+- Seed usa dados anonimizados de referência; não representa uma pessoa real.
+
+<!-- BEGIN GENERATED -->
+<!-- END GENERATED -->

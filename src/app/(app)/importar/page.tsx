@@ -1,0 +1,20 @@
+import type { Metadata } from "next";
+import { redirect } from "next/navigation";
+import { getAuthenticatedUser } from "@/lib/auth/session";
+import { getCategories, getMerchantRules } from "@/lib/repository";
+import { ImportWizard } from "./import-wizard";
+
+export const metadata: Metadata = { title: "Importar extrato" };
+export const dynamic = "force-dynamic";
+
+export default async function ImportPage() {
+  const user = await getAuthenticatedUser();
+  if (!user) redirect("/login");
+
+  const [categories, merchantRules] = await Promise.all([
+    getCategories(user.id),
+    getMerchantRules(user.id),
+  ]);
+
+  return <ImportWizard categories={categories} merchantRules={merchantRules} />;
+}

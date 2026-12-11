@@ -1,0 +1,403 @@
+import bcrypt from "bcryptjs";
+import { DEFAULT_CATEGORIES, MONTHLY_REFERENCE } from "@/lib/constants";
+import type {
+  Account,
+  Category,
+  Debt,
+  RecurringExpense,
+  Transaction,
+} from "@/lib/types";
+
+export type DemoUserRecord = {
+  id: string;
+  firstName: string;
+  email: string;
+  passwordHash: string;
+  emailVerified: string | null;
+  failedLoginAttempts: number;
+  lockedUntil: string | null;
+  passwordUpdatedAt: string;
+  sessionVersion: number;
+  twoFactorEnabled: boolean;
+  twoFactorSecret: string | null;
+  createdAt: string;
+};
+
+export type DemoToken = {
+  id: string;
+  userId: string;
+  tokenHash: string;
+  otpHash: string;
+  purpose: "VERIFY_EMAIL" | "RESET_PASSWORD" | "TWO_FACTOR";
+  expiresAt: string;
+  usedAt: string | null;
+};
+
+export type DemoPasswordHistory = {
+  id: string;
+  userId: string;
+  passwordHash: string;
+  createdAt: string;
+};
+
+export type DemoRecoveryCode = {
+  id: string;
+  userId: string;
+  codeHash: string;
+  usedAt: string | null;
+  createdAt: string;
+};
+
+export type DemoMerchantRule = {
+  id: string;
+  merchantKey: string;
+  categoryId: string | null;
+  reimbursable: boolean;
+  hits: number;
+};
+
+export type DemoImportBatch = {
+  id: string;
+  userId: string;
+  rows: number;
+  source: string;
+  createdAt: string;
+};
+
+export type DemoAuditLog = {
+  id: string;
+  userId: string | null;
+  action: string;
+  ipHash: string | null;
+  metadata: Record<string, unknown> | null;
+  createdAt: string;
+};
+
+export type DemoState = {
+  initialized: boolean;
+  users: DemoUserRecord[];
+  categories: Category[];
+  transactions: Transaction[];
+  accounts: Account[];
+  debts: Debt[];
+  recurring: RecurringExpense[];
+  refundPockets: Map<string, number>;
+  merchantRules: DemoMerchantRule[];
+  importBatches: DemoImportBatch[];
+  auditLogs: DemoAuditLog[];
+  tokens: DemoToken[];
+  passwordHistory: DemoPasswordHistory[];
+  recoveryCodes: DemoRecoveryCode[];
+};
+
+function iso(date: Date) {
+  return date.toISOString();
+}
+
+function dateInMonth(offset: number, day: number) {
+  const now = new Date();
+  const target = new Date(now.getFullYear(), now.getMonth() + offset, 1, 12, 0, 0);
+  const maxDay = offset === 0 ? Math.max(1, now.getDate()) : new Date(target.getFullYear(), target.getMonth() + 1, 0).getDate();
+  target.setDate(Math.min(day, maxDay));
+  return target;
+}
+
+function jitter(base: number, offset: number, index: number) {
+  const factor = 1 + (((offset * 7 + index * 13) % 11) - 5) / 100;
+  return Number((base * factor).toFixed(2));
+}
+
+function categoryId(slug: string) {
+  return `cat-${slug}`;
+}
+
+export async function buildDemoSeed(): Promise<DemoState> {
+  const now = new Date();
+  const passwordHash = await bcrypt.hash("Demo@12345", 12);
+
+  const categories: Category[] = DEFAULT_CATEGORIES.map((c) => ({
+    id: categoryId(c.slug),
+    name: c.name,
+    slug: c.slug,
+    color: c.color,
+    icon: c.icon,
+    kind: c.kind ?? "EXPENSE",
+    isDefault: true,
+  }));
+
+  const accounts: Account[] = [
+    {
+      id: "acc-checking",
+      name: "Conta corrente",
+      kind: "checking",
+      balance: MONTHLY_REFERENCE.overdraftBalance,
+      overdraftLimit: MONTHLY_REFERENCE.overdraftLimit,
+      monthlyRate: MONTHLY_REFERENCE.overdraftMonthlyRate,
+    },
+  ];
+
+  const debts: Debt[] = [
+    {
+      id: "debt-vehicle",
+      name: "Financiamento veicular (hatch compacto)",
+      kind: "VEHICLE",
+      outstandingBalance: MONTHLY_REFERENCE.vehiclePayoff,
+      payoffBalance: MONTHLY_REFERENCE.vehiclePayoff,
+      onTimeBalance: MONTHLY_REFERENCE.vehicleOnTime,
+      installmentAmount: MONTHLY_REFERENCE.vehicleInstallment,
+      monthlyRate: MONTHLY_REFERENCE.vehicleRate,
+      totalInstallments: MONTHLY_REFERENCE.vehicleTotal,
+      paidInstallments: MONTHLY_REFERENCE.vehiclePaid,
+      creditLimit: null,
+      isActive: true,
+    },
+    {
+      id: "debt-payroll",
+      name: "Empréstimo consignado CLT",
+      kind: "PAYROLL_LOAN",
+      outstandingBalance: 24300,
+      payoffBalance: 24300,
+      onTimeBalance: MONTHLY_REFERENCE.payrollMax,
+      installmentAmount: 620,
+      monthlyRate: MONTHLY_REFERENCE.payrollRateMax,
+      totalInstallments: 48,
+      paidInstallments: 12,
+      creditLimit: null,
+      isActive: true,
+    },
+    {
+      id: "debt-card",
+      name: "Cartão de crédito — fatura atual",
+      kind: "CREDIT_CARD",
+      outstandingBalance: MONTHLY_REFERENCE.cardInvoice,
+      payoffBalance: MONTHLY_REFERENCE.cardInvoice,
+      onTimeBalance: MONTHLY_REFERENCE.cardInvoice,
+      installmentAmount: MONTHLY_REFERENCE.cardInvoice,
+      monthlyRate: 0.149,
+      totalInstallments: null,
+      paidInstallments: 0,
+      creditLimit: null,
+      isActive: true,
+    },
+    {
+      id: "debt-card-future",
+      name: "Parcelas futuras cartão (4 meses)",
+      kind: "CREDIT_CARD",
+      outstandingBalance: MONTHLY_REFERENCE.futureInstallments,
+      payoffBalance: MONTHLY_REFERENCE.futureInstallments,
+      onTimeBalance: MONTHLY_REFERENCE.futureInstallments,
+      installmentAmount: 349.36,
+      monthlyRate: 0.03,
+      totalInstallments: 4,
+      paidInstallments: 0,
+      creditLimit: null,
+      isActive: true,
+    },
+  ];
+
+  const recurring: RecurringExpense[] = [
+    {
+      id: "rec-insurance",
+      name: "Seguros bancários",
+      amount: MONTHLY_REFERENCE.insurance,
+      frequency: "monthly",
+      alertLevel: "cut",
+      categoryId: categoryId("seguros-taxas-assinaturas"),
+      isActive: true,
+    },
+    {
+      id: "rec-donations",
+      name: "Doações recorrentes",
+      amount: MONTHLY_REFERENCE.donations,
+      frequency: "monthly",
+      alertLevel: "review",
+      categoryId: categoryId("seguros-taxas-assinaturas"),
+      isActive: true,
+    },
+  ];
+
+  const transactions: Transaction[] = [];
+  let seq = 0;
+
+  const push = (tx: Omit<Transaction, "id" | "createdAt">) => {
+    seq += 1;
+    transactions.push({
+      ...tx,
+      id: `txn-demo-${seq}`,
+      createdAt: iso(dateInMonth(0, 1)),
+    });
+  };
+
+  for (let offset = -5; offset <= 0; offset++) {
+    const isCurrent = offset === 0;
+    const status = isCurrent ? "PENDING" : "RECEIVED";
+
+    push({
+      type: "INCOME",
+      description: "Salário base — empregador principal",
+      merchant: "Empregador Principal",
+      amount: jitter(MONTHLY_REFERENCE.salary, offset, 1),
+      occurredAt: iso(dateInMonth(offset, 5)),
+      categoryId: categoryId("salario"),
+      category: categories.find((c) => c.slug === "salario") ?? null,
+      isReimbursable: false,
+      reimbursementStatus: "NONE",
+      installmentCurrent: null,
+      installmentTotal: null,
+      source: "MANUAL",
+    });
+
+    push({
+      type: "INCOME",
+      description: "Adiantamento quinzenal",
+      merchant: "Empregador Principal",
+      amount: jitter(MONTHLY_REFERENCE.biweeklyAdvance, offset, 2),
+      occurredAt: iso(dateInMonth(offset, 20)),
+      categoryId: categoryId("salario"),
+      category: categories.find((c) => c.slug === "salario") ?? null,
+      isReimbursable: false,
+      reimbursementStatus: "NONE",
+      installmentCurrent: null,
+      installmentTotal: null,
+      source: "MANUAL",
+    });
+
+    if (!isCurrent) {
+      push({
+        type: "INCOME",
+        description: "Reembolso corporativo recebido (Pix empresa)",
+        merchant: "Empresa",
+        amount: jitter(980, offset, 3),
+        occurredAt: iso(dateInMonth(offset, 25)),
+        categoryId: categoryId("reembolsos"),
+        category: categories.find((c) => c.slug === "reembolsos") ?? null,
+        isReimbursable: false,
+        reimbursementStatus: "NONE",
+        installmentCurrent: null,
+        installmentTotal: null,
+        source: "MANUAL",
+      });
+    }
+
+    const expenses: Array<{
+      description: string;
+      merchant: string;
+      amount: number;
+      day: number;
+      slug: string;
+      reimbursable?: boolean;
+      installmentCurrent?: number;
+      installmentTotal?: number;
+    }> = [
+      { description: "Parcela financiamento veicular", merchant: "Banco Financiador", amount: MONTHLY_REFERENCE.vehicleInstallment, day: 10, slug: "manutencao-carro", installmentCurrent: 38 + offset + 5, installmentTotal: 60 },
+      { description: "Pagamento fatura cartão de crédito", merchant: "Cartão de Crédito", amount: MONTHLY_REFERENCE.cardInvoice, day: 12, slug: "compras-outros" },
+      { description: "Parcelas futuras cartão de crédito", merchant: "Cartão de Crédito", amount: 349.36, day: 12, slug: "compras-outros" },
+      { description: "Posto Shell — combustível", merchant: "Posto Shell", amount: jitter(486, offset, 4), day: 3, slug: "combustivel" },
+      { description: "Supermercado Carrefour", merchant: "Carrefour", amount: jitter(968, offset, 5), day: 7, slug: "alimentacao" },
+      { description: "Restaurante e delivery", merchant: "Restaurante", amount: jitter(562, offset, 6), day: 9, slug: "refeicao" },
+      { description: "Drogaria — medicamentos", merchant: "Drogaria", amount: jitter(184, offset, 7), day: 14, slug: "saude-farmacia" },
+      { description: "Seguro bancário — débito recorrente", merchant: "Seguros Banco", amount: MONTHLY_REFERENCE.insurance, day: 15, slug: "seguros-taxas-assinaturas" },
+      { description: "Doação recorrente", merchant: "ONG", amount: MONTHLY_REFERENCE.donations, day: 16, slug: "seguros-taxas-assinaturas" },
+      { description: "Oficina — manutenção preventiva", merchant: "Oficina", amount: jitter(348, offset, 8), day: 18, slug: "manutencao-carro" },
+      { description: "Compras online e vestuário", merchant: "Loja Online", amount: jitter(436, offset, 9), day: 22, slug: "compras-outros" },
+      { description: "Uber — deslocamento a trabalho", merchant: "Uber", amount: jitter(192, offset, 10), day: 6, slug: "deslocamento-uber", reimbursable: true },
+    ];
+
+    if (isCurrent || offset % 2 === 0) {
+      expenses.push({
+        description: "Hotel e passagem — viagem corporativa",
+        merchant: "Hotel Corporativo",
+        amount: jitter(860, offset, 11),
+        day: 19,
+        slug: "viagens-hospedagem",
+        reimbursable: true,
+      });
+    }
+
+    for (const [index, expense] of expenses.entries()) {
+      push({
+        type: "EXPENSE",
+        description: expense.description,
+        merchant: expense.merchant,
+        amount: expense.amount,
+        occurredAt: iso(dateInMonth(offset, expense.day)),
+        categoryId: categoryId(expense.slug),
+        category: categories.find((c) => c.slug === expense.slug) ?? null,
+        isReimbursable: Boolean(expense.reimbursable),
+        reimbursementStatus: expense.reimbursable ? status : "NONE",
+        installmentCurrent: expense.installmentCurrent ?? null,
+        installmentTotal: expense.installmentTotal ?? null,
+        source: "MANUAL",
+      });
+      void index;
+    }
+  }
+
+  const merchantRules: DemoMerchantRule[] = [
+    {
+      id: "rule-uber",
+      merchantKey: "uber",
+      categoryId: categoryId("deslocamento-uber"),
+      reimbursable: true,
+      hits: 12,
+    },
+    {
+      id: "rule-shell",
+      merchantKey: "posto shell",
+      categoryId: categoryId("combustivel"),
+      reimbursable: false,
+      hits: 9,
+    },
+    {
+      id: "rule-carrefour",
+      merchantKey: "supermercado carrefour",
+      categoryId: categoryId("alimentacao"),
+      reimbursable: false,
+      hits: 6,
+    },
+  ];
+
+  return {
+    initialized: true,
+    users: [
+      {
+        id: "user-demo",
+        firstName: "Alex",
+        email: "demo@consultor.finance",
+        passwordHash,
+        emailVerified: iso(now),
+        failedLoginAttempts: 0,
+        lockedUntil: null,
+        passwordUpdatedAt: iso(new Date(now.getTime() - 2 * 86_400_000)),
+        sessionVersion: 1,
+        twoFactorEnabled: false,
+        twoFactorSecret: null,
+        createdAt: iso(new Date(now.getTime() - 90 * 86_400_000)),
+      },
+    ],
+    categories,
+    transactions,
+    accounts,
+    debts,
+    recurring,
+    refundPockets: new Map([["user-demo", 0]]),
+    merchantRules,
+    importBatches: [],
+    auditLogs: [],
+    tokens: [],
+    passwordHistory: [
+      {
+        id: "pwd-1",
+        userId: "user-demo",
+        passwordHash,
+        createdAt: iso(new Date(now.getTime() - 2 * 86_400_000)),
+      },
+    ],
+    recoveryCodes: [],
+  };
+}
+
+export const DEMO_CREDENTIALS = {
+  email: "demo@consultor.finance",
+  password: "Demo@12345",
+};

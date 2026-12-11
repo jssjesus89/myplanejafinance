@@ -1,0 +1,171 @@
+/**
+ * Docs-as-Code — gera a referência técnica a partir do código-fonte.
+ *
+ *   npm run docs:generate
+ *
+ * Fontes:
+ *  - src/lib/constants.ts (categorias, valores de referência, políticas)
+ *  - prisma/schema.prisma (modelos)
+ *
+ * Saídas:
+ *  - docs/REFERENCE.md
+ *  - bloco gerado em docs/TECHNICAL_DOCS.md
+ */
+import { readFile, writeFile } from "node:fs/promises";
+import path from "node:path";
+import {
+  DEFAULT_CATEGORIES,
+  EMAIL_TOKEN_TTL_HOURS,
+  LOGIN_LOCK_MINUTES,
+  MAX_LOGIN_ATTEMPTS,
+  MONTHLY_REFERENCE,
+  PASSWORD_HISTORY_SIZE,
+  PASSWORD_MAX_AGE_DAYS,
+  SESSION_MAX_AGE_SECONDS,
+} from "../src/lib/constants";
+
+const root = process.cwd();
+const docsDir = path.join(root, "docs");
+
+const brl = (value: number) =>
+  new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL" }).format(value);
+const percent = (value: number, digits = 2) =>
+  new Intl.NumberFormat("pt-BR", {
+    style: "percent",
+    minimumFractionDigits: digits,
+    maximumFractionDigits: digits,
+  }).format(value);
+
+function categoriesTable() {
+  const lines = [
+    "| Categoria | Slug | Tipo | Cor |",
+    "| --- | --- | --- | --- |",
+    ...DEFAULT_CATEGORIES.map(
+      (category) => `| ${category.name} | \`${category.slug}\` | ${category.kind ?? "EXPENSE"} | \`${category.color}\` |`,
+    ),
+  ];
+  return lines.join("\n");
+}
+
+function referenceTable() {
+  const rows: [string, string, string][] = [
+    ["Salário líquido", brl(MONTHLY_REFERENCE.salary), "Receita mensal de referência"],
+    ["Adiantamento salarial", brl(MONTHLY_REFERENCE.biweeklyAdvance), "Receita quinzenal"],
+    ["Cheque especial (saldo)", brl(MONTHLY_REFERENCE.overdraftBalance), "Saldo devedor da conta"],
+    ["Limite do cheque especial", brl(MONTHLY_REFERENCE.overdraftLimit), "Crédito disponível"],
+    ["Cheque especial (taxa)", percent(MONTHLY_REFERENCE.overdraftMonthlyRate), "Ao mês"],
+    ["Parcela do veículo", brl(MONTHLY_REFERENCE.vehicleInstallment), "Financiamento"],
+    ["Taxa do veículo", percent(MONTHLY_REFERENCE.vehicleRate), "Ao mês"],
+    ["Taxa anual do veículo", percent(MONTHLY_REFERENCE.vehicleRateAnnual), "Ao ano"],
+    ["Parcelas pagas", `${MONTHLY_REFERENCE.vehiclePaid}/${MONTHLY_REFERENCE.vehicleTotal}`, "Financiamento do veículo"],
+    ["Quitação do veículo", brl(MONTHLY_REFERENCE.vehiclePayoff), "Saldo para quitar hoje"],
+    ["Veículo em dia", brl(MONTHLY_REFERENCE.vehicleOnTime), "Saldo mantendo as parcelas"],
+    ["Consignado (mín.)", brl(MONTHLY_REFERENCE.payrollMin), "Saldo devedor mínimo"],
+    ["Consignado (máx.)", brl(MONTHLY_REFERENCE.payrollMax), "Saldo devedor máximo"],
+    ["Fatura do cartão", brl(MONTHLY_REFERENCE.cardInvoice), "Fatura atual"],
+    ["Parcelas futuras", brl(MONTHLY_REFERENCE.futureInstallments), "Compromisso futuro"],
+    ["Seguros", brl(MONTHLY_REFERENCE.insurance), "Recorrente mensal"],
+    ["Doações", brl(MONTHLY_REFERENCE.donations), "Recorrente mensal"],
+  ];
+
+  return [
+    "| Item | Valor | Observação |",
+    "| --- | --- | --- |",
+    ...rows.map(([label, value, note]) => `| ${label} | ${value} | ${note} |`),
+  ].join("\n");
+}
+
+function policiesTable() {
+  const rows: [string, string][] = [
+    ["Duração da sessão", `${SESSION_MAX_AGE_SECONDS / 86_400} dias`],
+    ["Validade da senha", `${PASSWORD_MAX_AGE_DAYS} dias`],
+    ["Histórico de senhas", `${PASSWORD_HISTORY_SIZE} últimas`],
+    ["Tentativas de login", `${MAX_LOGIN_ATTEMPTS} antes do bloqueio`],
+    ["Bloqueio temporário", `${LOGIN_LOCK_MINUTES} minutos`],
+    ["Validade do token de e-mail", `${EMAIL_TOKEN_TTL_HOURS} horas`],
+    ["Hash de senha", "bcrypt custo 12"],
+    ["Criptografia de campos", "AES-256-GCM"],
+    ["Cookie de sessão", "HttpOnly, Secure, SameSite=Strict"],
+  ];
+  return ["| Política | Valor |", "| --- | --- |", ...rows.map(([k, v]) => `| ${k} | ${v} |`)].join("\n");
+}
+
+async function prismaModels() {
+  const schema = await readFile(path.join(root, "prisma", "schema.prisma"), "utf8");
+  const models = Array.from(schema.matchAll(/^model\s+(\w+)\s*\{/gm)).map((match) => match[1]);
+  const enums = Array.from(schema.matchAll(/^enum\s+(\w+)\s*\{/gm)).map((match) => match[1]);
+  return { models, enums };
+}
+
+async function main() {
+  const { models, enums } = await prismaModels();
+  const generatedAt = new Date().toISOString().slice(0, 10);
+
+  const generated = [
+    `<!-- Gerado automaticamente por scripts/generate-docs.ts em ${generatedAt}. -->`,
+    "",
+    "### Categorias padrão",
+    "",
+    categoriesTable(),
+    "",
+    "### Valores financeiros de referência (seed anonimizado)",
+    "",
+    referenceTable(),
+    "",
+    "### Políticas de segurança",
+    "",
+    policiesTable(),
+    "",
+    "### Modelos do banco",
+    "",
+    `Modelos: ${models.map((model) => `\`${model}\``).join(", ")}.`,
+    "",
+    `Enums: ${enums.map((item) => `\`${item}\``).join(", ")}.`,
+    "",
+  ].join("\n");
+
+  const reference = [
+    "# Referência gerada",
+    "",
+    "> Não edite este arquivo. Ele é produzido por `npm run docs:generate`.",
+    "",
+    "## Sumário",
+    "",
+    "- [Categorias padrão](#categorias-padrão)",
+    "- [Valores financeiros de referência](#valores-financeiros-de-referência-seed-anonimizado)",
+    "- [Políticas de segurança](#políticas-de-segurança)",
+    "- [Modelos do banco](#modelos-do-banco)",
+    "",
+    generated.replace(/^<!--.*-->\n\n/, ""),
+  ].join("\n");
+
+  await writeFile(path.join(docsDir, "REFERENCE.md"), reference, "utf8");
+
+  const technicalPath = path.join(docsDir, "TECHNICAL_DOCS.md");
+  const technical = await readFile(technicalPath, "utf8");
+  const begin = "<!-- BEGIN GENERATED -->";
+  const end = "<!-- END GENERATED -->";
+  const startIndex = technical.indexOf(begin);
+  const endIndex = technical.indexOf(end);
+
+  if (startIndex === -1 || endIndex === -1) {
+    throw new Error("Marcadores de geração não encontrados em docs/TECHNICAL_DOCS.md");
+  }
+
+  const nextTechnical =
+    technical.slice(0, startIndex + begin.length) +
+    "\n\n" +
+    generated +
+    "\n" +
+    technical.slice(endIndex);
+
+  await writeFile(technicalPath, nextTechnical, "utf8");
+
+  console.log("docs/REFERENCE.md atualizado.");
+  console.log(`docs/TECHNICAL_DOCS.md atualizado (${models.length} modelos, ${enums.length} enums).`);
+}
+
+main().catch((error) => {
+  console.error(error);
+  process.exitCode = 1;
+});

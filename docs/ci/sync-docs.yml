@@ -1,0 +1,42 @@
+name: Sync docs
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "src/lib/constants.ts"
+      - "prisma/schema.prisma"
+      - "scripts/generate-docs.ts"
+      - "docs/**"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: sync-docs-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  generate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - name: Instalar dependências
+        run: npm ci
+
+      - name: Gerar documentação
+        run: npm run docs:generate
+
+      - name: Commitar alterações
+        uses: stefanzweifel/git-auto-commit-action@v5
+        with:
+          commit_message: "docs: sincroniza referência gerada"
+          file_pattern: "docs/REFERENCE.md docs/TECHNICAL_DOCS.md"

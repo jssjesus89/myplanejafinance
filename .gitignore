@@ -50,3 +50,6 @@ Desktop.ini
 
 # Vercel
 .vercel
+
+.vercel
+.env*

@@ -442,11 +442,15 @@ Sem `DATABASE_URL`, a aplicação só inicia com `DEMO_MODE=true` (dados em mem�
 
 ### Domínio `myplanejafinance.com.br`
 
-1. Adicione o domínio no painel da Vercel (Project → Settings → Domains).
-2. No Registro.br, aponte o DNS para a Vercel:
-   - `A @ 76.76.21.21`
-   - `CNAME www cname.vercel-dns.com`
-3. Aguarde a propagação e valide HTTPS automático (Let's Encrypt via Vercel).
+1. Registre o domínio no Registro.br (o RDAP retornou 404 em 11/12/2026, ou seja, ainda não registrado).
+2. Adicione o domínio no painel da Vercel (Project → Settings → Domains).
+3. No Registro.br, aponte o DNS para a Vercel:
+   - `A @ 216.198.79.1`
+   - `A @ 64.29.17.1`
+   - `CNAME www 923d027a08408a5f.vercel-dns-017.com`
+4. Aguarde a propagação e valide HTTPS automático (Let's Encrypt via Vercel).
+
+Alternativa: delegar para `ns1.vercel-dns.com` e `ns2.vercel-dns.com`.
 
 ### Banco
 

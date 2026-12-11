@@ -4,7 +4,8 @@ Controle financeiro pessoal, câmbio e gestão de patrimônio com **privacidade 
 bancários são lidos e sanitizados **100% no navegador**; o servidor recebe apenas o payload mínimo,
 sem CPF, cartão, conta, agência, IBAN, Pix, endereço ou contrato.
 
-**Site oficial:** [myplanejafinance.com.br](https://myplanejafinance.com.br)
+**Site oficial:** [myplanejafinance.com.br](https://myplanejafinance.com.br) (DNS em configuração)
+**Ambiente publicado:** [myplanejafinance.vercel.app](https://myplanejafinance.vercel.app)
 
 ![status](https://img.shields.io/badge/status-production--ready-0f766e)
 ![next](https://img.shields.io/badge/Next.js-15-black)
@@ -128,7 +129,7 @@ Detalhes em [`docs/TECHNICAL_DOCS.md`](docs/TECHNICAL_DOCS.md) e política em [`
 
 ## Deploy na Vercel
 
-Produção atual: [myplanejafinance.com.br](https://myplanejafinance.com.br).
+Ambiente publicado: [myplanejafinance.vercel.app](https://myplanejafinance.vercel.app).
 
 1. Importe o repositório `jssjesus89/myplanejafinance` na Vercel.
 2. Configure as variáveis de produção (`AUTH_SECRET`, `ENCRYPTION_KEY`,
@@ -139,14 +140,22 @@ Produção atual: [myplanejafinance.com.br](https://myplanejafinance.com.br).
 
 ### DNS do domínio
 
-No Registro.br, configure:
+Domínio já adicionado ao projeto na Vercel. Como `myplanejafinance.com.br` ainda não está
+registrado no Registro.br, é necessário:
+
+1. Registrar o domínio em [registro.br](https://registro.br) (ou transferir a titularidade).
+2. No painel de DNS do Registro.br, criar:
 
 | Tipo | Nome | Valor |
 | --- | --- | --- |
-| `A` | `@` | `76.76.21.21` |
-| `CNAME` | `www` | `cname.vercel-dns.com` |
+| `A` | `@` | `216.198.79.1` |
+| `A` | `@` | `64.29.17.1` |
+| `CNAME` | `www` | `923d027a08408a5f.vercel-dns-017.com` |
 
-A Vercel emite e renova o certificado TLS automaticamente após a propagação.
+3. Rodar `npx vercel domains verify myplanejafinance.com.br` (ou aguardar a verificação automática).
+4. A Vercel emite e renova o certificado TLS automaticamente após a propagação.
+
+Alternativa: delegar o domínio aos nameservers `ns1.vercel-dns.com` e `ns2.vercel-dns.com`.
 
 ## Documentação
 

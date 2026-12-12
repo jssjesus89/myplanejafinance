@@ -18,6 +18,7 @@
     "db:deploy": "prisma migrate deploy",
     "db:seed": "tsx prisma/seed.ts",
     "docs:generate": "tsx scripts/generate-docs.ts",
+    "docs:pdf": "node scripts/generate-pdf.mjs",
     "postinstall": "prisma generate"
   },
   "prisma": {
@@ -52,6 +53,7 @@
     "@types/react": "19.0.3",
     "@types/react-dom": "19.0.2",
     "autoprefixer": "10.4.20",
+    "marked": "^18.4.1",
     "postcss": "^8.5.23",
     "prisma": "6.19.3",
     "tailwindcss": "3.4.19",

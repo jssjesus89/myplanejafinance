@@ -83,15 +83,20 @@ A política de segurança exige uma nova senha a cada **15 dias**. Ao completar 
 - A nova senha não pode ser igual às **3 últimas** utilizadas.
 - Após a troca, todas as sessões antigas são invalidadas.
 
-### 2.5 Modo demonstração
+### 2.5 Ambiente oficial e modo demonstração
 
-Quando `DATABASE_URL` não está configurada (ou `DEMO_MODE=true`), a aplicação roda com dados em memória:
+O ambiente oficial em `myplanejafinance.vercel.app` opera com banco PostgreSQL e o modo demonstração
+**desativado** (`DEMO_MODE=false`). Não existe conta pública de demonstração: crie sua conta pelo
+cadastro normal, que já inicia a sessão.
+
+O modo demonstração é um recurso apenas para avaliação local ou auto-hospedada, quando `DATABASE_URL`
+não está configurada (ou `DEMO_MODE=true`). Nesse caso o app roda com dados em memória e o acesso demo
+aparece na tela de login:
 
 - Usuário: `demo@consultor.finance`
 - Senha: `Demo@12345`
 
-O modo demo é apenas para avaliação. Reiniciar o servidor restaura os dados de exemplo. Nenhuma
-informação é persistida.
+Reiniciar o servidor restaura os dados de exemplo; nenhuma informação é persistida.
 
 ---
 
@@ -395,8 +400,9 @@ Nada é salvo até a confirmação. Reabra e importe novamente.
 **Posso usar o mesmo e-mail em duas contas?**
 Não. O e-mail é único por conta.
 
-**O modo demonstração salva meus dados?**
-Não. Os dados ficam em memória e são restaurados ao reiniciar.
+**Existe conta de demonstração no site oficial?**
+Não. O ambiente oficial usa banco de dados e mantém o modo demonstração desativado. O acesso demo só
+aparece quando a aplicação é executada localmente com `DEMO_MODE=true`.
 
 **Os valores de investimento são garantidos?**
 Não. São estimativas educativas baseadas em taxas de referência.

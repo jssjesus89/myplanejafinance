@@ -15,7 +15,7 @@ type LoginResponse = {
   message?: string;
 };
 
-export function LoginForm({ reset, next }: { reset: boolean; next: string }) {
+export function LoginForm({ isDemo, reset, next }: { isDemo: boolean; reset: boolean; next: string }) {
   const router = useRouter();
   const [email, setEmail] = React.useState("");
   const [password, setPassword] = React.useState("");
@@ -202,25 +202,29 @@ export function LoginForm({ reset, next }: { reset: boolean; next: string }) {
         </Button>
       </form>
 
-      <div className="relative">
-        <div className="absolute inset-0 flex items-center">
-          <span className="w-full border-t" />
-        </div>
-        <div className="relative flex justify-center text-[10px] uppercase tracking-wider">
-          <span className="bg-background px-2 text-muted-foreground">ou</span>
-        </div>
-      </div>
+      {isDemo ? (
+        <>
+          <div className="relative">
+            <div className="absolute inset-0 flex items-center">
+              <span className="w-full border-t" />
+            </div>
+            <div className="relative flex justify-center text-[10px] uppercase tracking-wider">
+              <span className="bg-background px-2 text-muted-foreground">ou</span>
+            </div>
+          </div>
 
-      <Button type="button" variant="outline" className="w-full" onClick={loginDemo} disabled={loading}>
-        <Sparkles className="size-4" /> Entrar na conta de demonstração
-      </Button>
+          <Button type="button" variant="outline" className="w-full" onClick={loginDemo} disabled={loading}>
+            <Sparkles className="size-4" /> Entrar na conta de demonstração
+          </Button>
 
-      <div className="rounded-xl border border-emerald-500/20 bg-emerald-500/5 p-3 text-[11px] leading-relaxed text-emerald-800 dark:text-emerald-200">
-        <p className="font-medium">Acesso demo</p>
-        <p className="mt-0.5">
-          <code>demo@consultor.finance</code> · <code>Demo@12345</code>
-        </p>
-      </div>
+          <div className="rounded-xl border border-emerald-500/20 bg-emerald-500/5 p-3 text-[11px] leading-relaxed text-emerald-800 dark:text-emerald-200">
+            <p className="font-medium">Acesso demo</p>
+            <p className="mt-0.5">
+              <code>demo@consultor.finance</code> · <code>Demo@12345</code>
+            </p>
+          </div>
+        </>
+      ) : null}
 
       <p className="text-center text-sm text-muted-foreground">
         Ainda não tem conta?{" "}

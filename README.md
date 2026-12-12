@@ -140,9 +140,12 @@ Ambiente publicado: [myplanejafinance.vercel.app](https://myplanejafinance.verce
 1. Importe o repositório `jssjesus89/myplanejafinance` na Vercel.
 2. Configure as variáveis de produção (`AUTH_SECRET`, `ENCRYPTION_KEY`,
    `NEXT_PUBLIC_APP_URL=https://myplanejafinance.vercel.app`).
-3. Sem banco, defina `DEMO_MODE=true` — o app funciona, mas **não persiste dados**.
-4. Com banco, rode `npm run db:deploy` e `npm run db:seed` uma vez.
+3. Provisione PostgreSQL pelo Marketplace da Vercel (Neon) e mantenha `DEMO_MODE=false`.
+4. Rode `npm run db:deploy` para aplicar as migrações. O seed é opcional e usa **dados fictícios**.
 5. Publique e use o domínio gratuito `myplanejafinance.vercel.app`; o TLS é emitido automaticamente.
+
+> Sem `DATABASE_URL`, o app entra em modo demonstração com dados em memória. Com banco, o acesso demo
+> fica oculto e todas as contas são persistentes.
 
 ### Domínio e HTTPS
 

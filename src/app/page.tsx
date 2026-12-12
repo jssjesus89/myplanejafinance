@@ -17,6 +17,7 @@ import {
   Wallet,
 } from "lucide-react";
 import { Logo } from "@/components/logo";
+import { env } from "@/lib/env";
 import { ThemeToggle } from "@/components/theme";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -367,12 +368,14 @@ export default function LandingPage() {
                     Pronto para enxergar sua vida financeira com clareza?
                   </h2>
                   <p className="mt-3 text-muted-foreground">
-                    Crie sua conta, valide o e-mail e comece com um template editável — sem CPF, conta ou cartão.
+                    Crie sua conta e comece com um template editável — sem CPF, conta ou cartão.
                   </p>
-                  <p className="mt-4 text-xs text-muted-foreground">
-                    Conta de demonstração: <code className="rounded bg-muted px-1.5 py-0.5">demo@consultor.finance</code>{" "}
-                    · senha <code className="rounded bg-muted px-1.5 py-0.5">Demo@12345</code>
-                  </p>
+                  {env.demoMode ? (
+                    <p className="mt-4 text-xs text-muted-foreground">
+                      Conta de demonstração: <code className="rounded bg-muted px-1.5 py-0.5">demo@consultor.finance</code>{" "}
+                      · senha <code className="rounded bg-muted px-1.5 py-0.5">Demo@12345</code>
+                    </p>
+                  ) : null}
                 </div>
                 <div className="flex w-full flex-col gap-3 sm:w-auto sm:flex-row">
                   <Button asChild size="lg">

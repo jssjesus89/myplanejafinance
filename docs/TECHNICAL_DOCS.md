@@ -433,10 +433,11 @@ Sem `DATABASE_URL`, a aplicação só inicia com `DEMO_MODE=true` (dados em mem�
 
 1. Importe o repositório `jssjesus89/myplanejafinance`.
 2. Configure as variáveis de ambiente (`AUTH_SECRET`, `ENCRYPTION_KEY`,
-   `NEXT_PUBLIC_APP_URL=https://myplanejafinance.vercel.app`, `DEMO_MODE=true` enquanto não houver banco).
-3. Build command: `npm run build`.
-4. Com PostgreSQL, aplique as migrações: `npm run db:deploy` (job separado ou local).
-5. Com PostgreSQL, execute o seed uma vez: `npm run db:seed` (exige `SEED_PASSWORD` forte).
+   `NEXT_PUBLIC_APP_URL=https://myplanejafinance.vercel.app`).
+3. Provisione PostgreSQL (Neon via Marketplace da Vercel) e mantenha `DEMO_MODE=false`.
+4. Build command: `npm run build`.
+5. Aplique as migrações: `npm run db:deploy` (job separado ou local).
+6. O seed é opcional e cria apenas dados fictícios (`npm run db:seed`, exige `SEED_PASSWORD` forte).
 
 `vercel.json` define região, headers e função de health.
 

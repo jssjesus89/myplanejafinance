@@ -82,7 +82,7 @@ function policiesTable() {
     ["Histórico de senhas", `${PASSWORD_HISTORY_SIZE} últimas`],
     ["Tentativas de login", `${MAX_LOGIN_ATTEMPTS} antes do bloqueio`],
     ["Bloqueio temporário", `${LOGIN_LOCK_MINUTES} minutos`],
-    ["Validade do token de e-mail", `${EMAIL_TOKEN_TTL_HOURS} horas`],
+    ["Validade do token de recuperação (se e-mail habilitado)", `${EMAIL_TOKEN_TTL_HOURS} horas`],
     ["Hash de senha", "bcrypt custo 12"],
     ["Criptografia de campos", "AES-256-GCM"],
     ["Cookie de sessão", "HttpOnly, Secure, SameSite=Strict"],

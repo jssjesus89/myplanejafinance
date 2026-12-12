@@ -24,7 +24,6 @@ export default async function SettingsPage() {
       user={{
         firstName: user.firstName,
         email: user.email,
-        emailVerified: Boolean(user.emailVerified),
         twoFactorEnabled: user.twoFactorEnabled,
         passwordUpdatedAt: user.passwordUpdatedAt,
         createdAt: user.createdAt,

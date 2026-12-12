@@ -23,19 +23,6 @@ export const registerSchema = z
   })
   .strict();
 
-export const verifyEmailSchema = z
-  .object({
-    token: z.string().min(20).max(200).optional(),
-    otp: z.string().regex(/^\d{6}$/).optional(),
-    email: email.optional(),
-  })
-  .strict()
-  .refine((data) => data.token || (data.otp && data.email), {
-    message: "Informe o token ou o código OTP com o e-mail.",
-  });
-
-export const resendVerificationSchema = z.object({ email }).strict();
-
 export const loginSchema = z
   .object({
     email,

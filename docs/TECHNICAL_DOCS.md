@@ -3,7 +3,7 @@
 > Documento vivo. Partes geradas por `scripts/generate-docs.ts` são marcadas com
 > `<!-- BEGIN GENERATED -->
 
-<!-- Gerado automaticamente por scripts/generate-docs.ts em 2026-12-11. -->
+<!-- Gerado automaticamente por scripts/generate-docs.ts em 2026-12-12. -->
 
 ### Categorias padrão
 
@@ -52,7 +52,7 @@
 | Histórico de senhas | 3 últimas |
 | Tentativas de login | 5 antes do bloqueio |
 | Bloqueio temporário | 15 minutos |
-| Validade do token de e-mail | 24 horas |
+| Validade do token de recuperação (se e-mail habilitado) | 24 horas |
 | Hash de senha | bcrypt custo 12 |
 | Criptografia de campos | AES-256-GCM |
 | Cookie de sessão | HttpOnly, Secure, SameSite=Strict |
@@ -89,7 +89,7 @@ são processados no navegador e apenas um payload sanitizado chega ao backend.
 | Gráficos | Recharts 2.15 |
 | Banco | PostgreSQL (Neon/Supabase) + Prisma 6.19 |
 | Autenticação | JWT com `jose`, bcryptjs custo 12, TOTP próprio |
-| E-mail | Resend 4 |
+| E-mail | Resend 4 (opcional, recuperação de senha) |
 | Dados remotos | AwesomeAPI (câmbio), BCB (Selic/CDI), SWR |
 | Parsers | Papaparse, `pdfjs-dist`, parser OFX próprio |
 | Deploy | Vercel + GitHub Actions |
@@ -119,7 +119,7 @@ PostgreSQL (Neon/Supabase)
 ```text
 src/
   app/
-    (auth)/            login, cadastro, verificação, recuperação, renovação
+    (auth)/            login, cadastro, recuperação, renovação
     (app)/             dashboard, transações, importar, reembolsos,
                        câmbio, investimentos, simulador, configurações, manual
     api/               route handlers
@@ -141,8 +141,10 @@ scripts/
 
 ### Entidades
 
-- **User** — credenciais, verificação, 2FA, versão de sessão.
-- **EmailToken** — token + OTP com finalidade e expiração.
+- **User** — credenciais, 2FA, versão de sessão. O campo `emailVerified` é mantido por
+  compatibilidade, mas não bloqueia o acesso.
+- **EmailToken** — token + OTP com finalidade e expiração; usado apenas pela recuperação de senha
+  opcional quando o e-mail está configurado.
 - **PasswordHistory** — hashes das últimas senhas.
 - **Category** — categorias por usuário (9 padrão + customizadas).
 - **Transaction** — lançamentos com dedupe por fingerprint.
@@ -191,22 +193,22 @@ create policy "own debts" on "Debt"
 
 1. Validação Zod (nome, e-mail, senha forte, aceite dos termos).
 2. Hash bcrypt custo 12.
-3. Criação do usuário e dos dados provisionados.
-4. Geração de token (32 bytes) + OTP de 6 dígitos; ambos armazenados em hash.
-5. Envio por Resend; TTL de 24 horas.
+3. Criação do usuário já verificada (a verificação por e-mail foi removida para eliminar custos).
+4. Provisionamento das categorias, conta e dívida iniciais.
+5. Sessão criada na hora: o usuário entra direto no dashboard.
 
-### Verificação
+### Verificação de e-mail
 
-- `POST /api/auth/verify-email` aceita `token` ou `email + otp`.
-- Enquanto não verificado, o middleware redireciona para `/verificar-email`.
-- APIs retornam `403 EMAIL_UNVERIFIED`.
+- Não há bloqueio por e-mail não confirmado.
+- O e-mail é usado apenas como identificador de login.
+- A proteção compensatória recomendada é senha forte + 2FA TOTP + códigos de recuperação.
 
 ### Login
 
 1. Rate limit por e-mail + IP (5 tentativas).
 2. Verificação bcrypt.
 3. Se 2FA ativo, exige TOTP válido **ou** um código de recuperação não utilizado.
-4. Emite JWT HS256 com `sub`, `sv` (sessionVersion), `ev`, `jti`.
+4. Emite JWT HS256 com `sub`, `sv` (sessionVersion) e `jti`.
 5. Cookie `cf_session`: `HttpOnly`, `Secure` em produção, `SameSite=Strict`, `maxAge` 15 dias.
 
 O endpoint de login aceita `totp` (6 dígitos) ou `recoveryCode`. Códigos de recuperação são
@@ -348,9 +350,7 @@ descrição e recalcula o fingerprint de deduplicação.
 
 | Método | Rota | Descrição |
 | --- | --- | --- |
-| POST | `/api/auth/register` | Cria conta e dispara verificação. |
-| POST | `/api/auth/verify-email` | Verifica token ou OTP. |
-| POST | `/api/auth/resend-verification` | Reenvia verificação. |
+| POST | `/api/auth/register` | Cria conta, provisiona dados e inicia sessão. |
 | POST | `/api/auth/login` | Autentica e cria sessão (TOTP ou código de recuperação). |
 | POST | `/api/auth/logout` | Encerra sessão. |
 | POST | `/api/auth/logout-all` | Invalida todas as sessões do usuário. |
@@ -406,7 +406,7 @@ necessário para atingir um prazo-alvo por busca binária.
 | --- | --- | --- |
 | AwesomeAPI | USD/BRL e EUR/BRL | USD 5,47 / EUR 5,92 |
 | BCB SGS 11/12 | Selic e CDI | Selic 15% / CDI 14,9% |
-| Resend | E-mail transacional | Log em desenvolvimento |
+| Resend | Recuperação de senha opcional | Fluxo desativado sem chave |
 
 Chamadas usam `fetch` com `cache: "no-store"` e timeout. O campo `source` indica a origem do dado.
 
@@ -416,9 +416,9 @@ Chamadas usam `fetch` com `cache: "no-store"` e timeout. O campo `source` indica
 DATABASE_URL=postgresql://...
 AUTH_SECRET=...            # >= 32 bytes
 ENCRYPTION_KEY=...         # base64 de 32 bytes
-RESEND_API_KEY=re_...
-EMAIL_FROM="Consultor Financeiro <nao-responda@myplanejafinancejua.com.br>"
-NEXT_PUBLIC_APP_URL=https://myplanejafinancejua.com.br
+RESEND_API_KEY=            # opcional: recuperação de senha por e-mail
+EMAIL_FROM=                # opcional: remetente verificado no Resend
+NEXT_PUBLIC_APP_URL=https://myplanejafinance.vercel.app
 DEMO_MODE=false
 UPSTASH_REDIS_REST_URL=    # opcional para rate limit distribuído
 UPSTASH_REDIS_REST_TOKEN=
@@ -433,24 +433,22 @@ Sem `DATABASE_URL`, a aplicação só inicia com `DEMO_MODE=true` (dados em mem�
 
 1. Importe o repositório `jssjesus89/myplanejafinance`.
 2. Configure as variáveis de ambiente (`AUTH_SECRET`, `ENCRYPTION_KEY`,
-   `NEXT_PUBLIC_APP_URL=https://myplanejafinancejua.com.br`, `DEMO_MODE=true` enquanto não houver banco).
+   `NEXT_PUBLIC_APP_URL=https://myplanejafinance.vercel.app`, `DEMO_MODE=true` enquanto não houver banco).
 3. Build command: `npm run build`.
 4. Com PostgreSQL, aplique as migrações: `npm run db:deploy` (job separado ou local).
 5. Com PostgreSQL, execute o seed uma vez: `npm run db:seed` (exige `SEED_PASSWORD` forte).
 
 `vercel.json` define região, headers e função de health.
 
-### Domínio `myplanejafinancejua.com.br`
+### Domínio e HTTPS
 
-1. Registre o domínio no Registro.br (o RDAP retornou 404 em 11/12/2026, ou seja, ainda não registrado).
-2. Adicione o domínio no painel da Vercel (Project → Settings → Domains).
-3. No Registro.br, aponte o DNS para a Vercel:
-   - `A @ 216.198.79.1`
-   - `A @ 64.29.17.1`
-   - `CNAME www 923d027a08408a5f.vercel-dns-017.com`
-4. Aguarde a propagação e valide HTTPS automático (Let's Encrypt via Vercel).
+Não é necessário registrar domínio no Registro.br. A URL `https://myplanejafinance.vercel.app` é o
+endereço oficial: a Vercel já emite e renova o certificado TLS automaticamente.
 
-Alternativa: delegar para `ns1.vercel-dns.com` e `ns2.vercel-dns.com`.
+- Configure `NEXT_PUBLIC_APP_URL=https://myplanejafinance.vercel.app` para links e validação de `Origin`.
+- O domínio antigo `myplanejafinancejua.com.br` não deve permanecer anexado ao projeto.
+- Para um domínio próprio no futuro, adicione-o em **Project → Settings → Domains**, crie o DNS
+  indicado pela Vercel e atualize `NEXT_PUBLIC_APP_URL`.
 
 ### Banco
 
@@ -512,8 +510,8 @@ disable) e o acesso às páginas `/termos` e `/privacidade`.
 
 ### Cenários críticos a testar
 
-1. Cadastro → verificação → login.
-2. Bloqueio de acesso sem verificação.
+1. Cadastro com login automático → dashboard.
+2. Login demo e persistência de sessão.
 3. Expiração de senha em 15 dias.
 4. Reutilização das 3 últimas senhas.
 5. Rate limit após 5 tentativas.

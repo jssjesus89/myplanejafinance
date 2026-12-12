@@ -10,7 +10,6 @@ export const SESSION_COOKIE = "cf_session";
 export type SessionPayload = {
   sub: string;
   sv: number;
-  ev: boolean;
   jti: string;
 };
 
@@ -20,8 +19,8 @@ function secretKey() {
   return new TextEncoder().encode(secret);
 }
 
-export async function signSession(user: { id: string; sessionVersion: number; emailVerified: string | null }) {
-  return new SignJWT({ sv: user.sessionVersion, ev: Boolean(user.emailVerified), jti: crypto.randomUUID() })
+export async function signSession(user: { id: string; sessionVersion: number }) {
+  return new SignJWT({ sv: user.sessionVersion, jti: crypto.randomUUID() })
     .setProtectedHeader({ alg: "HS256", typ: "JWT" })
     .setSubject(user.id)
     .setIssuedAt()
@@ -36,7 +35,6 @@ export async function verifySession(token: string): Promise<SessionPayload | nul
     return {
       sub: payload.sub,
       sv: Number(payload.sv ?? 0),
-      ev: Boolean(payload.ev),
       jti: String(payload.jti ?? ""),
     };
   } catch {
@@ -75,7 +73,6 @@ export async function getSession(): Promise<SessionPayload | null> {
 
 export type AuthStatus =
   | { status: "unauthenticated" }
-  | { status: "unverified"; user: UserRecord }
   | { status: "password_expired"; user: UserRecord }
   | { status: "authenticated"; user: UserRecord };
 
@@ -86,7 +83,6 @@ export async function getAuthStatus(): Promise<AuthStatus> {
   const user = await findUserById(session.sub);
   if (!user) return { status: "unauthenticated" };
   if (user.sessionVersion !== session.sv) return { status: "unauthenticated" };
-  if (!user.emailVerified) return { status: "unverified", user };
   if (passwordAgeDays(user.passwordUpdatedAt) >= 15) return { status: "password_expired", user };
 
   return { status: "authenticated", user };

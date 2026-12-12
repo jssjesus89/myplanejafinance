@@ -33,7 +33,6 @@ import { cn, formatDate } from "@/lib/utils";
 type SettingsUser = {
   firstName: string;
   email: string;
-  emailVerified: boolean;
   twoFactorEnabled: boolean;
   passwordUpdatedAt: string;
   createdAt: string;
@@ -301,8 +300,7 @@ export function SecurityPanel({
           {isDemo ? <Badge variant="warning">modo demonstração</Badge> : null}
         </div>
         <p className="mt-1.5 max-w-2xl text-sm text-muted-foreground">
-          Gerencie senha, verificação de e-mail, autenticação em dois fatores e acompanhe as políticas
-          aplicadas à sua conta.
+          Gerencie senha, autenticação em dois fatores e acompanhe as políticas aplicadas à sua conta.
         </p>
       </div>
 
@@ -315,13 +313,12 @@ export function SecurityPanel({
             <CardTitle className="truncate text-base">{user.email}</CardTitle>
           </CardHeader>
           <CardContent>
-            {user.emailVerified ? (
-              <Badge variant="success" className="gap-1">
-                <CheckCircle2 className="size-3" /> verificado
-              </Badge>
-            ) : (
-              <Badge variant="destructive">não verificado</Badge>
-            )}
+            <Badge variant="secondary" className="gap-1">
+              <CheckCircle2 className="size-3" /> identificador de login
+            </Badge>
+            <p className="mt-2 text-[11px] text-muted-foreground">
+              Sem confirmação por e-mail. A proteção principal é a senha forte + 2FA.
+            </p>
           </CardContent>
         </Card>
 
@@ -379,9 +376,10 @@ export function SecurityPanel({
         </Card>
       </div>
 
-      {!user.emailVerified ? (
-        <Alert variant="destructive" title="Valide seu e-mail">
-          O acesso às funcionalidades fica bloqueado até a confirmação do endereço de e-mail.
+      {!twoFactorEnabled ? (
+        <Alert variant="warning" title="Reforce a segurança com 2FA">
+          A verificação por e-mail está desativada. Ative a autenticação em dois fatores abaixo e guarde
+          os 10 códigos de recuperação em local seguro.
         </Alert>
       ) : null}
 
@@ -688,7 +686,7 @@ export function SecurityPanel({
               ["Sessão JWT", "Cookie HttpOnly, Secure, SameSite=Strict, expiração de 15 dias."],
               ["Senhas", "bcrypt custo 12, histórico das 3 últimas, validade de 15 dias."],
               ["Rate limit", "5 tentativas de login por janela, com bloqueio temporário."],
-              ["E-mail verificado", "Acesso bloqueado até a confirmação em 24 horas."],
+              ["Sem verificação por e-mail", "O e-mail é apenas identificador de login; reforce com senha forte e 2FA."],
               ["Criptografia", "Campos sensíveis com AES-256-GCM e chave dedicada."],
               ["Anti-CSRF/IDOR", "Validação de Origin e escopo por usuário em todas as APIs."],
             ].map(([title, description]) => (

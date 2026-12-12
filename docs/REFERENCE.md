@@ -56,7 +56,7 @@
 | Histórico de senhas | 3 últimas |
 | Tentativas de login | 5 antes do bloqueio |
 | Bloqueio temporário | 15 minutos |
-| Validade do token de e-mail | 24 horas |
+| Validade do token de recuperação (se e-mail habilitado) | 24 horas |
 | Hash de senha | bcrypt custo 12 |
 | Criptografia de campos | AES-256-GCM |
 | Cookie de sessão | HttpOnly, Secure, SameSite=Strict |

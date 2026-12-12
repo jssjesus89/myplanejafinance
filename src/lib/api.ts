@@ -87,9 +87,6 @@ export async function requireApiUser(): Promise<ApiAuthResult> {
   if (auth.status === "unauthenticated") {
     return { response: apiError("Não autenticado.", 401, "UNAUTHENTICATED") };
   }
-  if (auth.status === "unverified") {
-    return { response: apiError("Valide seu e-mail antes de acessar.", 403, "EMAIL_UNVERIFIED") };
-  }
   if (auth.status === "password_expired") {
     return {
       response: apiError("Sua senha expirou (15 dias). Renove para continuar.", 403, "PASSWORD_EXPIRED", {

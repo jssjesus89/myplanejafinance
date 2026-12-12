@@ -16,9 +16,6 @@ export default async function RenewPasswordPage({
   if (auth.status === "unauthenticated") {
     redirect("/login?next=/renovar-senha");
   }
-  if (auth.status === "unverified") {
-    redirect(`/verificar-email?email=${encodeURIComponent(auth.user.email)}`);
-  }
 
   const params = await searchParams;
   const age = passwordAgeDays(auth.user.passwordUpdatedAt);

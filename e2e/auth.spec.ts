@@ -72,6 +72,20 @@ test.describe("autenticação e sessão", () => {
   });
 });
 
+test.describe("cadastro", () => {
+  test("cria conta sem verificação de e-mail e entra direto no dashboard", async ({ page }) => {
+    const email = `e2e-${Date.now()}@example.com`;
+    await page.goto("/cadastro");
+    await page.getByLabel("Como quer ser chamado?").fill("Teste Cadastro");
+    await page.getByLabel("E-mail").fill(email);
+    await page.getByLabel("Senha forte", { exact: true }).fill("Teste@12345");
+    await page.getByRole("checkbox").check();
+    await page.getByRole("button", { name: "Criar conta e entrar" }).click();
+    await expect(page).toHaveURL(/\/dashboard/);
+    await expect(page.getByText("Saldo líquido real")).toBeVisible();
+  });
+});
+
 test.describe("APIs protegidas", () => {
   test("requisição mutante sem Origin é bloqueada (CSRF)", async ({ request }) => {
     const response = await request.post("/api/auth/login", { data: DEMO });

@@ -188,20 +188,11 @@ export async function createUser(data: {
       firstName: data.firstName,
       email: data.email.toLowerCase(),
       passwordHash: data.passwordHash,
+      emailVerified: new Date(),
       passwordHistory: { create: { passwordHash: data.passwordHash } },
     },
   });
   return mapPrismaUser(user);
-}
-
-export async function verifyUserEmail(userId: string) {
-  if (isDemoMode()) {
-    const state = await getDemoState();
-    const user = state.users.find((u) => u.id === userId);
-    if (user) user.emailVerified = new Date().toISOString();
-    return;
-  }
-  await db().user.update({ where: { id: userId }, data: { emailVerified: new Date() } });
 }
 
 export async function markLoginFailure(userId: string) {
@@ -516,7 +507,7 @@ export async function consumeEmailOtp(
 }
 
 // ---------------------------------------------------------------------------
-// Provisionamento do template financeiro (após validação de e-mail)
+// Provisionamento do template financeiro (na criação da conta)
 // ---------------------------------------------------------------------------
 
 export async function provisionUserData(userId: string) {

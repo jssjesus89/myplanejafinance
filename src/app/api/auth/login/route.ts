@@ -13,6 +13,7 @@ import {
   consumeRecoveryCode,
   findUserByEmail,
   markLoginFailure,
+  provisionUserData,
 } from "@/lib/repository";
 import { firstError, loginSchema } from "@/lib/validators";
 
@@ -88,15 +89,6 @@ export async function POST(request: Request) {
     );
   }
 
-  if (!user.emailVerified) {
-    return apiError(
-      "Confirme seu e-mail antes de acessar. Verifique sua caixa de entrada.",
-      403,
-      "EMAIL_UNVERIFIED",
-      { email: user.email, redirect: `/verificar-email?email=${encodeURIComponent(user.email)}` },
-    );
-  }
-
   let usedRecoveryCode = false;
   if (user.twoFactorEnabled) {
     const totpOk = Boolean(
@@ -135,6 +127,7 @@ export async function POST(request: Request) {
   }
 
   await clearLoginFailures(user.id);
+  await provisionUserData(user.id);
 
   const token = await signSession(user);
   await setSessionCookie(token);

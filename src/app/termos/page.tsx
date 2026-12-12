@@ -63,7 +63,7 @@ const sections = [
   {
     title: "8. Contato",
     body: [
-      "Dúvidas sobre estes termos: security@myplanejafinancejua.com.br.",
+      "Dúvidas sobre estes termos: abra uma issue em github.com/jssjesus89/myplanejafinance/issues.",
       "Estes termos podem ser atualizados; a data da última revisão é exibida abaixo.",
     ],
   },

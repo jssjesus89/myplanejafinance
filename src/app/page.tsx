@@ -10,7 +10,6 @@ import {
   KeyRound,
   LineChart,
   LockKeyhole,
-  MailCheck,
   RefreshCw,
   ShieldCheck,
   Sparkles,
@@ -60,9 +59,9 @@ const features = [
 
 const security = [
   {
-    icon: MailCheck,
-    title: "E-mail obrigatório",
-    text: "Conta bloqueada até a confirmação. Tokens de uso único com 24h e OTP de 6 dígitos.",
+    icon: ShieldCheck,
+    title: "2FA TOTP",
+    text: "Senha forte, autenticação em dois fatores e 10 códigos de recuperação de uso único.",
   },
   {
     icon: KeyRound,

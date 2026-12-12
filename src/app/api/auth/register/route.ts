@@ -1,11 +1,9 @@
 import { apiError, clientIpHash, getClientIp, guardRequest, json, readJson } from "@/lib/api";
 import { rateLimit } from "@/lib/auth/rate-limit";
 import { evaluatePassword, hashPassword } from "@/lib/auth/password";
-import { sendVerificationEmail } from "@/lib/auth/email";
-import { issueEmailToken } from "@/lib/auth/tokens";
-import { addAuditLog, createUser, findUserByEmail } from "@/lib/repository";
+import { setSessionCookie, signSession } from "@/lib/auth/session";
+import { addAuditLog, createUser, findUserByEmail, provisionUserData } from "@/lib/repository";
 import { firstError, registerSchema } from "@/lib/validators";
-import { EMAIL_TOKEN_TTL_HOURS } from "@/lib/constants";
 
 export async function POST(request: Request) {
   const guard = guardRequest(request);
@@ -48,30 +46,25 @@ export async function POST(request: Request) {
       passwordHash: await hashPassword(parsed.data.password),
     });
 
-    const { token, otp } = await issueEmailToken(user.id, "VERIFY_EMAIL");
-    const delivery = await sendVerificationEmail({
-      to: user.email,
-      firstName: user.firstName,
-      token,
-      otp,
-    });
+    await provisionUserData(user.id);
 
     await addAuditLog({
       userId: user.id,
       action: "auth.register",
       ipHash: clientIpHash(request),
-      metadata: { emailVerified: false },
+      metadata: { emailVerified: true, emailVerification: "disabled" },
     });
+
+    const token = await signSession(user);
+    await setSessionCookie(token);
 
     return json(
       {
         ok: true,
         email: user.email,
-        delivered: delivery.delivered,
-        expiresInHours: EMAIL_TOKEN_TTL_HOURS,
-        ...(delivery.devToken ? { devToken: delivery.devToken, devOtp: delivery.devOtp } : {}),
+        redirect: "/dashboard",
         message:
-          "Conta criada. Confirme seu e-mail para liberar o acesso. Nenhuma rota é liberada antes da validação.",
+          "Conta criada e sessão iniciada. A verificação por e-mail está desativada; ative o 2FA para reforçar a segurança.",
       },
       { status: 201 },
     );

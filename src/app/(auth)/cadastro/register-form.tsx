@@ -14,9 +14,8 @@ import { evaluatePassword } from "@/lib/password-strength";
 
 type RegisterResponse = {
   email: string;
-  devToken?: string;
-  devOtp?: string;
-  delivered: boolean;
+  redirect?: string;
+  message?: string;
 };
 
 export function RegisterForm() {
@@ -41,19 +40,15 @@ export function RegisterForm() {
 
     setLoading(true);
     try {
-      const data = await postJson<RegisterResponse>("/api/auth/register", {
+      await postJson<RegisterResponse>("/api/auth/register", {
         firstName,
         email,
         password,
         acceptedTerms: accepted,
       });
 
-      const params = new URLSearchParams({ email: data.email });
-      if (data.devToken) params.set("token", data.devToken);
-      if (data.devOtp) params.set("code", data.devOtp);
-      if (!data.delivered) params.set("dev", "1");
-
-      router.push(`/verificar-email?${params.toString()}`);
+      router.replace("/dashboard");
+      router.refresh();
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "Não foi possível criar a conta.");
     } finally {
@@ -66,7 +61,8 @@ export function RegisterForm() {
       <div>
         <h1 className="text-2xl font-semibold tracking-tight">Criar conta segura</h1>
         <p className="mt-1.5 text-sm text-muted-foreground">
-          O acesso só é liberado após a confirmação do e-mail.
+          Cadastro imediato, sem confirmação por e-mail. Proteja o acesso com uma senha forte e ative o
+          2FA depois de entrar.
         </p>
       </div>
 
@@ -111,7 +107,7 @@ export function RegisterForm() {
             />
           </div>
           <p className="text-[11px] text-muted-foreground">
-            Enviaremos um link de uso único (24h) e um código OTP de 6 dígitos.
+            O e-mail é apenas o identificador de login. Nenhuma mensagem será enviada.
           </p>
         </div>
 
@@ -151,7 +147,7 @@ export function RegisterForm() {
 
         <Button type="submit" size="lg" className="w-full" disabled={loading || !accepted}>
           {loading ? <Loader2 className="size-4 animate-spin" /> : <ArrowRight className="size-4" />}
-          {loading ? "Criando conta..." : "Criar conta e validar e-mail"}
+          {loading ? "Criando conta..." : "Criar conta e entrar"}
         </Button>
       </form>
 

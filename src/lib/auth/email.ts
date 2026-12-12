@@ -62,23 +62,6 @@ async function deliver(to: string, subject: string, html: string, dev: { token: 
   return { delivered: true };
 }
 
-export async function sendVerificationEmail(params: {
-  to: string;
-  firstName: string;
-  token: string;
-  otp: string;
-}) {
-  const url = link("/verificar-email", params.token);
-  const html = layout(
-    `Confirme seu e-mail, ${escapeHtml(params.firstName)}`,
-    `<p style="font-size:14px;line-height:1.6">Sua conta está criada, mas permanece <strong>bloqueada</strong> até a confirmação do e-mail. O link expira em 24 horas.</p>
-     <p style="text-align:center;margin:28px 0"><a href="${url}" style="background:#0f172a;color:#fff;text-decoration:none;padding:12px 22px;border-radius:10px;font-weight:600;font-size:14px">Confirmar e-mail</a></p>
-     <p style="font-size:13px;color:#475569">Ou use o código de 6 dígitos:</p>
-     <p style="font-size:26px;letter-spacing:8px;font-weight:700;margin:8px 0 0">${params.otp}</p>`,
-  );
-  return deliver(params.to, "Confirme seu e-mail — Consultor Financeiro", html, params);
-}
-
 export async function sendPasswordResetEmail(params: {
   to: string;
   firstName: string;

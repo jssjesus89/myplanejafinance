@@ -1,6 +1,6 @@
 import { apiError, guardRequest, json, readJson } from "@/lib/api";
 import { rateLimit } from "@/lib/auth/rate-limit";
-import { sendPasswordResetEmail } from "@/lib/auth/email";
+import { emailConfigured, sendPasswordResetEmail } from "@/lib/auth/email";
 import { issueEmailToken } from "@/lib/auth/tokens";
 import { addAuditLog, findUserByEmail } from "@/lib/repository";
 import { firstError, forgotPasswordSchema } from "@/lib/validators";
@@ -11,6 +11,14 @@ export async function POST(request: Request) {
 
   const body = await readJson(request);
   if (!body) return apiError("Corpo da requisição inválido.", 400);
+
+  if (!emailConfigured()) {
+    return apiError(
+      "A recuperação por e-mail está desativada neste ambiente. Use os códigos de recuperação do 2FA ou contate o administrador.",
+      503,
+      "EMAIL_DISABLED",
+    );
+  }
 
   const parsed = forgotPasswordSchema.safeParse(body);
   if (!parsed.success) return apiError(firstError(parsed.error), 422, "VALIDATION_ERROR");
@@ -30,7 +38,7 @@ export async function POST(request: Request) {
 
   try {
     const user = await findUserByEmail(parsed.data.email);
-    if (!user || !user.emailVerified) return json(generic);
+    if (!user) return json(generic);
 
     const { token, otp } = await issueEmailToken(user.id, "RESET_PASSWORD");
     const delivery = await sendPasswordResetEmail({

@@ -12,9 +12,6 @@ export default async function AppLayout({ children }: { children: React.ReactNod
   if (auth.status === "unauthenticated") {
     redirect("/login");
   }
-  if (auth.status === "unverified") {
-    redirect(`/verificar-email?email=${encodeURIComponent(auth.user.email)}`);
-  }
   if (auth.status === "password_expired") {
     redirect("/renovar-senha?expired=1");
   }

@@ -2,7 +2,9 @@
 
 ## Reportando vulnerabilidades
 
-Envie um e-mail para `security@myplanejafinancejua.com.br` com:
+Abra um relato privado em
+[github.com/jssjesus89/myplanejafinance/security/advisories/new](https://github.com/jssjesus89/myplanejafinance/security/advisories/new)
+com:
 
 - descrição do problema;
 - passos para reproduzir;
@@ -37,6 +39,7 @@ do necessário para demonstrá-la.
 | Sessão | JWT HS256 em cookie HttpOnly/Secure/SameSite=Strict, 15 dias |
 | 2FA | TOTP com segredo cifrado em AES-256-GCM + 10 códigos de recuperação de uso único |
 | Rate limit | 5 tentativas de login + bloqueio temporário; Upstash distribuído quando configurado |
+| Verificação por e-mail | Desativada para eliminar custos; compensada por senha forte, 2FA TOTP e códigos de recuperação |
 | CSRF | SameSite=Strict + validação de Origin |
 | XSS | React escaping, CSP com nonce por requisição + `strict-dynamic`, sem HTML do usuário |
 | IDOR | Escopo por `userId` em todas as consultas |

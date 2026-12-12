@@ -15,7 +15,7 @@ type LoginResponse = {
   message?: string;
 };
 
-export function LoginForm({ verified, reset, next }: { verified: boolean; reset: boolean; next: string }) {
+export function LoginForm({ reset, next }: { reset: boolean; next: string }) {
   const router = useRouter();
   const [email, setEmail] = React.useState("");
   const [password, setPassword] = React.useState("");
@@ -47,9 +47,6 @@ export function LoginForm({ verified, reset, next }: { verified: boolean; reset:
         if (err.code === "TOTP_REQUIRED") {
           setShowTotp(true);
           setError("Este dispositivo exige autenticação em dois fatores.");
-        } else if (err.code === "EMAIL_UNVERIFIED") {
-          const target = typeof err.data.redirect === "string" ? err.data.redirect : "/verificar-email";
-          router.push(target);
         } else {
           setError(err.message);
         }
@@ -89,11 +86,6 @@ export function LoginForm({ verified, reset, next }: { verified: boolean; reset:
         </p>
       </div>
 
-      {verified ? (
-        <Alert variant="success" title="E-mail confirmado">
-          Sua conta foi liberada. Faça login para continuar.
-        </Alert>
-      ) : null}
       {reset ? (
         <Alert variant="success" title="Senha redefinida">
           Todas as sessões anteriores foram invalidadas. Entre com a nova senha.

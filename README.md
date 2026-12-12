@@ -4,8 +4,8 @@ Controle financeiro pessoal, câmbio e gestão de patrimônio com **privacidade 
 bancários são lidos e sanitizados **100% no navegador**; o servidor recebe apenas o payload mínimo,
 sem CPF, cartão, conta, agência, IBAN, Pix, endereço ou contrato.
 
-**Site oficial:** [myplanejafinancejua.com.br](https://myplanejafinancejua.com.br) (DNS pendente de registro)
-**Ambiente publicado:** [myplanejafinance.vercel.app](https://myplanejafinance.vercel.app)
+**Site oficial:** [myplanejafinance.vercel.app](https://myplanejafinance.vercel.app) — hospedado na
+Vercel, com HTTPS automático e sem custo de domínio/DNS.
 
 ![status](https://img.shields.io/badge/status-production--ready-0f766e)
 ![next](https://img.shields.io/badge/Next.js-15-black)
@@ -13,9 +13,9 @@ sem CPF, cartão, conta, agência, IBAN, Pix, endereço ou contrato.
 
 ## Recursos
 
-- **Autenticação completa** — cadastro, verificação por e-mail (24h), login com rate limit, sessão JWT
-  de 15 dias, senha com validade de 15 dias, histórico das 3 últimas, 2FA TOTP opcional e **10 códigos
-  de recuperação** de uso único.
+- **Autenticação completa** — cadastro com login imediato (sem verificação por e-mail), rate limit,
+  sessão JWT de 15 dias, senha com validade de 15 dias, histórico das 3 últimas, 2FA TOTP opcional e
+  **10 códigos de recuperação** de uso único.
 - **Privacidade (LGPD)** — exportação completa em JSON, exclusão definitiva da conta e encerramento de
   todas as sessões direto em `/configuracoes`, além das páginas públicas de Termos de Uso e Política de
   Privacidade.
@@ -71,8 +71,8 @@ npm run dev
 | `DATABASE_URL` | produção | Connection string PostgreSQL. |
 | `AUTH_SECRET` | produção | Segredo JWT com 32+ bytes. |
 | `ENCRYPTION_KEY` | produção | Chave AES-256-GCM em base64. |
-| `RESEND_API_KEY` | produção | Envio de e-mails. |
-| `EMAIL_FROM` | produção | Remetente verificado no Resend. |
+| `RESEND_API_KEY` | opcional | Apenas para recuperação de senha por e-mail. Sem chave, esse fluxo fica desativado. |
+| `EMAIL_FROM` | opcional | Remetente verificado no Resend, se a recuperação por e-mail for habilitada. |
 | `NEXT_PUBLIC_APP_URL` | recomendada | URL pública (usada no CSRF e links). |
 | `DEMO_MODE` | opcional | `true` força o modo em memória. |
 | `UPSTASH_REDIS_REST_URL/TOKEN` | opcional | Rate limit distribuído. |
@@ -139,29 +139,17 @@ Ambiente publicado: [myplanejafinance.vercel.app](https://myplanejafinance.verce
 
 1. Importe o repositório `jssjesus89/myplanejafinance` na Vercel.
 2. Configure as variáveis de produção (`AUTH_SECRET`, `ENCRYPTION_KEY`,
-   `NEXT_PUBLIC_APP_URL=https://myplanejafinancejua.com.br`, `EMAIL_FROM`).
+   `NEXT_PUBLIC_APP_URL=https://myplanejafinance.vercel.app`).
 3. Sem banco, defina `DEMO_MODE=true` — o app funciona, mas **não persiste dados**.
 4. Com banco, rode `npm run db:deploy` e `npm run db:seed` uma vez.
-5. Aponte o domínio e force HTTPS.
+5. Publique e use o domínio gratuito `myplanejafinance.vercel.app`; o TLS é emitido automaticamente.
 
-### DNS do domínio
+### Domínio e HTTPS
 
-Domínio já adicionado ao projeto na Vercel. Como `myplanejafinancejua.com.br` ainda não está
-registrado no Registro.br, é necessário:
-
-1. Registrar o domínio em [registro.br](https://registro.br) (ou transferir a titularidade).
-2. No painel de DNS do Registro.br, criar:
-
-| Tipo | Nome | Valor |
-| --- | --- | --- |
-| `A` | `@` | `216.198.79.1` |
-| `A` | `@` | `64.29.17.1` |
-| `CNAME` | `www` | `923d027a08408a5f.vercel-dns-017.com` |
-
-3. Rodar `npx vercel domains verify myplanejafinancejua.com.br` (ou aguardar a verificação automática).
-4. A Vercel emite e renova o certificado TLS automaticamente após a propagação.
-
-Alternativa: delegar o domínio aos nameservers `ns1.vercel-dns.com` e `ns2.vercel-dns.com`.
+Não é necessário registrar domínio no Registro.br. A URL `myplanejafinance.vercel.app` já oferece
+HTTPS, CSP e todos os recursos do app. Se no futuro quiser um domínio próprio, basta adicioná-lo em
+**Project → Settings → Domains** e apontar o DNS para a Vercel; o código usa `NEXT_PUBLIC_APP_URL`
+para gerar links e validar `Origin`.
 
 ## Documentação
 

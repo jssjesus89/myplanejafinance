@@ -58,15 +58,15 @@ dívidas, patrimônio, câmbio e investimentos. O diferencial é a **privacidade
 2. Informe nome, e-mail e uma senha forte.
 3. Leia e aceite os termos de uso e a política de privacidade (LGPD). Os dois documentos também ficam
    disponíveis publicamente em `/termos` e `/privacidade`.
-4. O sistema envia um link e um código OTP para o e-mail cadastrado.
+4. A conta é criada e a sessão é iniciada **na hora**: você entra direto no dashboard, sem confirmação
+   por e-mail.
 
-### 2.2 Verificar o e-mail
+### 2.2 Sobre a verificação de e-mail
 
-- O acesso fica **totalmente bloqueado** até a verificação.
-- O link e o código têm validade de **24 horas**.
-- Se o e-mail não chegar, use **Reenviar verificação** na tela de confirmação.
-- Em ambiente de desenvolvimento, o token e o OTP aparecem na própria resposta da API para facilitar
-  os testes. Em produção eles só vão por e-mail.
+- A verificação por e-mail foi **desativada** para eliminar custos de domínio e envio.
+- O e-mail funciona apenas como **identificador de login**; nenhuma mensagem é enviada no cadastro.
+- Como compensação, use uma senha forte (mínimo de 10 caracteres, com maiúsculas, minúsculas, número e
+  símbolo) e **ative o 2FA** em **Segurança** logo após criar a conta.
 
 ### 2.3 Entrar
 
@@ -105,7 +105,7 @@ informação é persistida.
 | Histórico | As 3 últimas senhas são comparadas para impedir reutilização. |
 | Sessão | JWT assinado em cookie `HttpOnly`, `Secure`, `SameSite=Strict`, com 15 dias. |
 | Rate limit | 5 tentativas de login; bloqueio temporário após exceder. |
-| E-mail | Verificação obrigatória com token + OTP de 24 horas. |
+| E-mail | Apenas identificador de login; sem verificação por e-mail. |
 | 2FA | TOTP opcional (Google Authenticator, Authy, 1Password). |
 | CSRF | Validação de `Origin` em todas as requisições mutantes. |
 | IDOR | Toda consulta e alteração é escopada pelo usuário autenticado. |
@@ -124,7 +124,7 @@ informação é persistida.
 
 - Use uma senha única e um gerenciador de senhas.
 - Ative o 2FA em **Segurança**.
-- Não compartilhe o link de verificação de e-mail.
+- Guarde os códigos de recuperação do 2FA em local seguro e offline.
 - Evite usar redes públicas para importar extratos.
 - Revise os lançamentos marcados como reembolsáveis antes de confirmar.
 
@@ -356,7 +356,7 @@ meses em vez dos 22 restantes.
 
 Em **Segurança** você encontra:
 
-- Status de verificação do e-mail.
+- Identificador de login (e-mail) e alerta para ativar o 2FA.
 - Idade da senha e dias restantes até a expiração.
 - Status do 2FA.
 - Informações da sessão.
@@ -410,7 +410,7 @@ Solicite a exclusão em **Segurança** ou pelo canal de suporte. Os dados vincul
 
 | Sintoma | Causa provável | Solução |
 | --- | --- | --- |
-| Não recebo o e-mail de verificação | Spam, e-mail incorreto ou provedor lento | Verifique spam e use **Reenviar verificação**. |
+| Não recebo e-mail de recuperação de senha | Recurso desativado sem `RESEND_API_KEY` | Use os códigos de recuperação do 2FA ou contate o administrador. |
 | Login bloqueado | 5 tentativas inválidas | Aguarde o bloqueio temporário ou redefina a senha. |
 | “Senha expirou” | 15 dias desde a última troca | Renove a senha na tela indicada. |
 | Importação não encontra transações | Layout de arquivo não reconhecido | Confira o formato e tente CSV exportado pelo banco. |
@@ -424,5 +424,6 @@ Solicite a exclusão em **Segurança** ou pelo canal de suporte. Os dados vincul
 
 - Consulte também `docs/TECHNICAL_DOCS.md` para detalhes de arquitetura.
 - Abra uma issue no repositório do projeto.
-- Em caso de incidente de segurança, envie e-mail para `security@myplanejafinancejua.com.br`
+- Em caso de incidente de segurança, abra um relato privado em
+  [github.com/jssjesus89/myplanejafinance/security/advisories/new](https://github.com/jssjesus89/myplanejafinance/security/advisories/new)
   ou siga o canal descrito em `SECURITY.md`.

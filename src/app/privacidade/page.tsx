@@ -21,7 +21,7 @@ const sections = [
     title: "2. Para que usamos",
     body: [
       "Prestar o serviço de controle financeiro, autenticar sua conta e proteger o acesso.",
-      "Enviar e-mails transacionais de verificação e recuperação de senha.",
+      "Enviar e-mails transacionais de recuperação de senha, quando esse recurso opcional está habilitado.",
       "Cumprir obrigações legais, prevenir fraudes e manter registros de segurança.",
       "Não vendemos dados, não usamos rastreamento publicitário e não compartilhamos seus dados financeiros.",
     ],
@@ -48,7 +48,7 @@ const sections = [
     body: [
       "Confirmação de tratamento, acesso, correção, portabilidade, eliminação e informação sobre compartilhamento.",
       "A exportação completa dos seus dados está disponível em Configurações → Privacidade e dados (LGPD).",
-      "Para exercer outros direitos, escreva para security@myplanejafinancejua.com.br.",
+      "Para exercer outros direitos, abra um relato privado em github.com/jssjesus89/myplanejafinance/security/advisories/new.",
     ],
   },
   {
@@ -62,7 +62,7 @@ const sections = [
   {
     title: "7. Contato",
     body: [
-      "Encarregado de dados: security@myplanejafinancejua.com.br.",
+      "Encarregado de dados: canal privado em github.com/jssjesus89/myplanejafinance/security/advisories/new.",
       "Esta política pode ser atualizada; a data da última revisão é exibida abaixo.",
     ],
   },

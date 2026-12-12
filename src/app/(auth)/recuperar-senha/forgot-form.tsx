@@ -9,7 +9,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { ApiError, postJson } from "@/lib/client";
 
-export function ForgotPasswordForm() {
+export function ForgotPasswordForm({ emailEnabled }: { emailEnabled: boolean }) {
   const [email, setEmail] = React.useState("");
   const [loading, setLoading] = React.useState(false);
   const [sent, setSent] = React.useState(false);
@@ -37,6 +37,31 @@ export function ForgotPasswordForm() {
       setLoading(false);
     }
   };
+
+  if (!emailEnabled) {
+    return (
+      <div className="space-y-6">
+        <div>
+          <h1 className="text-2xl font-semibold tracking-tight">Recuperar senha</h1>
+          <p className="mt-1.5 text-sm text-muted-foreground">
+            A recuperação por e-mail está desativada para eliminar custos de domínio e envio.
+          </p>
+        </div>
+
+        <Alert variant="warning" title="Sem envio de e-mail">
+          Se você perdeu a senha, use os <strong>códigos de recuperação do 2FA</strong> ou entre em
+          contato com o administrador do projeto. Para reativar a recuperação por e-mail no futuro,
+          configure <code>RESEND_API_KEY</code> e <code>EMAIL_FROM</code> com um domínio verificado.
+        </Alert>
+
+        <Button asChild className="w-full" size="lg">
+          <Link href="/login">
+            <ArrowLeft className="size-4" /> Voltar ao login
+          </Link>
+        </Button>
+      </div>
+    );
+  }
 
   if (sent) {
     const params = new URLSearchParams({ email });

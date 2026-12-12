@@ -33,8 +33,8 @@ export default function GlobalError({
           <div className="space-y-2">
             <h1 className="text-2xl font-semibold">Algo saiu do previsto</h1>
             <p className="text-sm text-slate-600">
-              O erro foi registrado sem dados pessoais. Tente recarregar a página. Se persistir, fale com
-              o suporte em security@myplanejafinancejua.com.br.
+              O erro foi registrado sem dados pessoais. Tente recarregar a página. Se persistir, abra uma
+              issue em github.com/jssjesus89/myplanejafinance/issues.
             </p>
             {error.digest ? (
               <p className="text-xs text-slate-500">

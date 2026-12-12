@@ -56,7 +56,7 @@ export async function createDemoUser(data: {
     firstName: data.firstName,
     email: data.email.toLowerCase(),
     passwordHash: data.passwordHash,
-    emailVerified: null,
+    emailVerified: now,
     failedLoginAttempts: 0,
     lockedUntil: null,
     passwordUpdatedAt: now,

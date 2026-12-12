@@ -1,6 +1,40 @@
+import { createHmac } from "node:crypto";
 import { expect, test, type APIRequestContext } from "@playwright/test";
 
 const DEMO = { email: "demo@consultor.finance", password: "Demo@12345" };
+
+const BASE32 = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+
+function base32Decode(input: string) {
+  let bits = 0;
+  let value = 0;
+  const bytes: number[] = [];
+  for (const char of input.replace(/=+$/g, "").toUpperCase()) {
+    const index = BASE32.indexOf(char);
+    if (index === -1) continue;
+    value = (value << 5) | index;
+    bits += 5;
+    if (bits >= 8) {
+      bytes.push((value >>> (bits - 8)) & 0xff);
+      bits -= 8;
+    }
+  }
+  return Buffer.from(bytes);
+}
+
+function generateTotp(secret: string) {
+  const counter = Math.floor(Date.now() / 30_000);
+  const buffer = Buffer.alloc(8);
+  buffer.writeBigUInt64BE(BigInt(counter));
+  const digest = createHmac("sha1", base32Decode(secret)).update(buffer).digest();
+  const offset = digest[digest.length - 1] & 0x0f;
+  const code =
+    ((digest[offset] & 0x7f) << 24) |
+    ((digest[offset + 1] & 0xff) << 16) |
+    ((digest[offset + 2] & 0xff) << 8) |
+    (digest[offset + 3] & 0xff);
+  return String(code % 1_000_000).padStart(6, "0");
+}
 
 async function loginDemo(request: APIRequestContext, origin: string) {
   const response = await request.post("/api/auth/login", {
@@ -87,5 +121,74 @@ test.describe("APIs protegidas", () => {
       data: { ...DEMO, recoveryCode: "AAAAA-BBBBB" },
     });
     expect([200, 401]).toContain(response.status());
+  });
+});
+
+test.describe("páginas legais", () => {
+  test("política de privacidade e termos estão acessíveis", async ({ request }) => {
+    for (const path of ["/privacidade", "/termos"]) {
+      const response = await request.get(path);
+      expect(response.status()).toBe(200);
+      const html = await response.text();
+      expect(html).toContain("LGPD");
+    }
+  });
+});
+
+test.describe("2FA e códigos de recuperação", () => {
+  test("ativa 2FA, faz login com TOTP e consome código de recuperação", async ({
+    request,
+    baseURL,
+  }) => {
+    const origin = baseURL!;
+    await loginDemo(request, origin);
+
+    const start = await request.post("/api/auth/2fa", {
+      headers: { Origin: origin },
+      data: { action: "start" },
+    });
+    expect(start.status()).toBe(200);
+    const { secret } = (await start.json()) as { secret: string };
+
+    const enable = await request.post("/api/auth/2fa", {
+      headers: { Origin: origin },
+      data: { action: "enable", code: generateTotp(secret) },
+    });
+    expect(enable.status()).toBe(200);
+    const enabled = (await enable.json()) as { recoveryCodes: string[] };
+    expect(enabled.recoveryCodes).toHaveLength(10);
+
+    const status = await request.get("/api/auth/2fa");
+    expect(status.status()).toBe(200);
+    const statusBody = (await status.json()) as {
+      twoFactorEnabled: boolean;
+      recoveryCodesRemaining: number;
+    };
+    expect(statusBody.twoFactorEnabled).toBe(true);
+    expect(statusBody.recoveryCodesRemaining).toBe(10);
+
+    const totpLogin = await request.post("/api/auth/login", {
+      headers: { Origin: origin },
+      data: { ...DEMO, totp: generateTotp(secret) },
+    });
+    expect(totpLogin.status()).toBe(200);
+
+    const recoveryLogin = await request.post("/api/auth/login", {
+      headers: { Origin: origin },
+      data: { ...DEMO, recoveryCode: enabled.recoveryCodes[0] },
+    });
+    expect(recoveryLogin.status()).toBe(200);
+
+    const reused = await request.post("/api/auth/login", {
+      headers: { Origin: origin },
+      data: { ...DEMO, recoveryCode: enabled.recoveryCodes[0] },
+    });
+    expect(reused.status()).toBe(401);
+
+    const disable = await request.post("/api/auth/2fa", {
+      headers: { Origin: origin },
+      data: { action: "disable", password: DEMO.password },
+    });
+    expect(disable.status()).toBe(200);
   });
 });

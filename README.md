@@ -4,7 +4,7 @@ Controle financeiro pessoal, câmbio e gestão de patrimônio com **privacidade 
 bancários são lidos e sanitizados **100% no navegador**; o servidor recebe apenas o payload mínimo,
 sem CPF, cartão, conta, agência, IBAN, Pix, endereço ou contrato.
 
-**Site oficial:** [myplanejafinance.com.br](https://myplanejafinance.com.br) (DNS em configuração)
+**Site oficial:** [myplanejafinancejua.com.br](https://myplanejafinancejua.com.br) (DNS pendente de registro)
 **Ambiente publicado:** [myplanejafinance.vercel.app](https://myplanejafinance.vercel.app)
 
 ![status](https://img.shields.io/badge/status-production--ready-0f766e)
@@ -17,7 +17,8 @@ sem CPF, cartão, conta, agência, IBAN, Pix, endereço ou contrato.
   de 15 dias, senha com validade de 15 dias, histórico das 3 últimas, 2FA TOTP opcional e **10 códigos
   de recuperação** de uso único.
 - **Privacidade (LGPD)** — exportação completa em JSON, exclusão definitiva da conta e encerramento de
-  todas as sessões direto em `/configuracoes`.
+  todas as sessões direto em `/configuracoes`, além das páginas públicas de Termos de Uso e Política de
+  Privacidade.
 - **Dashboard** — patrimônio líquido, dívida total, reembolsos pendentes, fluxo de caixa livre,
   comprometimento da renda e três gráficos.
 - **Importação local** — CSV, OFX e PDF processados no navegador, com sanitização por regex, selo de
@@ -33,7 +34,8 @@ sem CPF, cartão, conta, agência, IBAN, Pix, endereço ou contrato.
 ## Stack
 
 Next.js 15 (App Router) · React 19 · TypeScript · Tailwind CSS · Recharts · Prisma 6 · PostgreSQL
-(Neon/Supabase) · `jose` + bcryptjs · Resend · Upstash (opcional) · Papaparse · pdfjs-dist · Playwright.
+(Neon/Supabase) · `jose` + bcryptjs · Resend · Upstash (opcional) · Papaparse · pdfjs-dist · Vitest ·
+Playwright.
 
 ## Quickstart
 
@@ -89,6 +91,8 @@ node -e "console.log(require('crypto').randomBytes(32).toString('base64'))"
 | `npm run build` | Prisma generate + build de produção. |
 | `npm run start` | Servidor de produção. |
 | `npm run typecheck` | TypeScript estrito. |
+| `npm test` | Testes unitários com Vitest. |
+| `npm run test:watch` | Vitest em modo watch. |
 | `npm run lint` | ESLint do Next. |
 | `npm run db:push` | Sincroniza o schema (desenvolvimento). |
 | `npm run db:migrate` | Cria migração de desenvolvimento. |
@@ -109,6 +113,8 @@ src/lib/import      parsers client-side
 src/lib            domínio financeiro e repositório
 prisma              schema + seed
 docs                manual e documentação técnica
+tests               testes unitários (Vitest)
+e2e                 testes de ponta a ponta (Playwright)
 scripts             geração de docs
 ```
 
@@ -133,14 +139,14 @@ Ambiente publicado: [myplanejafinance.vercel.app](https://myplanejafinance.verce
 
 1. Importe o repositório `jssjesus89/myplanejafinance` na Vercel.
 2. Configure as variáveis de produção (`AUTH_SECRET`, `ENCRYPTION_KEY`,
-   `NEXT_PUBLIC_APP_URL=https://myplanejafinance.com.br`, `EMAIL_FROM`).
+   `NEXT_PUBLIC_APP_URL=https://myplanejafinancejua.com.br`, `EMAIL_FROM`).
 3. Sem banco, defina `DEMO_MODE=true` — o app funciona, mas **não persiste dados**.
 4. Com banco, rode `npm run db:deploy` e `npm run db:seed` uma vez.
 5. Aponte o domínio e force HTTPS.
 
 ### DNS do domínio
 
-Domínio já adicionado ao projeto na Vercel. Como `myplanejafinance.com.br` ainda não está
+Domínio já adicionado ao projeto na Vercel. Como `myplanejafinancejua.com.br` ainda não está
 registrado no Registro.br, é necessário:
 
 1. Registrar o domínio em [registro.br](https://registro.br) (ou transferir a titularidade).
@@ -152,7 +158,7 @@ registrado no Registro.br, é necessário:
 | `A` | `@` | `64.29.17.1` |
 | `CNAME` | `www` | `923d027a08408a5f.vercel-dns-017.com` |
 
-3. Rodar `npx vercel domains verify myplanejafinance.com.br` (ou aguardar a verificação automática).
+3. Rodar `npx vercel domains verify myplanejafinancejua.com.br` (ou aguardar a verificação automática).
 4. A Vercel emite e renova o certificado TLS automaticamente após a propagação.
 
 Alternativa: delegar o domínio aos nameservers `ns1.vercel-dns.com` e `ns2.vercel-dns.com`.

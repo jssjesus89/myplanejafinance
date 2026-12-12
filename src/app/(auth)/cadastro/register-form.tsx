@@ -126,8 +126,26 @@ export function RegisterForm() {
             required
           />
           <span>
-            Li e aceito os termos de uso e a política de privacidade (LGPD). Seus dados financeiros
-            ficam vinculados apenas à sua conta; nenhum dado bancário é solicitado.
+            Li e aceito os{" "}
+            <Link
+              href="/termos"
+              target="_blank"
+              className="font-medium text-primary hover:underline"
+              onClick={(event) => event.stopPropagation()}
+            >
+              termos de uso
+            </Link>{" "}
+            e a{" "}
+            <Link
+              href="/privacidade"
+              target="_blank"
+              className="font-medium text-primary hover:underline"
+              onClick={(event) => event.stopPropagation()}
+            >
+              política de privacidade
+            </Link>{" "}
+            (LGPD). Seus dados financeiros ficam vinculados apenas à sua conta; nenhum dado bancário é
+            solicitado.
           </span>
         </label>
 

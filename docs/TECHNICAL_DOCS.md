@@ -417,8 +417,8 @@ DATABASE_URL=postgresql://...
 AUTH_SECRET=...            # >= 32 bytes
 ENCRYPTION_KEY=...         # base64 de 32 bytes
 RESEND_API_KEY=re_...
-EMAIL_FROM="Consultor Financeiro <nao-responda@myplanejafinance.com.br>"
-NEXT_PUBLIC_APP_URL=https://myplanejafinance.com.br
+EMAIL_FROM="Consultor Financeiro <nao-responda@myplanejafinancejua.com.br>"
+NEXT_PUBLIC_APP_URL=https://myplanejafinancejua.com.br
 DEMO_MODE=false
 UPSTASH_REDIS_REST_URL=    # opcional para rate limit distribuído
 UPSTASH_REDIS_REST_TOKEN=
@@ -433,14 +433,14 @@ Sem `DATABASE_URL`, a aplicação só inicia com `DEMO_MODE=true` (dados em mem�
 
 1. Importe o repositório `jssjesus89/myplanejafinance`.
 2. Configure as variáveis de ambiente (`AUTH_SECRET`, `ENCRYPTION_KEY`,
-   `NEXT_PUBLIC_APP_URL=https://myplanejafinance.com.br`, `DEMO_MODE=true` enquanto não houver banco).
+   `NEXT_PUBLIC_APP_URL=https://myplanejafinancejua.com.br`, `DEMO_MODE=true` enquanto não houver banco).
 3. Build command: `npm run build`.
 4. Com PostgreSQL, aplique as migrações: `npm run db:deploy` (job separado ou local).
 5. Com PostgreSQL, execute o seed uma vez: `npm run db:seed` (exige `SEED_PASSWORD` forte).
 
 `vercel.json` define região, headers e função de health.
 
-### Domínio `myplanejafinance.com.br`
+### Domínio `myplanejafinancejua.com.br`
 
 1. Registre o domínio no Registro.br (o RDAP retornou 404 em 11/12/2026, ou seja, ainda não registrado).
 2. Adicione o domínio no painel da Vercel (Project → Settings → Domains).
@@ -466,6 +466,7 @@ push com um token que tenha o escopo `workflow` (`gh auth refresh -s workflow`).
 
 - `npm ci`
 - `npm run typecheck`
+- `npm test`
 - `npm run build`
 - `npm audit --omit=dev` (não bloqueante)
 - Playwright: instala Chromium e roda `npm run test:e2e`
@@ -478,9 +479,24 @@ push com um token que tenha o escopo `workflow` (`gh auth refresh -s workflow`).
 ## 14. Testes e qualidade
 
 - `npm run typecheck` — TypeScript estrito.
+- `npm test` — testes unitários com Vitest (sanitizador, categorizador, motor financeiro e
+  códigos de recuperação).
+- `npm run test:watch` — Vitest em modo watch.
 - `npm run build` — build de produção.
 - `npm run lint` — regras do Next.
-- `npm run test:e2e` — Playwright E2E (login, proteção de rotas, importação e CSRF).
+- `npm run test:e2e` — Playwright E2E (login, proteção de rotas, importação, CSRF, ciclo 2FA e
+  páginas legais).
+
+### Vitest
+
+```bash
+npm test
+```
+
+A suíte cobre 28 casos em `tests/`: remoção de CPF/CNPJ/cartão/conta/endereço, preservação de
+descrições comerciais, categorização por palavra-chave/regra/fallback, métricas do dashboard,
+parsing de valores, hash de códigos de recuperação e schemas Zod de cadastro, login, transações e
+importação.
 
 ### Playwright
 
@@ -490,7 +506,9 @@ npm run test:e2e
 ```
 
 A suíte sobe o app em modo demo na porta `3100` (`DEMO_MODE=true`). Em CI, o workflow instala o
-Chromium e publica o relatório em caso de falha.
+Chromium e publica o relatório em caso de falha. Além dos fluxos de autenticação e importação, os
+testes cobrem o ciclo completo de 2FA (start, enable, TOTP, código de recuperação, reutilização e
+disable) e o acesso às páginas `/termos` e `/privacidade`.
 
 ### Cenários críticos a testar
 

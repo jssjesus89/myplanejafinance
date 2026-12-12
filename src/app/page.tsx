@@ -398,6 +398,8 @@ export default function LandingPage() {
           </p>
           <div className="flex items-center gap-4 text-xs text-muted-foreground">
             <Link href="/manual" className="hover:text-foreground">Manual</Link>
+            <Link href="/privacidade" className="hover:text-foreground">Privacidade</Link>
+            <Link href="/termos" className="hover:text-foreground">Termos</Link>
             <Link href="/login" className="hover:text-foreground">Entrar</Link>
             <ThemeToggle />
           </div>

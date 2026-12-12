@@ -135,8 +135,14 @@ export function redactPII(input: string): RedactionResult {
 }
 
 export function redactParticipantFields(text: string) {
-  // Nomes completos em caixa alta no início/fim da descrição (ex.: "FULANO DE TAL").
-  return text.replace(/\b[A-ZÀ-Ú]{2,}(?:\s+(?:DE|DA|DO|DOS|DAS|E|[A-ZÀ-Ú]{2,})){2,}\b/g, "[NOME REMOVIDO]");
+  // Nomes completos em caixa alta com partícula (ex.: "FULANO DE TAL") ou
+  // sequências muito longas (5+ palavras), preservando descrições comerciais.
+  return text
+    .replace(
+      /\b[A-ZÀ-Ú]{2,}(?:\s+(?:DE|DA|DO|DOS|DAS)\s+[A-ZÀ-Ú]{2,})+(?:\s+[A-ZÀ-Ú]{2,}){0,2}\b/g,
+      "[NOME REMOVIDO]",
+    )
+    .replace(/\b(?:[A-ZÀ-Ú]{2,}\s+){4,}[A-ZÀ-Ú]{2,}\b/g, "[NOME REMOVIDO]");
 }
 
 export function isProbablySafe(text: string) {

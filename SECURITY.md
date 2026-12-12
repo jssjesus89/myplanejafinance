@@ -2,7 +2,7 @@
 
 ## Reportando vulnerabilidades
 
-Envie um e-mail para `security@myplanejafinance.com.br` com:
+Envie um e-mail para `security@myplanejafinancejua.com.br` com:
 
 - descrição do problema;
 - passos para reproduzir;
@@ -46,18 +46,24 @@ do necessário para demonstrá-la.
 | Auditoria | Eventos sensíveis com IP em hash e logs JSON com redação |
 | Entrada | Limite de 1 MB por corpo JSON e validação Zod estrita |
 
-## Advisories de dependências (aceitos)
+## Advisories de dependências
 
-`npm audit` mantém avisos que **não têm correção sem upgrade major**:
+`npm audit` mantém apenas o grupo do Prisma, sem correção sem upgrade major:
 
 | Pacote | Severidade | Exposição | Mitigação |
 | --- | --- | --- | --- |
 | `prisma` / `@prisma/config` / `deepmerge-ts` / `effect` | alta | CLI de build/migração; não executado em runtime | Executado apenas em CI/deploy confiável; upgrade planejado para Prisma 7 |
-| `postcss` (interno do Next) | alta | processamento de CSS no build; nenhum CSS do usuário | Upgrade planejado para Next 16 |
-| `zod` 3.x | alta | validação de entrada em runtime | Corpos limitados a 1 MB, arrays com `max()` e schemas `.strict()` |
 
-Upgrades diretos já aplicados: `resend@4.8.0`, `tsx@4.23.15`, `postcss@8.5.23`.
-Os advisories de Prisma/Next serão resolvidos em uma janela de upgrade major com regressão completa.
+Correções já aplicadas nesta rodada:
+
+- `vitest@4.1.12` — elimina os advisories críticos de `tinypool` e `@vitest/mocker` (ferramenta de
+  teste, não incluída no runtime).
+- `zod@4.6.7` — corrige exaustão de memória em coleções com limites; schemas migrados para a API v4.
+- `postcss@8.5.23` via `overrides` — corrige o PostCSS interno do Next sem upgrade major para Next 16.
+- `@types/node@22.20.8` — alinhado ao peer do Vite 8 usado pelo Vitest 4.
+
+Upgrades diretos anteriores: `resend@4.8.0`, `tsx@4.23.15`. O grupo do Prisma será resolvido em uma
+janela de upgrade major com regressão completa.
 
 ## Divulgação responsável
 

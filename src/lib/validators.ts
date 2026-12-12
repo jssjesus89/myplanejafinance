@@ -19,7 +19,7 @@ export const registerSchema = z
     firstName: name,
     email,
     password,
-    acceptedTerms: z.literal(true, { errorMap: () => ({ message: "Aceite os termos e a política de privacidade." }) }),
+    acceptedTerms: z.literal(true, { message: "Aceite os termos e a política de privacidade." }),
   })
   .strict();
 

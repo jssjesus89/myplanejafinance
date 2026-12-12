@@ -56,7 +56,8 @@ dívidas, patrimônio, câmbio e investimentos. O diferencial é a **privacidade
 
 1. Acesse a página inicial e clique em **Criar conta**.
 2. Informe nome, e-mail e uma senha forte.
-3. Leia e aceite os termos de uso e a política de privacidade (LGPD).
+3. Leia e aceite os termos de uso e a política de privacidade (LGPD). Os dois documentos também ficam
+   disponíveis publicamente em `/termos` e `/privacidade`.
 4. O sistema envia um link e um código OTP para o e-mail cadastrado.
 
 ### 2.2 Verificar o e-mail
@@ -113,6 +114,7 @@ informação é persistida.
 ### 3.2 LGPD
 
 - **Minimização:** o servidor não recebe o arquivo do extrato nem identificadores bancários.
+- **Transparência:** os documentos completos estão em `/termos` e `/privacidade`.
 - **Finalidade:** os dados são usados apenas para gerar as análises que você vê.
 - **Transparência:** o selo de privacidade mostra exatamente o que foi removido e o que será enviado.
 - **Exclusão:** ao excluir a conta, os registros vinculados são removidos em cascata.
@@ -422,5 +424,5 @@ Solicite a exclusão em **Segurança** ou pelo canal de suporte. Os dados vincul
 
 - Consulte também `docs/TECHNICAL_DOCS.md` para detalhes de arquitetura.
 - Abra uma issue no repositório do projeto.
-- Em caso de incidente de segurança, envie e-mail para `security@myplanejafinance.com.br`
+- Em caso de incidente de segurança, envie e-mail para `security@myplanejafinancejua.com.br`
   ou siga o canal descrito em `SECURITY.md`.

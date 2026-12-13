@@ -3,7 +3,7 @@
 > Documento vivo. Partes geradas por `scripts/generate-docs.ts` são marcadas com
 > `<!-- BEGIN GENERATED -->
 
-<!-- Gerado automaticamente por scripts/generate-docs.ts em 2026-12-12. -->
+<!-- Gerado automaticamente por scripts/generate-docs.ts em 2026-12-13. -->
 
 ### Categorias padrão
 
@@ -52,7 +52,8 @@
 | Histórico de senhas | 3 últimas |
 | Tentativas de login | 5 antes do bloqueio |
 | Bloqueio temporário | 15 minutos |
-| Validade do token de recuperação (se e-mail habilitado) | 24 horas |
+| Códigos de recuperação | 10 de uso único gerados no cadastro |
+| Validade de tokens de e-mail (legado) | 24 horas |
 | Hash de senha | bcrypt custo 12 |
 | Criptografia de campos | AES-256-GCM |
 | Cookie de sessão | HttpOnly, Secure, SameSite=Strict |
@@ -89,7 +90,7 @@ são processados no navegador e apenas um payload sanitizado chega ao backend.
 | Gráficos | Recharts 2.15 |
 | Banco | PostgreSQL (Neon/Supabase) + Prisma 6.19 |
 | Autenticação | JWT com `jose`, bcryptjs custo 12, TOTP próprio |
-| E-mail | Resend 4 (opcional, recuperação de senha) |
+| Recuperação de senha | Códigos de recuperação (SHA-256) + TOTP, sem provedor de e-mail |
 | Dados remotos | AwesomeAPI (câmbio), BCB (Selic/CDI), SWR |
 | Parsers | Papaparse, `pdfjs-dist`, parser OFX próprio |
 | Deploy | Vercel + GitHub Actions |
@@ -108,7 +109,7 @@ Next.js (Vercel)
 ├── Route Handlers /api/*
 ├── Validação Zod + guardRequest (CSRF)
 ├── Repositório (Prisma ou demo em memória)
-└── Integrações externas (Resend, AwesomeAPI, BCB)
+└── Integrações externas (AwesomeAPI, BCB)
         │
         ▼
 PostgreSQL (Neon/Supabase)
@@ -143,8 +144,10 @@ scripts/
 
 - **User** — credenciais, 2FA, versão de sessão. O campo `emailVerified` é mantido por
   compatibilidade, mas não bloqueia o acesso.
-- **EmailToken** — token + OTP com finalidade e expiração; usado apenas pela recuperação de senha
-  opcional quando o e-mail está configurado.
+- **EmailToken** — token + OTP legado, mantido para compatibilidade; não participa mais da
+  recuperação de senha.
+- **RecoveryCode** — 10 códigos de uso único gerados no cadastro. Apenas o hash SHA-256 com escopo
+  do usuário é persistido; `usedAt` marca o consumo atômico.
 - **PasswordHistory** — hashes das últimas senhas.
 - **Category** — categorias por usuário (9 padrão + customizadas).
 - **Transaction** — lançamentos com dedupe por fingerprint.
@@ -195,7 +198,10 @@ create policy "own debts" on "Debt"
 2. Hash bcrypt custo 12.
 3. Criação do usuário já verificada (a verificação por e-mail foi removida para eliminar custos).
 4. Provisionamento das categorias, conta e dívida iniciais.
-5. Sessão criada na hora: o usuário entra direto no dashboard.
+5. Geração de **10 códigos de recuperação** de uso único (`XXXXX-XXXXX`); somente os hashes SHA-256
+   são gravados em `RecoveryCode`.
+6. Sessão criada na hora. Antes de liberar o dashboard, a UI exibe um modal obrigatório com os 10
+   códigos, botões **Copiar todos** / **Baixar .txt** e o checkbox de confirmação.
 
 ### Verificação de e-mail
 
@@ -206,14 +212,48 @@ create policy "own debts" on "Debt"
 ### Login
 
 1. Rate limit por e-mail + IP (5 tentativas).
-2. Verificação bcrypt.
-3. Se 2FA ativo, exige TOTP válido **ou** um código de recuperação não utilizado.
-4. Emite JWT HS256 com `sub`, `sv` (sessionVersion) e `jti`.
-5. Cookie `cf_session`: `HttpOnly`, `Secure` em produção, `SameSite=Strict`, `maxAge` 15 dias.
+2. **Bloqueio temporário (UTC):** após 5 falhas, `lockedUntil = Date.now() + 15 min`. Enquanto o
+   bloqueio está ativo, a API responde `429 ACCOUNT_LOCKED` **sem** validar a senha, **sem** somar
+   novas falhas e **sem** estender a janela. Os minutos restantes são calculados com
+   `Math.ceil((lockedUntil - now) / 60000)`.
+3. **Expiração automática:** na primeira tentativa após `now >= lockedUntil`, o contador
+   (`failedLoginAttempts`) é zerado e `lockedUntil` é limpo antes da validação da senha.
+4. Verificação bcrypt.
+5. Se 2FA ativo, exige TOTP válido **ou** um código de recuperação não utilizado.
+6. Emite JWT HS256 com `sub`, `sv` (sessionVersion) e `jti`.
+7. Cookie `cf_session`: `HttpOnly`, `Secure` em produção, `SameSite=Strict`, `maxAge` 15 dias.
+8. Em caso de sucesso (login ou redefinição de senha), o contador de falhas e o bloqueio são
+   zerados.
 
 O endpoint de login aceita `totp` (6 dígitos) ou `recoveryCode`. Códigos de recuperação são
 normalizados, comparados por SHA-256 com escopo do usuário e consumidos de forma atômica
-(`usedAt`), impedindo reutilização.
+(`usedAt`), impedindo reutilização. A UI de `/login` exibe a mensagem dinâmica devolvida pela API e
+limpa alertas antigos ao reenviar o formulário.
+
+### Recuperação de senha sem e-mail
+
+O fluxo é 100% gratuito e não depende de `RESEND_API_KEY`. A tela `/recuperar-senha` oferece duas
+abas:
+
+1. **Código de recuperação** — e-mail + um dos 10 códigos gerados no cadastro + nova senha.
+2. **App autenticador (2FA)** — e-mail + código TOTP de 6 dígitos + nova senha. Disponível apenas
+   quando `twoFactorEnabled === true`.
+
+O endpoint `POST /api/auth/reset-password` aplica `guardRequest` (CSRF), `Zod.strict()` e rate
+limit de **5 tentativas / 15 min** por IP (com auto-reset da janela). Regras:
+
+- `recovery_code`: localiza `usedAt: null` pelo hash SHA-256, valida a prova e marca `usedAt`
+  atomicamente (`updateMany` com `usedAt: null`), garantindo uso único mesmo em requisições
+  concorrentes.
+- `totp`: decifra `twoFactorSecret` com AES-256-GCM, valida a janela de 30s e grava
+  `totpLastUsedCounter` para impedir replay do mesmo código (anti-replay).
+- A prova é validada **antes** da consulta ao histórico de senhas, evitando que um código inválido
+  funcione como oráculo para descobrir senhas antigas.
+- A nova senha precisa ter 10+ caracteres, maiúscula, minúscula, número e símbolo.
+- As **3 últimas senhas** são bloqueadas via `PasswordHistory`.
+- O hash é gerado com bcrypt custo 12; `passwordUpdatedAt` é atualizado, `sessionVersion` é
+  incrementado (invalida JWTs antigos) e o bloqueio de login é zerado.
+- Eventos auditados: `auth.password_reset` e `auth.password_reset_failed`.
 
 ### Expiração de senha
 
@@ -228,9 +268,13 @@ normalizados, comparados por SHA-256 com escopo do usuário e consumidos de form
 - URI `otpauth://totp/...` compatível com aplicativos padrão.
 - Segredo armazenado cifrado com AES-256-GCM.
 - Ativação exige código válido; desativação exige senha.
-- Na ativação são gerados **10 códigos de recuperação** de uso único, exibidos apenas uma vez.
-- Desativar o 2FA invalida todos os códigos pendentes.
-- O painel `/configuracoes` exibe a quantidade restante de códigos.
+- O código TOTP também pode redefinir a senha em `/recuperar-senha`, com anti-replay por
+  `totpLastUsedCounter`.
+- Os **10 códigos de recuperação** são gerados no cadastro e são independentes do 2FA: ativar ou
+  desativar o 2FA **não** os apaga.
+- O painel `/configuracoes` exibe a quantidade restante e permite **Gerar novos códigos**, exigindo
+  a senha atual. A regeneração invalida todos os códigos não utilizados e exibe os 10 novos uma
+  única vez.
 
 ### Sessões e privacidade (LGPD)
 
@@ -289,9 +333,9 @@ Configurados em `next.config.mjs` e `src/middleware.ts`:
 Eventos registrados em `AuditLog`:
 
 - `auth.login_success`, `auth.login_failed`
-- `auth.password_changed`, `auth.password_reset`
+- `auth.password_changed`, `auth.password_reset`, `auth.password_reset_failed`
 - `auth.recovery_code_used`, `auth.logout_all`
-- `security.2fa_enabled`, `security.2fa_disabled`
+- `security.2fa_enabled`, `security.2fa_disabled`, `security.recovery_codes_regenerated`
 - `privacy.account_deleted`
 - `import.confirmed`
 
@@ -350,13 +394,13 @@ descrição e recalcula o fingerprint de deduplicação.
 
 | Método | Rota | Descrição |
 | --- | --- | --- |
-| POST | `/api/auth/register` | Cria conta, provisiona dados e inicia sessão. |
+| POST | `/api/auth/register` | Cria conta, provisiona dados, gera 10 códigos de recuperação e inicia sessão. |
 | POST | `/api/auth/login` | Autentica e cria sessão (TOTP ou código de recuperação). |
 | POST | `/api/auth/logout` | Encerra sessão. |
 | POST | `/api/auth/logout-all` | Invalida todas as sessões do usuário. |
 | GET | `/api/auth/session` | Estado da sessão e idade da senha. |
-| POST | `/api/auth/forgot-password` | Inicia recuperação. |
-| POST | `/api/auth/reset-password` | Redefine com token/OTP. |
+| POST | `/api/auth/reset-password` | Redefine com código de recuperação **ou** TOTP. |
+| POST | `/api/auth/recovery-codes` | Regenera os 10 códigos (exige senha atual). |
 | POST | `/api/auth/change-password` | Troca autenticada. |
 | GET/POST | `/api/auth/2fa` | Status/contagem e `start`, `enable`, `disable`. |
 | GET/DELETE | `/api/account` | Exportação (LGPD) e exclusão definitiva. |
@@ -406,7 +450,9 @@ necessário para atingir um prazo-alvo por busca binária.
 | --- | --- | --- |
 | AwesomeAPI | USD/BRL e EUR/BRL | USD 5,47 / EUR 5,92 |
 | BCB SGS 11/12 | Selic e CDI | Selic 15% / CDI 14,9% |
-| Resend | Recuperação de senha opcional | Fluxo desativado sem chave |
+
+A recuperação de senha não usa serviço externo de e-mail: os códigos de recuperação e o TOTP são
+validados localmente, sem custo por mensagem.
 
 Chamadas usam `fetch` com `cache: "no-store"` e timeout. O campo `source` indica a origem do dado.
 
@@ -416,8 +462,6 @@ Chamadas usam `fetch` com `cache: "no-store"` e timeout. O campo `source` indica
 DATABASE_URL=postgresql://...
 AUTH_SECRET=...            # >= 32 bytes
 ENCRYPTION_KEY=...         # base64 de 32 bytes
-RESEND_API_KEY=            # opcional: recuperação de senha por e-mail
-EMAIL_FROM=                # opcional: remetente verificado no Resend
 NEXT_PUBLIC_APP_URL=https://myplanejafinance.vercel.app
 DEMO_MODE=false
 UPSTASH_REDIS_REST_URL=    # opcional para rate limit distribuído
@@ -478,13 +522,13 @@ push com um token que tenha o escopo `workflow` (`gh auth refresh -s workflow`).
 ## 14. Testes e qualidade
 
 - `npm run typecheck` — TypeScript estrito.
-- `npm test` — testes unitários com Vitest (sanitizador, categorizador, motor financeiro e
-  códigos de recuperação).
+- `npm test` — testes unitários com Vitest (sanitizador, categorizador, motor financeiro,
+  bloqueio de login e recuperação de senha).
 - `npm run test:watch` — Vitest em modo watch.
 - `npm run build` — build de produção.
 - `npm run lint` — regras do Next.
-- `npm run test:e2e` — Playwright E2E (login, proteção de rotas, importação, CSRF, ciclo 2FA e
-  páginas legais).
+- `npm run test:e2e` — Playwright E2E (login, proteção de rotas, importação, CSRF, cadastro com
+  códigos de recuperação, reset por código/TOTP, ciclo 2FA e páginas legais).
 
 ### Vitest
 
@@ -492,10 +536,11 @@ push com um token que tenha o escopo `workflow` (`gh auth refresh -s workflow`).
 npm test
 ```
 
-A suíte cobre 28 casos em `tests/`: remoção de CPF/CNPJ/cartão/conta/endereço, preservação de
+A suíte cobre 41 casos em `tests/`: remoção de CPF/CNPJ/cartão/conta/endereço, preservação de
 descrições comerciais, categorização por palavra-chave/regra/fallback, métricas do dashboard,
-parsing de valores, hash de códigos de recuperação e schemas Zod de cadastro, login, transações e
-importação.
+parsing de valores, hash de códigos de recuperação, schemas Zod de cadastro, login, transações e
+importação, bloqueio de login com fake timers (5 falhas, não renovação e expiração em 15 min),
+geração de 10 códigos, uso único, TOTP com anti-replay e bloqueio das 3 últimas senhas.
 
 ### Playwright
 
@@ -505,24 +550,26 @@ npm run test:e2e
 ```
 
 A suíte sobe o app em modo demo na porta `3100` (`DEMO_MODE=true`). Em CI, o workflow instala o
-Chromium e publica o relatório em caso de falha. Além dos fluxos de autenticação e importação, os
-testes cobrem o ciclo completo de 2FA (start, enable, TOTP, código de recuperação, reutilização e
-disable) e o acesso às páginas `/termos` e `/privacidade`.
+Chromium e publica o relatório em caso de falha. Os testes cobrem o cadastro com confirmação dos 10
+códigos, a recuperação de senha por código e por TOTP, o ciclo completo de 2FA (start, enable,
+TOTP, código de recuperação, reutilização e disable) e o acesso às páginas `/termos` e
+`/privacidade`.
 
 ### Cenários críticos a testar
 
-1. Cadastro com login automático → dashboard.
+1. Cadastro com login automático → confirmação dos 10 códigos → dashboard.
 2. Login demo e persistência de sessão.
 3. Expiração de senha em 15 dias.
 4. Reutilização das 3 últimas senhas.
-5. Rate limit após 5 tentativas.
+5. Rate limit e bloqueio de 15 min com expiração automática.
 6. 2FA start/enable/disable e login com código de recuperação.
-7. Importação com PII e verificação do payload.
-8. Deduplicação de reimportação.
-9. IDOR em transações de outro usuário.
-10. CSRF com Origin inválida.
-11. Exportação e exclusão de conta (LGPD).
-12. Encerramento de todas as sessões.
+7. Recuperação de senha por código de uso único e por TOTP (anti-replay).
+8. Importação com PII e verificação do payload.
+9. Deduplicação de reimportação.
+10. IDOR em transações de outro usuário.
+11. CSRF com Origin inválida.
+12. Exportação e exclusão de conta (LGPD).
+13. Encerramento de todas as sessões.
 
 ## 15. Observabilidade
 

@@ -32,19 +32,29 @@ export const loginSchema = z
   })
   .strict();
 
-export const forgotPasswordSchema = z.object({ email }).strict();
-
 export const resetPasswordSchema = z
   .object({
-    token: z.string().min(20).max(200).optional(),
-    otp: z.string().regex(/^\d{6}$/).optional(),
-    email: email.optional(),
+    method: z.enum(["recovery_code", "totp"]),
+    email,
+    code: z.string().trim().min(6, "Informe o código.").max(24),
     password,
   })
   .strict()
-  .refine((data) => data.token || (data.otp && data.email), {
-    message: "Informe o token ou o código OTP com o e-mail.",
+  .superRefine((data, ctx) => {
+    if (data.method === "totp" && !/^\d{6}$/.test(data.code)) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["code"],
+        message: "O código do autenticador deve ter 6 dígitos.",
+      });
+    }
   });
+
+export const recoveryCodesSchema = z
+  .object({
+    password: z.string().min(1, "Informe a senha atual.").max(128),
+  })
+  .strict();
 
 export const changePasswordSchema = z
   .object({

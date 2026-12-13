@@ -60,11 +60,17 @@ dívidas, patrimônio, câmbio e investimentos. O diferencial é a **privacidade
    disponíveis publicamente em `/termos` e `/privacidade`.
 4. A conta é criada e a sessão é iniciada **na hora**: você entra direto no dashboard, sem confirmação
    por e-mail.
+5. Antes de abrir o dashboard, o sistema exibe **10 códigos de recuperação** de uso único. Use
+   **Copiar todos** ou **Baixar .txt**, guarde-os em local seguro e marque *“Salvei meus códigos em
+   local seguro”*. Sem esse aceite, o dashboard não é liberado.
 
 ### 2.2 Sobre a verificação de e-mail
 
 - A verificação por e-mail foi **desativada** para eliminar custos de domínio e envio.
-- O e-mail funciona apenas como **identificador de login**; nenhuma mensagem é enviada no cadastro.
+- O e-mail funciona apenas como **identificador de login**; nenhuma mensagem é enviada no cadastro
+  nem na recuperação de senha.
+- A recuperação é feita por **códigos de recuperação** (gerados no cadastro) ou pelo **código TOTP**
+  do aplicativo autenticador, quando o 2FA está ativo.
 - Como compensação, use uma senha forte (mínimo de 10 caracteres, com maiúsculas, minúsculas, número e
   símbolo) e **ative o 2FA** em **Segurança** logo após criar a conta.
 
@@ -74,7 +80,24 @@ dívidas, patrimônio, câmbio e investimentos. O diferencial é a **privacidade
 2. Se o 2FA estiver ativo, digite o código de 6 dígitos do aplicativo autenticador.
 3. A sessão dura **exatamente 15 dias** e é renovada apenas em um novo login.
 
-### 2.4 Renovação obrigatória de senha
+Após **5 tentativas inválidas**, a conta fica bloqueada por **15 minutos**. O bloqueio expira
+automaticamente: a mensagem mostra os minutos restantes reais e, ao final da janela, o contador é
+zerado sem necessidade de ação do suporte.
+
+### 2.4 Recuperar a senha esquecida
+
+1. Na tela de login, clique em **Esqueci minha senha**.
+2. Escolha uma das abas:
+   - **Código de recuperação** — informe o e-mail, um dos 10 códigos salvos no cadastro e a nova senha.
+   - **App autenticador (2FA)** — informe o e-mail, o código de 6 dígitos do autenticador e a nova
+     senha. Esta opção só aparece para contas com 2FA ativo e não gasta um código de recuperação.
+3. A nova senha precisa ser forte e não pode repetir as **3 últimas** senhas.
+4. Após a redefinição, todas as sessões antigas são invalidadas e o bloqueio de login é zerado.
+
+> Cada código de recuperação funciona **uma única vez**. Se você ficar sem códigos, entre em
+> **Segurança → Códigos de recuperação** e gere novos informando a senha atual.
+
+### 2.5 Renovação obrigatória de senha
 
 A política de segurança exige uma nova senha a cada **15 dias**. Ao completar o prazo:
 
@@ -83,7 +106,7 @@ A política de segurança exige uma nova senha a cada **15 dias**. Ao completar 
 - A nova senha não pode ser igual às **3 últimas** utilizadas.
 - Após a troca, todas as sessões antigas são invalidadas.
 
-### 2.5 Ambiente oficial e modo demonstração
+### 2.6 Ambiente oficial e modo demonstração
 
 O ambiente oficial em `myplanejafinance.vercel.app` opera com banco PostgreSQL e o modo demonstração
 **desativado** (`DEMO_MODE=false`). Não existe conta pública de demonstração: crie sua conta pelo
@@ -109,8 +132,9 @@ Reiniciar o servidor restaura os dados de exemplo; nenhuma informação é persi
 | Senha | Hash bcrypt com custo 12; nunca armazenada em texto puro. |
 | Histórico | As 3 últimas senhas são comparadas para impedir reutilização. |
 | Sessão | JWT assinado em cookie `HttpOnly`, `Secure`, `SameSite=Strict`, com 15 dias. |
-| Rate limit | 5 tentativas de login; bloqueio temporário após exceder. |
-| E-mail | Apenas identificador de login; sem verificação por e-mail. |
+| Rate limit | 5 tentativas de login; bloqueio de 15 min que expira automaticamente. |
+| E-mail | Apenas identificador de login; sem verificação e sem envio de mensagens. |
+| Códigos de recuperação | 10 códigos de uso único gerados no cadastro; hashes SHA-256 no servidor. |
 | 2FA | TOTP opcional (Google Authenticator, Authy, 1Password). |
 | CSRF | Validação de `Origin` em todas as requisições mutantes. |
 | IDOR | Toda consulta e alteração é escopada pelo usuário autenticado. |
@@ -129,7 +153,8 @@ Reiniciar o servidor restaura os dados de exemplo; nenhuma informação é persi
 
 - Use uma senha única e um gerenciador de senhas.
 - Ative o 2FA em **Segurança**.
-- Guarde os códigos de recuperação do 2FA em local seguro e offline.
+- Guarde os **10 códigos de recuperação do cadastro** em local seguro e offline.
+- Gere novos códigos em **Segurança** sempre que suspeitar que foram expostos.
 - Evite usar redes públicas para importar extratos.
 - Revise os lançamentos marcados como reembolsáveis antes de confirmar.
 
@@ -364,6 +389,7 @@ Em **Segurança** você encontra:
 - Identificador de login (e-mail) e alerta para ativar o 2FA.
 - Idade da senha e dias restantes até a expiração.
 - Status do 2FA.
+- Quantidade de códigos de recuperação ainda disponíveis.
 - Informações da sessão.
 
 ### 11.1 Alterar senha
@@ -382,7 +408,15 @@ Em **Segurança** você encontra:
 
 ### 11.3 Desativar 2FA
 
-Informe a senha atual e confirme. Recomenda-se manter o 2FA ativo.
+Informe a senha atual e confirme. Recomenda-se manter o 2FA ativo. Desativar o 2FA **não** apaga
+seus códigos de recuperação.
+
+### 11.4 Gerar novos códigos de recuperação
+
+1. No cartão **Códigos de recuperação**, confira quantos ainda estão disponíveis.
+2. Informe a senha atual e clique em **Gerar novos códigos de recuperação**.
+3. Os códigos anteriores não utilizados são invalidados.
+4. Copie ou baixe os **10 novos códigos** — eles são exibidos uma única vez.
 
 ---
 
@@ -396,6 +430,15 @@ Nada é salvo até a confirmação. Reabra e importe novamente.
 
 **Por que minha senha expira a cada 15 dias?**
 É uma política de segurança do produto. Você pode antecipar a troca a qualquer momento.
+
+**Esqueci minha senha. Como recupero o acesso?**
+Use **Esqueci minha senha** na tela de login. Você pode informar um dos 10 códigos de recuperação
+salvos no cadastro ou, se o 2FA estiver ativo, o código de 6 dígitos do autenticador. Não é
+necessário receber e-mail.
+
+**Perdi meus códigos de recuperação. E agora?**
+Se ainda tiver acesso à conta, gere novos códigos em **Segurança → Códigos de recuperação**. Se não
+tiver acesso e o 2FA estiver ativo, use o código TOTP do autenticador para redefinir a senha.
 
 **Posso usar o mesmo e-mail em duas contas?**
 Não. O e-mail é único por conta.
@@ -416,8 +459,8 @@ Solicite a exclusão em **Segurança** ou pelo canal de suporte. Os dados vincul
 
 | Sintoma | Causa provável | Solução |
 | --- | --- | --- |
-| Não recebo e-mail de recuperação de senha | Recurso desativado sem `RESEND_API_KEY` | Use os códigos de recuperação do 2FA ou contate o administrador. |
-| Login bloqueado | 5 tentativas inválidas | Aguarde o bloqueio temporário ou redefina a senha. |
+| Não tenho os códigos de recuperação | Códigos perdidos ou já utilizados | Se o 2FA estiver ativo, redefina pelo código TOTP; caso contrário, contate o administrador. |
+| Login bloqueado | 5 tentativas inválidas | O bloqueio de 15 min expira automaticamente; a mensagem mostra os minutos restantes. |
 | “Senha expirou” | 15 dias desde a última troca | Renove a senha na tela indicada. |
 | Importação não encontra transações | Layout de arquivo não reconhecido | Confira o formato e tente CSV exportado pelo banco. |
 | Cotação indisponível | API externa fora do ar | O sistema usa fallback e sinaliza a origem. |

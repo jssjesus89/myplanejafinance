@@ -1,5 +1,6 @@
 import { apiError, clientIpHash, getClientIp, guardRequest, json, readJson } from "@/lib/api";
 import { rateLimit } from "@/lib/auth/rate-limit";
+import { isLockActive, lockMessage, lockRemainingMinutes } from "@/lib/auth/login-lock";
 import { hashPassword, verifyPassword } from "@/lib/auth/password";
 import { setSessionCookie, signSession } from "@/lib/auth/session";
 import { decryptSensitive } from "@/lib/crypto";
@@ -30,8 +31,10 @@ export async function POST(request: Request) {
   const ip = getClientIp(request);
   const ipLimit = await rateLimit(`login-ip:${ip}`, 20, 15 * 60 * 1000);
   if (!ipLimit.success) {
-    return apiError("Muitas tentativas. Aguarde 15 minutos.", 429, "RATE_LIMITED", {
+    const minutes = Math.max(1, Math.ceil(ipLimit.retryAfterSeconds / 60));
+    return apiError(`Muitas tentativas. Aguarde ${minutes} minuto(s).`, 429, "RATE_LIMITED", {
       retryAfter: ipLimit.retryAfterSeconds,
+      minutesRemaining: minutes,
     });
   }
 
@@ -43,12 +46,31 @@ export async function POST(request: Request) {
 
   const emailLimit = await rateLimit(`login-email:${parsed.data.email}`, 10, 15 * 60 * 1000);
   if (!emailLimit.success) {
-    return apiError("Muitas tentativas para este e-mail. Aguarde 15 minutos.", 429, "RATE_LIMITED", {
+    const minutes = Math.max(1, Math.ceil(emailLimit.retryAfterSeconds / 60));
+    return apiError(`Muitas tentativas para este e-mail. Aguarde ${minutes} minuto(s).`, 429, "RATE_LIMITED", {
       retryAfter: emailLimit.retryAfterSeconds,
+      minutesRemaining: minutes,
     });
   }
 
   const user = await findUserByEmail(parsed.data.email);
+  const now = Date.now();
+  const lockedUntil = user?.lockedUntil ? new Date(user.lockedUntil) : null;
+
+  // 1) Bloqueio ativo: rejeita sem validar a senha e sem estender a janela.
+  if (user && isLockActive(lockedUntil, now)) {
+    const minutes = lockRemainingMinutes(lockedUntil!, now);
+    return apiError(lockMessage(lockedUntil!, now), 429, "ACCOUNT_LOCKED", {
+      retryAfter: Math.ceil((lockedUntil!.getTime() - now) / 1000),
+      minutesRemaining: minutes,
+      lockedUntil: lockedUntil!.toISOString(),
+    });
+  }
+
+  // 2) Bloqueio vencido: zera o contador antes da nova tentativa.
+  if (user && lockedUntil) {
+    await clearLoginFailures(user.id);
+  }
 
   // Comparação dummy para equalizar tempo de resposta e reduzir enumeração.
   const passwordOk = await verifyPassword(
@@ -65,28 +87,19 @@ export async function POST(request: Request) {
         ipHash: clientIpHash(request),
         metadata: { attempts: lock.attempts },
       });
-      if (lock.lockedUntil) {
-        return apiError(
-          "Conta temporariamente bloqueada após 5 tentativas. Tente novamente em 15 minutos.",
-          429,
-          "ACCOUNT_LOCKED",
-          { retryAfter: 900 },
-        );
+      const failureLock = lock.lockedUntil ? new Date(lock.lockedUntil) : null;
+      if (isLockActive(failureLock)) {
+        return apiError(lockMessage(failureLock!), 429, "ACCOUNT_LOCKED", {
+          retryAfter: Math.ceil((failureLock!.getTime() - Date.now()) / 1000),
+          minutesRemaining: lockRemainingMinutes(failureLock!),
+          lockedUntil: failureLock!.toISOString(),
+        });
       }
       return apiError("E-mail ou senha inválidos.", 401, "INVALID_CREDENTIALS", {
         attemptsRemaining: Math.max(0, 5 - lock.attempts),
       });
     }
     return apiError("E-mail ou senha inválidos.", 401, "INVALID_CREDENTIALS");
-  }
-
-  if (user.lockedUntil && new Date(user.lockedUntil).getTime() > Date.now()) {
-    return apiError(
-      "Conta temporariamente bloqueada. Tente novamente mais tarde.",
-      429,
-      "ACCOUNT_LOCKED",
-      { retryAfter: Math.ceil((new Date(user.lockedUntil).getTime() - Date.now()) / 1000) },
-    );
   }
 
   let usedRecoveryCode = false;

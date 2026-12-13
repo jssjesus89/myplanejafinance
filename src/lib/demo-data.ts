@@ -20,6 +20,7 @@ export type DemoUserRecord = {
   sessionVersion: number;
   twoFactorEnabled: boolean;
   twoFactorSecret: string | null;
+  totpLastUsedCounter?: number | null;
   createdAt: string;
 };
 
@@ -372,6 +373,7 @@ export async function buildDemoSeed(): Promise<DemoState> {
         sessionVersion: 1,
         twoFactorEnabled: false,
         twoFactorSecret: null,
+        totpLastUsedCounter: null,
         createdAt: iso(new Date(now.getTime() - 90 * 86_400_000)),
       },
     ],

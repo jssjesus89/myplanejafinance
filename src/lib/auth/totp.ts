@@ -52,15 +52,24 @@ export function generateTotp(secret: string, counter = Math.floor(Date.now() / 3
 }
 
 export function verifyTotp(secret: string, token: string, window = 1) {
-  if (!/^\d{6}$/.test(token)) return false;
-  const counter = Math.floor(Date.now() / 30000);
+  return verifyTotpCounter(secret, token, window) !== null;
+}
+
+/**
+ * Valida o código e devolve o contador de 30s correspondente, para que a
+ * camada de persistência possa impedir reutilização (anti-replay).
+ */
+export function verifyTotpCounter(secret: string, token: string, window = 1): number | null {
+  if (!/^\d{6}$/.test(token)) return null;
+  const current = Math.floor(Date.now() / 30000);
   for (let offset = -window; offset <= window; offset++) {
-    const expected = generateTotp(secret, counter + offset);
+    const counter = current + offset;
+    const expected = generateTotp(secret, counter);
     const a = Buffer.from(expected);
     const b = Buffer.from(token);
-    if (a.length === b.length && timingSafeEqual(a, b)) return true;
+    if (a.length === b.length && timingSafeEqual(a, b)) return counter;
   }
-  return false;
+  return null;
 }
 
 export function totpUri(secret: string, email: string, issuer = "Consultor Financeiro") {

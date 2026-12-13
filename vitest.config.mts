@@ -8,5 +8,7 @@ export default defineConfig({
   test: {
     environment: "node",
     include: ["tests/**/*.test.ts"],
+    // bcrypt custo 12 + múltiplas trocas de senha deixam alguns testes acima de 5s.
+    testTimeout: 30_000,
   },
 });

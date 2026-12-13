@@ -48,7 +48,7 @@ type TwoFactorStart = {
 type TwoFactorEnabled = {
   ok: boolean;
   message: string;
-  recoveryCodes: string[];
+  twoFactorEnabled?: boolean;
   recoveryCodesRemaining: number;
 };
 
@@ -84,6 +84,10 @@ export function SecurityPanel({
   const [copied, setCopied] = React.useState(false);
   const [recoveryRemaining, setRecoveryRemaining] = React.useState(recoveryCodesRemaining);
   const [generatedCodes, setGeneratedCodes] = React.useState<string[]>([]);
+  const [recoveryPassword, setRecoveryPassword] = React.useState("");
+  const [recoveryBusy, setRecoveryBusy] = React.useState(false);
+  const [recoveryError, setRecoveryError] = React.useState<string | null>(null);
+  const [recoveryNotice, setRecoveryNotice] = React.useState<string | null>(null);
 
   const [exporting, setExporting] = React.useState(false);
   const [privacyError, setPrivacyError] = React.useState<string | null>(null);
@@ -156,8 +160,7 @@ export function SecurityPanel({
       setTwoFactorEnabled(true);
       setSetup(null);
       setTotpCode("");
-      setGeneratedCodes(data.recoveryCodes ?? []);
-      setRecoveryRemaining(data.recoveryCodesRemaining ?? 0);
+      setRecoveryRemaining(data.recoveryCodesRemaining ?? recoveryRemaining);
       setTwoFactorNotice(data.message);
       router.refresh();
     } catch (err) {
@@ -172,14 +175,13 @@ export function SecurityPanel({
     setTwoFactorBusy("disable");
     setTwoFactorError(null);
     try {
-      const data = await postJson<{ message: string }>("/api/auth/2fa", {
+      const data = await postJson<{ message: string; recoveryCodesRemaining?: number }>("/api/auth/2fa", {
         action: "disable",
         password: disablePassword,
       });
       setTwoFactorEnabled(false);
       setDisablePassword("");
-      setGeneratedCodes([]);
-      setRecoveryRemaining(0);
+      setRecoveryRemaining(data.recoveryCodesRemaining ?? recoveryRemaining);
       setTwoFactorNotice(data.message);
       router.refresh();
     } catch (err) {
@@ -204,9 +206,9 @@ export function SecurityPanel({
     if (generatedCodes.length === 0) return;
     try {
       await navigator.clipboard.writeText(generatedCodes.join("\n"));
-      setPrivacyNotice("Códigos copiados. Guarde-os em local seguro.");
+      setRecoveryNotice("Códigos copiados. Guarde-os em local seguro.");
     } catch {
-      setPrivacyError("Não foi possível copiar. Selecione os códigos manualmente.");
+      setRecoveryError("Não foi possível copiar. Selecione os códigos manualmente.");
     }
   };
 
@@ -214,7 +216,7 @@ export function SecurityPanel({
     if (generatedCodes.length === 0) return;
     const blob = new Blob(
       [
-        "Consultor Financeiro — códigos de recuperação 2FA\n",
+        "Consultor Financeiro — códigos de recuperação\n",
         "Cada código funciona uma única vez.\n\n",
         generatedCodes.join("\n"),
         "\n",
@@ -224,9 +226,32 @@ export function SecurityPanel({
     const url = URL.createObjectURL(blob);
     const anchor = document.createElement("a");
     anchor.href = url;
-    anchor.download = "codigos-recuperacao-2fa.txt";
+    anchor.download = "codigos-recuperacao-consultor-financeiro.txt";
     anchor.click();
     URL.revokeObjectURL(url);
+  };
+
+  const regenerateRecoveryCodes = async (event: React.FormEvent) => {
+    event.preventDefault();
+    setRecoveryBusy(true);
+    setRecoveryError(null);
+    setRecoveryNotice(null);
+    try {
+      const data = await postJson<{
+        message: string;
+        recoveryCodes: string[];
+        recoveryCodesRemaining: number;
+      }>("/api/auth/recovery-codes", { password: recoveryPassword });
+      setGeneratedCodes(data.recoveryCodes);
+      setRecoveryRemaining(data.recoveryCodesRemaining);
+      setRecoveryPassword("");
+      setRecoveryNotice(data.message);
+      router.refresh();
+    } catch (err) {
+      setRecoveryError(err instanceof ApiError ? err.message : "Não foi possível gerar novos códigos.");
+    } finally {
+      setRecoveryBusy(false);
+    }
   };
 
   const exportData = async () => {
@@ -378,8 +403,8 @@ export function SecurityPanel({
 
       {!twoFactorEnabled ? (
         <Alert variant="warning" title="Reforce a segurança com 2FA">
-          A verificação por e-mail está desativada. Ative a autenticação em dois fatores abaixo e guarde
-          os 10 códigos de recuperação em local seguro.
+          A verificação por e-mail está desativada. Ative a autenticação em dois fatores abaixo. Seus 10
+          códigos de recuperação do cadastro continuam válidos e podem ser renovados no cartão abaixo.
         </Alert>
       ) : null}
 
@@ -458,34 +483,6 @@ export function SecurityPanel({
                   Sua conta exige o código TOTP a cada novo login. Códigos de recuperação restantes:{" "}
                   <strong>{recoveryRemaining}</strong>.
                 </Alert>
-
-                {generatedCodes.length > 0 ? (
-                  <div className="space-y-3 rounded-xl border border-amber-500/30 bg-amber-500/5 p-4">
-                    <div>
-                      <p className="text-xs font-semibold text-amber-800 dark:text-amber-200">
-                        Guarde seus códigos de recuperação agora
-                      </p>
-                      <p className="mt-1 text-[11px] leading-relaxed text-muted-foreground">
-                        Eles não serão exibidos novamente. Cada código funciona uma única vez.
-                      </p>
-                    </div>
-                    <div className="grid grid-cols-2 gap-2 font-mono text-xs">
-                      {generatedCodes.map((code) => (
-                        <code key={code} className="rounded-md border bg-background px-2 py-1.5 text-center">
-                          {code}
-                        </code>
-                      ))}
-                    </div>
-                    <div className="flex flex-wrap gap-2">
-                      <Button type="button" variant="outline" size="sm" onClick={copyRecoveryCodes}>
-                        <Copy className="size-3.5" /> Copiar códigos
-                      </Button>
-                      <Button type="button" variant="outline" size="sm" onClick={downloadRecoveryCodes}>
-                        <Download className="size-3.5" /> Baixar .txt
-                      </Button>
-                    </div>
-                  </div>
-                ) : null}
 
                 <form onSubmit={disableTwoFactor} className="space-y-3 rounded-xl border bg-muted/30 p-4">
                   <p className="text-xs font-medium">Desativar proteção</p>
@@ -575,6 +572,91 @@ export function SecurityPanel({
           </CardContent>
         </Card>
       </div>
+
+      <Card>
+        <CardHeader>
+          <CardTitle className="flex items-center gap-2 text-base">
+            <KeyRound className="size-4 text-primary" /> Códigos de recuperação
+          </CardTitle>
+          <CardDescription>
+            Redefina a senha sem e-mail. São 10 códigos de uso único, independentes do 2FA.
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-4">
+          {recoveryError ? <Alert variant="destructive">{recoveryError}</Alert> : null}
+          {recoveryNotice ? <Alert variant="success">{recoveryNotice}</Alert> : null}
+
+          <div className="flex flex-wrap items-center gap-3">
+            <Badge variant={recoveryRemaining > 0 ? "success" : "warning"} className="gap-1">
+              <KeyRound className="size-3" /> {recoveryRemaining} de 10 disponíveis
+            </Badge>
+            <p className="text-[11px] text-muted-foreground">
+              Cada código funciona uma única vez e não expira.
+            </p>
+          </div>
+
+          {recoveryRemaining === 0 ? (
+            <Alert variant="warning" title="Sem códigos disponíveis">
+              Gere novos códigos agora para não ficar sem alternativa caso perca a senha.
+            </Alert>
+          ) : null}
+
+          {generatedCodes.length > 0 ? (
+            <div className="space-y-3 rounded-xl border border-amber-500/30 bg-amber-500/5 p-4">
+              <div>
+                <p className="text-xs font-semibold text-amber-800 dark:text-amber-200">
+                  Guarde seus códigos agora
+                </p>
+                <p className="mt-1 text-[11px] leading-relaxed text-muted-foreground">
+                  Eles não serão exibidos novamente. Códigos anteriores não utilizados foram invalidados.
+                </p>
+              </div>
+              <div className="grid grid-cols-2 gap-2 font-mono text-xs">
+                {generatedCodes.map((code) => (
+                  <code
+                    key={code}
+                    data-testid="settings-recovery-code"
+                    className="rounded-md border bg-background px-2 py-1.5 text-center"
+                  >
+                    {code}
+                  </code>
+                ))}
+              </div>
+              <div className="flex flex-wrap gap-2">
+                <Button type="button" variant="outline" size="sm" onClick={copyRecoveryCodes}>
+                  <Copy className="size-3.5" /> Copiar todos
+                </Button>
+                <Button type="button" variant="outline" size="sm" onClick={downloadRecoveryCodes}>
+                  <Download className="size-3.5" /> Baixar .txt
+                </Button>
+              </div>
+            </div>
+          ) : null}
+
+          <form onSubmit={regenerateRecoveryCodes} className="space-y-3 rounded-xl border bg-muted/20 p-4">
+            <p className="text-xs font-medium">Gerar novos códigos</p>
+            <p className="text-[11px] leading-relaxed text-muted-foreground">
+              Informe a senha atual. Todos os códigos não utilizados serão invalidados e os 10 novos
+              serão exibidos uma única vez.
+            </p>
+            <div className="space-y-2">
+              <Label htmlFor="recovery-password">Senha atual</Label>
+              <Input
+                id="recovery-password"
+                type="password"
+                autoComplete="current-password"
+                value={recoveryPassword}
+                onChange={(event) => setRecoveryPassword(event.target.value)}
+                required
+              />
+            </div>
+            <Button type="submit" size="sm" disabled={recoveryBusy}>
+              {recoveryBusy ? <Loader2 className="size-4 animate-spin" /> : <KeyRound className="size-4" />}
+              Gerar novos códigos de recuperação
+            </Button>
+          </form>
+        </CardContent>
+      </Card>
 
       <Card>
         <CardHeader>

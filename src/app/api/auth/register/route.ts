@@ -2,7 +2,7 @@ import { apiError, clientIpHash, getClientIp, guardRequest, json, readJson } fro
 import { rateLimit } from "@/lib/auth/rate-limit";
 import { evaluatePassword, hashPassword } from "@/lib/auth/password";
 import { setSessionCookie, signSession } from "@/lib/auth/session";
-import { addAuditLog, createUser, findUserByEmail, provisionUserData } from "@/lib/repository";
+import { addAuditLog, createUser, findUserByEmail, issueRecoveryCodes, provisionUserData } from "@/lib/repository";
 import { firstError, registerSchema } from "@/lib/validators";
 
 export async function POST(request: Request) {
@@ -48,11 +48,18 @@ export async function POST(request: Request) {
 
     await provisionUserData(user.id);
 
+    // 10 códigos mestres de uso único; apenas os hashes SHA-256 são persistidos.
+    const recoveryCodes = await issueRecoveryCodes(user.id, 10);
+
     await addAuditLog({
       userId: user.id,
       action: "auth.register",
       ipHash: clientIpHash(request),
-      metadata: { emailVerified: true, emailVerification: "disabled" },
+      metadata: {
+        emailVerified: true,
+        emailVerification: "disabled",
+        recoveryCodes: recoveryCodes.length,
+      },
     });
 
     const token = await signSession(user);
@@ -63,8 +70,9 @@ export async function POST(request: Request) {
         ok: true,
         email: user.email,
         redirect: "/dashboard",
+        recoveryCodes,
         message:
-          "Conta criada e sessão iniciada. A verificação por e-mail está desativada; ative o 2FA para reforçar a segurança.",
+          "Conta criada. Guarde os códigos de recuperação exibidos agora — eles não serão mostrados novamente.",
       },
       { status: 201 },
     );

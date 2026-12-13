@@ -8,6 +8,8 @@ import {
   computeMetrics,
 } from "@/lib/finance";
 import { env } from "@/lib/env";
+import { clearExpiredLock, isLockActive, nextFailureState } from "@/lib/auth/login-lock";
+import { generateRecoveryCodes, hashRecoveryCode } from "@/lib/auth/recovery";
 import { getPrisma } from "@/lib/prisma";
 import {
   createDemoUser,
@@ -38,6 +40,7 @@ export type UserRecord = AppUser & {
   lockedUntil: string | null;
   sessionVersion: number;
   twoFactorSecret: string | null;
+  totpLastUsedCounter?: number | null;
 };
 
 function db() {
@@ -66,6 +69,7 @@ function mapPrismaUser(user: any): UserRecord {
     lockedUntil: iso(user.lockedUntil),
     sessionVersion: user.sessionVersion ?? 1,
     twoFactorSecret: user.twoFactorSecret ?? null,
+    totpLastUsedCounter: user.totpLastUsedCounter ?? null,
   };
 }
 
@@ -77,6 +81,7 @@ function mapDemoUser(user: any): UserRecord {
     lockedUntil: user.lockedUntil ?? null,
     sessionVersion: user.sessionVersion ?? 1,
     twoFactorSecret: user.twoFactorSecret ?? null,
+    totpLastUsedCounter: user.totpLastUsedCounter ?? null,
   };
 }
 
@@ -196,26 +201,49 @@ export async function createUser(data: {
 }
 
 export async function markLoginFailure(userId: string) {
-  const now = new Date();
+  const now = Date.now();
   if (isDemoMode()) {
     const state = await getDemoState();
     const user = state.users.find((u) => u.id === userId);
     if (!user) return { attempts: 0, lockedUntil: null };
-    user.failedLoginAttempts += 1;
-    if (user.failedLoginAttempts >= 5) {
-      user.lockedUntil = new Date(now.getTime() + 15 * 60_000).toISOString();
+    const lockedUntil = user.lockedUntil ? new Date(user.lockedUntil) : null;
+    // Enquanto o bloqueio está ativo, não soma falhas nem estende a janela.
+    if (isLockActive(lockedUntil, now)) {
+      return { attempts: user.failedLoginAttempts, lockedUntil: user.lockedUntil };
     }
-    return { attempts: user.failedLoginAttempts, lockedUntil: user.lockedUntil };
+    const normalized = clearExpiredLock(
+      { failedLoginAttempts: user.failedLoginAttempts, lockedUntil },
+      now,
+    ).state;
+    const next = nextFailureState(normalized, now);
+    user.failedLoginAttempts = next.failedLoginAttempts;
+    user.lockedUntil = next.lockedUntil?.toISOString() ?? null;
+    return { attempts: next.failedLoginAttempts, lockedUntil: user.lockedUntil };
   }
   const user = await db().user.findUnique({ where: { id: userId } });
   if (!user) return { attempts: 0, lockedUntil: null };
-  const attempts = user.failedLoginAttempts + 1;
-  const lockedUntil = attempts >= 5 ? new Date(now.getTime() + 15 * 60_000) : null;
+  if (isLockActive(user.lockedUntil, now)) {
+    return {
+      attempts: user.failedLoginAttempts,
+      lockedUntil: user.lockedUntil?.toISOString() ?? null,
+    };
+  }
+  const baseAttempts = user.lockedUntil ? 0 : user.failedLoginAttempts;
+  const next = nextFailureState(
+    { failedLoginAttempts: baseAttempts, lockedUntil: null },
+    now,
+  );
   await db().user.update({
     where: { id: userId },
-    data: { failedLoginAttempts: attempts, lockedUntil },
+    data: {
+      failedLoginAttempts: next.failedLoginAttempts,
+      lockedUntil: next.lockedUntil,
+    },
   });
-  return { attempts, lockedUntil: lockedUntil?.toISOString() ?? null };
+  return {
+    attempts: next.failedLoginAttempts,
+    lockedUntil: next.lockedUntil?.toISOString() ?? null,
+  };
 }
 
 export async function clearLoginFailures(userId: string) {
@@ -362,6 +390,19 @@ export async function replaceRecoveryCodes(userId: string, codeHashes: string[])
   });
 }
 
+/**
+ * Gera códigos legíveis e persiste apenas os hashes. Os valores em texto puro
+ * são devolvidos uma única vez para exibição ao usuário.
+ */
+export async function issueRecoveryCodes(userId: string, count = 10): Promise<string[]> {
+  const codes = generateRecoveryCodes(count);
+  await replaceRecoveryCodes(
+    userId,
+    codes.map((code) => hashRecoveryCode(userId, code)),
+  );
+  return codes;
+}
+
 export async function countUnusedRecoveryCodes(userId: string): Promise<number> {
   if (isDemoMode()) {
     const state = await getDemoState();
@@ -370,6 +411,29 @@ export async function countUnusedRecoveryCodes(userId: string): Promise<number> 
   return db().recoveryCode.count({ where: { userId, usedAt: null } });
 }
 
+/**
+ * Verifica se um código de recuperação ainda está disponível, sem consumi-lo.
+ * Usado antes da checagem de histórico de senhas para não criar um oráculo de
+ * senha a partir de um código inválido.
+ */
+export async function verifyRecoveryCode(userId: string, codeHash: string): Promise<boolean> {
+  if (isDemoMode()) {
+    const state = await getDemoState();
+    return state.recoveryCodes.some(
+      (item) => item.userId === userId && item.codeHash === codeHash && !item.usedAt,
+    );
+  }
+  const code = await db().recoveryCode.findFirst({
+    where: { userId, codeHash, usedAt: null },
+    select: { id: true },
+  });
+  return Boolean(code);
+}
+
+/**
+ * Consome um código de forma atômica: apenas a primeira requisição que
+ * encontrar `usedAt: null` consegue marcá-lo como usado.
+ */
 export async function consumeRecoveryCode(userId: string, codeHash: string): Promise<boolean> {
   if (isDemoMode()) {
     const state = await getDemoState();
@@ -380,12 +444,35 @@ export async function consumeRecoveryCode(userId: string, codeHash: string): Pro
     code.usedAt = new Date().toISOString();
     return true;
   }
-  const code = await db().recoveryCode.findFirst({
+  const result = await db().recoveryCode.updateMany({
     where: { userId, codeHash, usedAt: null },
+    data: { usedAt: new Date() },
   });
-  if (!code) return false;
-  await db().recoveryCode.update({ where: { id: code.id }, data: { usedAt: new Date() } });
-  return true;
+  return result.count === 1;
+}
+
+/**
+ * Proteção anti-replay do TOTP: registra o contador de 30s já utilizado.
+ * Códigos de janelas anteriores ou iguais são rejeitados.
+ */
+export async function consumeTotpCounter(userId: string, counter: number): Promise<boolean> {
+  if (isDemoMode()) {
+    const state = await getDemoState();
+    const user = state.users.find((item) => item.id === userId);
+    if (!user) return false;
+    const last = user.totpLastUsedCounter ?? null;
+    if (last !== null && counter <= last) return false;
+    user.totpLastUsedCounter = counter;
+    return true;
+  }
+  const result = await db().user.updateMany({
+    where: {
+      id: userId,
+      OR: [{ totpLastUsedCounter: null }, { totpLastUsedCounter: { lt: counter } }],
+    },
+    data: { totpLastUsedCounter: counter },
+  });
+  return result.count === 1;
 }
 
 export async function clearRecoveryCodes(userId: string) {

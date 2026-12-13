@@ -63,6 +63,7 @@ export async function createDemoUser(data: {
     sessionVersion: 1,
     twoFactorEnabled: false,
     twoFactorSecret: null,
+    totpLastUsedCounter: null,
     createdAt: now,
   };
   state.users.push(user);

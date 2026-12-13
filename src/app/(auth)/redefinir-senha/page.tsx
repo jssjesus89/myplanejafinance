@@ -1,20 +1,9 @@
 import type { Metadata } from "next";
-import { ResetPasswordForm } from "./reset-form";
+import { redirect } from "next/navigation";
 
-export const metadata: Metadata = { title: "Redefinir senha" };
+export const metadata: Metadata = { title: "Recuperar senha" };
 
-export default async function ResetPasswordPage({
-  searchParams,
-}: {
-  searchParams: Promise<{ token?: string; email?: string; code?: string; dev?: string }>;
-}) {
-  const params = await searchParams;
-  return (
-    <ResetPasswordForm
-      token={params.token}
-      email={params.email ?? ""}
-      initialCode={params.code ?? ""}
-      isDev={params.dev === "1"}
-    />
-  );
+/** Compatibilidade: o fluxo antigo por token de e-mail foi substituído. */
+export default function ResetPasswordPage() {
+  redirect("/recuperar-senha");
 }

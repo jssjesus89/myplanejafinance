@@ -64,6 +64,7 @@ model User {
   sessionVersion      Int       @default(0)
   twoFactorEnabled    Boolean   @default(false)
   twoFactorSecret     String? // AES-256-GCM ciphertext
+  totpLastUsedCounter Int? // anti-replay do TOTP (janela de 30s)
   acceptedTermsAt     DateTime?
   createdAt           DateTime  @default(now())
   updatedAt           DateTime  @updatedAt

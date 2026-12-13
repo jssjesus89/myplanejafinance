@@ -72,7 +72,95 @@ export const deleteAccountSchema = z
 
 export const transactionTypeSchema = z.enum(["INCOME", "EXPENSE", "REFUND", "TRANSFER"]);
 export const reimbursementStatusSchema = z.enum(["NONE", "PENDING", "RECEIVED", "REJECTED"]);
-export const importSourceSchema = z.enum(["MANUAL", "CSV", "OFX", "PDF"]);
+export const importSourceSchema = z.enum(["MANUAL", "CSV", "OFX", "PDF", "IMAGE"]);
+
+export const importDocumentTypeSchema = z.enum([
+  "BANK_STATEMENT",
+  "PAYSLIP",
+  "CREDIT_CARD",
+  "FINANCING_VEHICLE",
+  "FINANCING_REAL_ESTATE",
+  "OTHER_EXPENSE",
+]);
+
+const metric = z.coerce
+  .number()
+  .min(-1_000_000_000, "Valor fora do intervalo.")
+  .max(1_000_000_000, "Valor fora do intervalo.")
+  .nullable()
+  .optional();
+
+/**
+ * Metadados agregados do documento. Apenas números, enums e slugs de
+ * categoria — nenhum texto livre, nome, CPF, conta ou identificador.
+ */
+export const importMetadataSchema = z
+  .object({
+    bank: z
+      .object({
+        closingBalance: metric,
+        overdraftLimit: metric,
+        overdraftUsed: metric,
+        recurringIncome: metric,
+        extraIncome: metric,
+        pixTransfers: metric,
+        autoDebits: metric,
+        insurance: metric,
+        subscriptions: metric,
+        overdraftInterest: metric,
+        iof: metric,
+      })
+      .strict()
+      .optional(),
+    payslip: z
+      .object({
+        baseSalary: metric,
+        advance: metric,
+        inss: metric,
+        irrf: metric,
+        payrollLoans: metric,
+        netRealIncome: metric,
+      })
+      .strict()
+      .optional(),
+    creditCard: z
+      .object({
+        invoiceTotal: metric,
+        installmentTotal: metric,
+        futureCommitted: metric,
+        reversed: metric,
+        reimbursableTotal: metric,
+        installmentCount: metric,
+      })
+      .strict()
+      .optional(),
+    financing: z
+      .object({
+        system: z.enum(["PRICE", "SAC"]).nullable().optional(),
+        installment: metric,
+        monthlyRate: metric,
+        annualRate: metric,
+        cetMonthly: metric,
+        cetAnnual: metric,
+        totalInstallments: metric,
+        paidInstallments: metric,
+        payoffBalance: metric,
+        onTimeBalance: metric,
+        savings: metric,
+      })
+      .strict()
+      .optional(),
+    other: z
+      .object({
+        total: metric,
+        boletos: metric,
+        receipts: metric,
+        byCategory: z.record(z.string().max(60), z.coerce.number()).optional(),
+      })
+      .strict()
+      .optional(),
+  })
+  .strict();
 
 export const transactionSchema = z
   .object({
@@ -106,17 +194,21 @@ export const importRowSchema = z
     date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Data inválida."),
     description: z.string().trim().min(1).max(120),
     amount: z.coerce.number().positive().max(1_000_000),
+    type: transactionTypeSchema.optional(),
     installmentCurrent: z.coerce.number().int().min(1).max(999).nullable().optional(),
     installmentTotal: z.coerce.number().int().min(1).max(999).nullable().optional(),
     categorySlug: z.string().max(60).optional(),
     isReimbursable: z.boolean().optional(),
-    source: z.enum(["CSV", "OFX", "PDF"]).default("CSV"),
+    reconciliationKind: z.enum(["CARD_PAYMENT", "LOAN_INSTALLMENT"]).nullable().optional(),
+    source: z.enum(["CSV", "OFX", "PDF", "IMAGE"]).default("CSV"),
   })
   .strict();
 
 export const importBatchSchema = z
   .object({
-    source: z.enum(["CSV", "OFX", "PDF"]),
+    source: z.enum(["CSV", "OFX", "PDF", "IMAGE"]),
+    documentType: importDocumentTypeSchema.optional(),
+    metadata: importMetadataSchema.optional(),
     rows: z.array(importRowSchema).min(1).max(500),
   })
   .strict();

@@ -62,7 +62,7 @@
 
 Modelos: `User`, `EmailToken`, `PasswordHistory`, `RecoveryCode`, `Category`, `Transaction`, `Account`, `Debt`, `RecurringExpense`, `RefundPocket`, `MerchantRule`, `ImportBatch`, `AuditLog`.
 
-Enums: `EmailTokenPurpose`, `CategoryKind`, `TransactionType`, `ReimbursementStatus`, `ImportSource`, `DebtKind`.
+Enums: `EmailTokenPurpose`, `CategoryKind`, `TransactionType`, `ReimbursementStatus`, `ImportSource`, `ImportDocumentType`, `DebtKind`.
 
 <!-- END GENERATED -->`. Não edite esses blocos manualmente.
 
@@ -92,14 +92,15 @@ são processados no navegador e apenas um payload sanitizado chega ao backend.
 | Autenticação | JWT com `jose`, bcryptjs custo 12, TOTP próprio |
 | Recuperação de senha | Códigos de recuperação (SHA-256) + TOTP, sem provedor de e-mail |
 | Dados remotos | AwesomeAPI (câmbio), BCB (Selic/CDI), SWR |
-| Parsers | Papaparse, `pdfjs-dist`, parser OFX próprio |
+| Parsers | Papaparse, `pdfjs-dist`, parser OFX próprio, `tesseract.js` (OCR) |
 | Deploy | Vercel + GitHub Actions |
 
 ## 3. Arquitetura
 
 ```text
 Navegador
-├── Leitura e sanitização local (CSV/OFX/PDF)
+├── Leitura e sanitização local (CSV/OFX/PDF/OCR)
+├── Parsers por tipo de documento + reconciliação local
 ├── Pré-visualização + selo de privacidade
 └── Envio apenas do payload limpo
         │ HTTPS + cookie SameSite=Strict
@@ -121,7 +122,7 @@ PostgreSQL (Neon/Supabase)
 src/
   app/
     (auth)/            login, cadastro, recuperação, renovação
-    (app)/             dashboard, transações, importar, reembolsos,
+    (app)/             dashboard, transações, importar, parecer, reembolsos,
                        câmbio, investimentos, simulador, configurações, manual
     api/               route handlers
   components/
@@ -129,7 +130,8 @@ src/
     charts/            gráficos Recharts
   lib/
     auth/              sessão, senha, tokens, TOTP, rate limit, e-mail
-    import/            parsers client-side
+    finance/           motor financeiro e classificador de dívidas
+    import/            parsers client-side, OCR e reconciliação
     repository.ts      camada de dados (Prisma + demo)
 prisma/
   schema.prisma
@@ -150,14 +152,22 @@ scripts/
   do usuário é persistido; `usedAt` marca o consumo atômico.
 - **PasswordHistory** — hashes das últimas senhas.
 - **Category** — categorias por usuário (9 padrão + customizadas).
-- **Transaction** — lançamentos com dedupe por fingerprint.
+- **Transaction** — lançamentos com dedupe por fingerprint e tipo `INCOME | EXPENSE | REFUND | TRANSFER`.
 - **Account** — conta corrente e limite de cheque especial.
-- **Debt** — dívidas com taxa, parcelas e saldos de quitação.
+- **Debt** — dívidas com taxa, parcelas e saldos de quitação. `DebtKind` inclui `REAL_ESTATE`.
 - **RecurringExpense** — despesas recorrentes com nível de alerta.
 - **RefundPocket** — cofre blindado de reembolsos.
 - **MerchantRule** — aprendizado de categorização por comerciante.
-- **ImportBatch** — auditoria de importações (contagem + origem).
+- **ImportBatch** — auditoria de importações com `documentType` e `metadata` (JSONB agregado).
 - **AuditLog** — eventos sensíveis com IP em hash.
+
+### Importação multi-documentos
+
+- `ImportSource` aceita `MANUAL | CSV | OFX | PDF | IMAGE`.
+- `ImportDocumentType` classifica o lote: `BANK_STATEMENT`, `PAYSLIP`, `CREDIT_CARD`,
+  `FINANCING_VEHICLE`, `FINANCING_REAL_ESTATE`, `OTHER_EXPENSE`.
+- `ImportBatch.metadata` guarda somente números, enums e slugs de categoria, validados por
+  `importMetadataSchema` (Zod `strict`). Nunca armazena texto livre ou PII.
 
 ### Regras
 
@@ -348,36 +358,82 @@ O motor em `src/lib/sanitizer.ts` aplica expressões regulares antes de qualquer
 
 | Dado | Estratégia |
 | --- | --- |
-| CPF | `\d{3}\.?\d{3}\.?\d{3}-?\d{2}` → `[CPF]` |
-| CNPJ | `\d{2}\.?\d{3}\.?\d{3}/?\d{4}-?\d{2}` → `[CNPJ]` |
-| Cartão | 13–19 dígitos com separadores → `[CARTAO]` |
-| Agência/Conta | rótulos `ag`, `agência`, `conta`, `c/c` + dígitos → `[CONTA]` |
-| IBAN | `[A-Z]{2}\d{2}[A-Z0-9]{11,30}` → `[IBAN]` |
-| Pix | e-mail, telefone, CPF/CNPJ e chave aleatória (UUID) → `[PIX]` |
-| Endereço | logradouro + número + CEP → `[ENDERECO]` |
-| Contrato | `contrato`, `apólice`, `protocolo` + identificador → `[CONTRATO]` |
+| CPF | `\d{3}\.?\d{3}\.?\d{3}-?\d{2}` → `[CPF REMOVIDO]` |
+| CNPJ | `\d{2}\.?\d{3}\.?\d{3}/?\d{4}-?\d{2}` → `[CNPJ REMOVIDO]` |
+| Cartão | 13–19 dígitos com separadores → `[CARTAO REMOVIDO]` |
+| Agência/Conta | rótulos `ag`, `agência`, `conta`, `c/c` + dígitos → `[AGENCIA/CONTA REMOVIDA]` |
+| IBAN | `[A-Z]{2}\d{2}[A-Z0-9]{11,30}` → `[IBAN REMOVIDO]` |
+| Pix | e-mail, telefone, CPF/CNPJ e chave aleatória (UUID) → `[CHAVE_PIX_REMOVIDA]` |
+| PIS/NIS/PASEP | `pis/nis/pasep` + `\d{3}\.?\d{5}\.?\d{2}-?\d` → `[PIS REMOVIDO]` |
+| Matrícula | `matrícula`/`mat.` + identificador → `[MATRICULA REMOVIDA]` |
+| Funcionário/titular | rótulo + nome capitalizado → `[NOME REMOVIDO]` |
+| Endereço | logradouro + número → `[ENDERECO REMOVIDO]` |
+| CEP/telefone | `\d{5}-?\d{3}` e `9?dddd-dddd` → `[CEP/TELEFONE REMOVIDO]` |
+| Contrato | `contrato`, `apólice`, `protocolo` + identificador → `[IDENTIFICADOR REMOVIDO]` |
+
+A ordem das regras importa: identificadores específicos (CPF, CNPJ, Pix/UUID, PIS, matrícula,
+contrato) são aplicados **antes** da regra genérica de telefone, para que sequências longas não sejam
+capturadas pelo padrão de telefone.
 
 ### Contrato do payload
 
 ```json
 {
-  "source": "CSV",
+  "source": "OFX",
+  "documentType": "BANK_STATEMENT",
+  "metadata": {
+    "bank": {
+      "closingBalance": -1234.56,
+      "overdraftLimit": 5000,
+      "overdraftUsed": 1234.56,
+      "recurringIncome": 6000,
+      "extraIncome": 0,
+      "pixTransfers": 6200,
+      "autoDebits": 145.8,
+      "insurance": 89.9,
+      "subscriptions": 55.9,
+      "overdraftInterest": 130,
+      "iof": 2.5
+    }
+  },
   "rows": [
     {
-      "data": "2026-12-01",
-      "descricao_comercial_limpa": "UBER TRIP",
-      "valor": -28.9,
-      "parcela_atual": null,
-      "parcela_total": null,
-      "categoria": "deslocamento-uber",
-      "flag_reembolsavel": true
+      "date": "2026-12-01",
+      "description": "UBER TRIP",
+      "amount": 28.9,
+      "type": "EXPENSE",
+      "installmentCurrent": null,
+      "installmentTotal": null,
+      "categorySlug": "deslocamento-uber",
+      "isReimbursable": true,
+      "reconciliationKind": null,
+      "source": "OFX"
     }
   ]
 }
 ```
 
-O endpoint `/api/import` usa Zod `.strict()`: qualquer campo extra é rejeitado. O servidor re-sanitiza a
-descrição e recalcula o fingerprint de deduplicação.
+O endpoint `/api/import` usa Zod `.strict()`: qualquer campo extra (arquivo, CPF, conta, nome) é
+rejeitado. `metadata` é validado por `importMetadataSchema` — apenas números, enums e slugs. O servidor
+re-sanitiza a descrição, recalcula o fingerprint e aplica a reconciliação antes de gravar.
+
+### Pipeline de importação (client-side)
+
+```text
+arquivo → parseFile / parseDocument
+        → (CSV | OFX | PDF pdfjs | OCR tesseract.js)
+        → parser especializado (bank/payslip/credit-card/financing/other)
+        → metadados numéricos agregados
+        → sanitização (sanitizeDescription)
+        → pré-visualização + reconciliação local
+        → POST /api/import (payload limpo)
+```
+
+- `src/lib/import/document.ts` orquestra extração + parser por `documentType`.
+- `src/lib/import/reconcile.ts` detecta pagamento de fatura/parcela já cadastrada; o lançamento vira
+  `TRANSFER` para não duplicar despesa.
+- `src/lib/import/ocr.ts` usa `tesseract.js` (`por+eng`) para imagens e PDFs escaneados, 100% no
+  navegador.
 
 ## 8. Categorização automática
 
@@ -407,12 +463,13 @@ descrição e recalcula o fingerprint de deduplicação.
 | GET/POST | `/api/transactions` | Lista e cria lançamentos. |
 | PATCH/DELETE | `/api/transactions/[id]` | Atualiza e exclui. |
 | GET/POST | `/api/categories` | Lista e cria categorias. |
-| POST | `/api/import` | Recebe payload sanitizado. |
-| GET/PATCH | `/api/refunds` | Cofre de reembolsos. |
+| POST | `/api/import` | Recebe lote sanitizado multi-documento (`documentType`, `metadata`, `rows`) com reconciliação. |
+| GET | `/api/refunds` | Cofre de reembolsos. |
 | GET/POST | `/api/merchant-rules` | Regras de categorização. |
 | GET | `/api/rates` | Câmbio USD/EUR. |
 | GET | `/api/indicators` | Selic/CDI. |
 | GET | `/api/investments` | Motor de três fases. |
+| GET | `/api/advisory` | Parecer do consultor: diagnóstico, vazamentos, plano de dívidas e investimentos. |
 | GET | `/api/health` | Saúde e modo de operação. |
 
 Todas as rotas mutantes usam `guardRequest` (CSRF) e `requireApiUser` (autenticação + escopo).
@@ -443,6 +500,45 @@ necessário para atingir um prazo-alvo por busca binária.
 - Fase 2: comparação dívida × investimento pelo custo efetivo.
 - Fase 3: carteira de longo prazo.
 - Taxas mensais derivadas das anuais: `(1 + anual)^(1/12) − 1`.
+
+### Classificador técnico de dívidas
+
+`src/lib/finance/debt-classifier.ts` classifica cada dívida pelo CET (custo efetivo total) mensal:
+
+| Nível | Faixa de CET (a.m.) | Perfil |
+| --- | --- | --- |
+| N1 | > 5,0% | Tóxica / crítica (cheque especial, rotativo) |
+| N2 | 1,9% – 5,0% | Onerosa / sem garantia real (pessoal, consignado) |
+| N3 | 1,0% – 1,9% | Estrutural / garantia real (veicular) |
+| N4 | < 1,0% | Patrimonial / longo prazo (imobiliário) |
+
+Cada item calcula:
+
+- CET mensal e anual (composto), `(1 + i)^12 − 1`.
+- **Spread vs. CDI líquido** (`cet − cdi × 0,85`), mensal e anual.
+- Saldo **presente** (quitação) e **a prazo** (total do contrato).
+- Comprometimento da renda (`parcela / renda`) e juros mensais (`saldo presente × CET`).
+- **Ordem Avalanche** (maior CET primeiro) e **amortização inversa** (aporte extra, meses e juros
+  economizados).
+
+`classifyDebts` também sintetiza o cheque especial a partir de `Account.balance < 0` e aceita
+`extraDebts` (financiamento importado) sem duplicar contratos já cadastrados.
+
+### Parecer do consultor
+
+`src/lib/advisory.ts` (`buildAdvisoryReport`) monta o relatório consumido por `GET /api/advisory`:
+
+1. **Diagnóstico** — renda líquida real (holerite quando disponível), fluxo livre, dívida total,
+   patrimônio, despesas pessoais/corporativas, reserva e meses de cobertura.
+2. **Vazamentos** — juros/IOF, recorrentes não essenciais, alimentação/mobilidade e reembolsos
+   pendentes, com impacto e ação.
+3. **Plano de dívidas** — passos por nível (N1→N4) + classificação completa e Avalanche.
+4. **Investimentos em 3 fases** — reserva mínima (1 mês), reserva ideal (6 meses) e diversificação,
+   com produtos, liquidez, risco e rendimento esperado.
+
+O parecer usa Selic/CDI reais (fallback quando a API falha) e expõe um bloco `privacy` confirmando que
+nenhum documento foi enviado e que o payload é sanitizado. A página `/parecer` inclui exportação limpa
+para impressão/PDF via CSS `@media print`.
 
 ## 11. Integrações externas
 
@@ -522,13 +618,13 @@ push com um token que tenha o escopo `workflow` (`gh auth refresh -s workflow`).
 ## 14. Testes e qualidade
 
 - `npm run typecheck` — TypeScript estrito.
-- `npm test` — testes unitários com Vitest (sanitizador, categorizador, motor financeiro,
-  bloqueio de login e recuperação de senha).
+- `npm test` — testes unitários com Vitest (sanitizador, importadores, reconciliação, classificador,
+  parecer, categorizador, motor financeiro, bloqueio de login e recuperação de senha).
 - `npm run test:watch` — Vitest em modo watch.
 - `npm run build` — build de produção.
 - `npm run lint` — regras do Next.
-- `npm run test:e2e` — Playwright E2E (login, proteção de rotas, importação, CSRF, cadastro com
-  códigos de recuperação, reset por código/TOTP, ciclo 2FA e páginas legais).
+- `npm run test:e2e` — Playwright E2E (login, proteção de rotas, importação multi-documento, parecer,
+  CSRF, cadastro com códigos de recuperação, reset por código/TOTP, ciclo 2FA e páginas legais).
 
 ### Vitest
 
@@ -536,11 +632,13 @@ push com um token que tenha o escopo `workflow` (`gh auth refresh -s workflow`).
 npm test
 ```
 
-A suíte cobre 41 casos em `tests/`: remoção de CPF/CNPJ/cartão/conta/endereço, preservação de
-descrições comerciais, categorização por palavra-chave/regra/fallback, métricas do dashboard,
-parsing de valores, hash de códigos de recuperação, schemas Zod de cadastro, login, transações e
-importação, bloqueio de login com fake timers (5 falhas, não renovação e expiração em 15 min),
-geração de 10 códigos, uso único, TOTP com anti-replay e bloqueio das 3 últimas senhas.
+A suíte cobre 76 casos em `tests/`: remoção de CPF/CNPJ/cartão/conta/endereço/PIS/matrícula/contrato e
+chave Pix aleatória, preservação de descrições comerciais, parsers de extrato/holerite/fatura/
+financiamento/outras despesas, reconciliação anti-duplicidade, classificador N1–N4 com spread vs. CDI e
+Avalanche, geração do parecer com e sem metadados importados, categorização por
+palavra-chave/regra/fallback, métricas do dashboard, parsing de valores, hash de códigos de recuperação,
+schemas Zod de cadastro, login, transações e importação, bloqueio de login com fake timers, geração de
+10 códigos, uso único, TOTP com anti-replay e bloqueio das 3 últimas senhas.
 
 ### Playwright
 
@@ -551,9 +649,10 @@ npm run test:e2e
 
 A suíte sobe o app em modo demo na porta `3100` (`DEMO_MODE=true`). Em CI, o workflow instala o
 Chromium e publica o relatório em caso de falha. Os testes cobrem o cadastro com confirmação dos 10
-códigos, a recuperação de senha por código e por TOTP, o ciclo completo de 2FA (start, enable,
-TOTP, código de recuperação, reutilização e disable) e o acesso às páginas `/termos` e
-`/privacidade`.
+códigos, a recuperação de senha por código e por TOTP, o ciclo completo de 2FA (start, enable, TOTP,
+código de recuperação, reutilização e disable), a importação multi-documento (lote com metadata, rejeição
+de texto livre, wizard e seleção de tipo), o parecer (quatro seções, exportação e API) e o acesso às
+páginas `/termos` e `/privacidade`.
 
 ### Cenários críticos a testar
 
@@ -564,12 +663,14 @@ TOTP, código de recuperação, reutilização e disable) e o acesso às página
 5. Rate limit e bloqueio de 15 min com expiração automática.
 6. 2FA start/enable/disable e login com código de recuperação.
 7. Recuperação de senha por código de uso único e por TOTP (anti-replay).
-8. Importação com PII e verificação do payload.
-9. Deduplicação de reimportação.
-10. IDOR em transações de outro usuário.
-11. CSRF com Origin inválida.
-12. Exportação e exclusão de conta (LGPD).
-13. Encerramento de todas as sessões.
+8. Importação multi-documento com PII e verificação do payload.
+9. Reconciliação de fatura/parcela sem duplicar despesa.
+10. Deduplicação de reimportação.
+11. Classificação N1–N4 e ordem Avalanche no parecer.
+12. IDOR em transações de outro usuário.
+13. CSRF com Origin inválida.
+14. Exportação e exclusão de conta (LGPD).
+15. Encerramento de todas as sessões.
 
 ## 15. Observabilidade
 
@@ -583,12 +684,14 @@ TOTP, código de recuperação, reutilização e disable) e o acesso às página
 - Adicionar WebAuthn/passkeys.
 - OpenTelemetry + Sentry.
 - Suporte a múltiplas moedas e cartões.
-- OCR para PDFs escaneados.
+- Persistir dívidas importadas como `Debt` (hoje entram como `extraDebts` no parecer).
 - Banco gerenciado (Neon/Supabase) com migrações versionadas.
 
 ## 17. Limitações conhecidas
 
-- PDFs escaneados (imagem) não são lidos por OCR.
+- O OCR é executado no navegador e depende da qualidade da imagem; PDFs escaneados usam as 8 primeiras
+  páginas por padrão.
+- O parser de financiamento depende de rótulos textuais reconhecíveis no contrato.
 - Cotações e indicadores dependem de APIs públicas.
 - O modo demo não persiste dados.
 - Seed usa dados anonimizados de referência; não representa uma pessoa real.

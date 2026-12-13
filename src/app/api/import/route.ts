@@ -1,6 +1,7 @@
 import { apiError, clientIpHash, guardRequest, json, readJson, requireApiUser } from "@/lib/api";
 import { rateLimit } from "@/lib/auth/rate-limit";
 import { categorize, normalizeMerchantKey } from "@/lib/categorizer";
+import { detectReconciliation } from "@/lib/import/reconcile";
 import { sanitizeDescription } from "@/lib/sanitizer";
 import { fingerprint } from "@/lib/crypto";
 import {
@@ -8,12 +9,13 @@ import {
   createImportBatch,
   createTransaction,
   getCategories,
+  getDebts,
   getMerchantRules,
   getTransactions,
   upsertMerchantRule,
 } from "@/lib/repository";
 import { firstError, importBatchSchema } from "@/lib/validators";
-import type { SanitizedRow } from "@/lib/types";
+import type { SanitizedRow, TransactionType } from "@/lib/types";
 
 export const dynamic = "force-dynamic";
 
@@ -37,10 +39,11 @@ export async function POST(request: Request) {
   const parsed = importBatchSchema.safeParse(body);
   if (!parsed.success) return apiError(firstError(parsed.error), 422, "VALIDATION_ERROR");
 
-  const [categories, existing, rules] = await Promise.all([
+  const [categories, existing, rules, debts] = await Promise.all([
     getCategories(auth.user.id),
     getTransactions(auth.user.id, { limit: 1000 }),
     getMerchantRules(auth.user.id),
+    getDebts(auth.user.id),
   ]);
 
   const bySlug = new Map(categories.map((c) => [c.slug, c]));
@@ -53,6 +56,7 @@ export async function POST(request: Request) {
 
   let imported = 0;
   let skipped = 0;
+  let reconciled = 0;
   const learned = new Map<string, { slug: string; reimbursable: boolean }>();
   const errors: string[] = [];
 
@@ -70,11 +74,23 @@ export async function POST(request: Request) {
       merchantRules: rules,
     });
 
+    // Reconciliação cruzada: pagamento de fatura/parcela já cadastrada vira
+    // TRANSFER para não duplicar despesa no fluxo de caixa.
+    const reconciliation = row.reconciliationKind
+      ? { kind: row.reconciliationKind, label: "Lançamento conciliado com dívida cadastrada" }
+      : detectReconciliation({ description: sanitized.text, amount: row.amount }, debts);
+
     const chosenSlug = row.categorySlug && bySlug.has(row.categorySlug)
       ? row.categorySlug
       : categorization.categorySlug;
     const category = bySlug.get(chosenSlug) ?? bySlug.get("compras-outros") ?? categories[0];
     const reimbursable = row.isReimbursable ?? categorization.isReimbursable;
+
+    let type: TransactionType = row.type ?? "EXPENSE";
+    if (reconciliation) {
+      type = "TRANSFER";
+      reconciled += 1;
+    }
 
     const occurredAt = new Date(`${row.date}T12:00:00`).toISOString();
     const print = fingerprint([row.date, row.amount.toFixed(2), sanitized.text]);
@@ -86,25 +102,25 @@ export async function POST(request: Request) {
 
     try {
       await createTransaction(auth.user.id, {
-        type: "EXPENSE",
+        type,
         description: sanitized.text,
         merchant: normalizeMerchantKey(sanitized.text) || null,
         amount: row.amount,
         occurredAt,
-        categoryId: category?.id ?? null,
-        isReimbursable: reimbursable,
-        reimbursementStatus: reimbursable ? "PENDING" : "NONE",
+        categoryId: type === "INCOME" ? bySlug.get("salario")?.id ?? category?.id ?? null : category?.id ?? null,
+        isReimbursable: type === "EXPENSE" ? reimbursable : false,
+        reimbursementStatus: type === "EXPENSE" && reimbursable ? "PENDING" : "NONE",
         installmentCurrent: row.installmentCurrent ?? null,
         installmentTotal: row.installmentTotal ?? null,
         source: row.source,
-        notes: null,
+        notes: reconciliation ? reconciliation.label : null,
       });
       existingPrints.add(print);
       existingLoose.add(loose);
       imported += 1;
 
       const key = normalizeMerchantKey(sanitized.text);
-      if (key && key.length >= 3 && categorization.matchedBy !== "fallback") {
+      if (type === "EXPENSE" && key && key.length >= 3 && categorization.matchedBy !== "fallback") {
         learned.set(key, { slug: chosenSlug, reimbursable });
       }
     } catch (error) {
@@ -123,23 +139,37 @@ export async function POST(request: Request) {
   }
 
   if (imported > 0) {
-    await createImportBatch(auth.user.id, { rows: imported, source: parsed.data.source });
+    await createImportBatch(auth.user.id, {
+      rows: imported,
+      source: parsed.data.source,
+      documentType: parsed.data.documentType ?? null,
+      metadata: (parsed.data.metadata as Record<string, unknown> | undefined) ?? null,
+    });
   }
 
   await addAuditLog({
     userId: auth.user.id,
     action: "import.batch",
     ipHash: clientIpHash(request),
-    metadata: { imported, skipped, source: parsed.data.source, rulesLearned: learned.size },
+    metadata: {
+      imported,
+      skipped,
+      reconciled,
+      source: parsed.data.source,
+      documentType: parsed.data.documentType ?? null,
+      rulesLearned: learned.size,
+    },
   });
 
   return json({
     ok: true,
     imported,
     skipped,
+    reconciled,
     rulesLearned: learned.size,
+    documentType: parsed.data.documentType ?? null,
     errors: errors.slice(0, 10),
-    message: `${imported} lançamento(s) importado(s), ${skipped} ignorado(s).`,
+    message: `${imported} lançamento(s) importado(s), ${skipped} ignorado(s), ${reconciled} conciliado(s).`,
   });
 }
 

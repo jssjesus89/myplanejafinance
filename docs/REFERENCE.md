@@ -66,4 +66,4 @@
 
 Modelos: `User`, `EmailToken`, `PasswordHistory`, `RecoveryCode`, `Category`, `Transaction`, `Account`, `Debt`, `RecurringExpense`, `RefundPocket`, `MerchantRule`, `ImportBatch`, `AuditLog`.
 
-Enums: `EmailTokenPurpose`, `CategoryKind`, `TransactionType`, `ReimbursementStatus`, `ImportSource`, `DebtKind`.
+Enums: `EmailTokenPurpose`, `CategoryKind`, `TransactionType`, `ReimbursementStatus`, `ImportSource`, `ImportDocumentType`, `DebtKind`.

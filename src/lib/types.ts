@@ -12,7 +12,19 @@ export type Category = {
 
 export type TransactionType = "INCOME" | "EXPENSE" | "REFUND" | "TRANSFER";
 export type ReimbursementStatus = "NONE" | "PENDING" | "RECEIVED" | "REJECTED";
-export type ImportSource = "MANUAL" | "CSV" | "OFX" | "PDF";
+export type ImportSource = "MANUAL" | "CSV" | "OFX" | "PDF" | "IMAGE";
+
+export const IMPORT_DOCUMENT_TYPES = [
+  "BANK_STATEMENT",
+  "PAYSLIP",
+  "CREDIT_CARD",
+  "FINANCING_VEHICLE",
+  "FINANCING_REAL_ESTATE",
+  "OTHER_EXPENSE",
+] as const;
+
+export type ImportDocumentType = (typeof IMPORT_DOCUMENT_TYPES)[number];
+export type ReconciliationKind = "CARD_PAYMENT" | "LOAN_INSTALLMENT";
 
 export type Transaction = {
   id: string;
@@ -32,7 +44,13 @@ export type Transaction = {
   createdAt: string;
 };
 
-export type DebtKind = "OVERDRAFT" | "VEHICLE" | "PAYROLL_LOAN" | "CREDIT_CARD" | "OTHER";
+export type DebtKind =
+  | "OVERDRAFT"
+  | "VEHICLE"
+  | "PAYROLL_LOAN"
+  | "CREDIT_CARD"
+  | "REAL_ESTATE"
+  | "OTHER";
 
 export type Account = {
   id: string;
@@ -56,6 +74,12 @@ export type Debt = {
   paidInstallments: number;
   creditLimit: number | null;
   isActive: boolean;
+  /** Campos opcionais usados pelo classificador técnico (não persistidos). */
+  amortizationSystem?: "PRICE" | "SAC" | null;
+  cetMonthly?: number | null;
+  cetAnnual?: number | null;
+  hasPrestamista?: boolean;
+  institution?: string | null;
 };
 
 export type RecurringExpense = {
@@ -156,11 +180,141 @@ export type SanitizedRow = {
   date: string;
   description: string;
   amount: number;
+  type?: TransactionType;
   installmentCurrent?: number | null;
   installmentTotal?: number | null;
   categorySlug?: string;
   categoryName?: string;
   isReimbursable: boolean;
   source: ImportSource;
+  reconciliationKind?: ReconciliationKind | null;
+  reconciliationLabel?: string | null;
   rawPreview?: string;
+};
+
+export type DebtClassificationLevel = 1 | 2 | 3 | 4;
+
+export type ClassifiedDebt = {
+  id: string;
+  name: string;
+  kind: DebtKind;
+  origin: "ACCOUNT" | "DEBT" | "IMPORT";
+  balance: number;
+  presentBalance: number;
+  futureBalance: number;
+  installmentAmount: number;
+  monthlyRate: number;
+  annualRate: number;
+  cetMonthly: number;
+  cetAnnual: number;
+  cdiNetMonthly: number;
+  spreadMonthly: number;
+  spreadAnnual: number;
+  level: DebtClassificationLevel;
+  levelLabel: string;
+  classification: string;
+  incomeCommitment: number;
+  monthlyInterestCost: number;
+  avalancheOrder: number;
+  payoffSavings: number;
+  inverseAmortization: {
+    extraMonthly: number;
+    monthsSaved: number;
+    interestSaved: number;
+    lastInstallmentsRemoved: number;
+  };
+  secured: boolean;
+  hasPrestamista: boolean;
+  recommendations: string[];
+  alerts: string[];
+};
+
+export type DebtClassificationResult = {
+  items: ClassifiedDebt[];
+  avalanche: ClassifiedDebt[];
+  totals: {
+    totalBalance: number;
+    totalPresent: number;
+    totalFuture: number;
+    totalMonthlyInterest: number;
+    toxicsBalance: number;
+    toxicMonthlyInterest: number;
+    weightedMonthlyRate: number;
+    totalIncomeCommitment: number;
+  };
+  cdiNetMonthly: number;
+  cdiNetAnnual: number;
+};
+
+export type AdvisoryLeak = {
+  id: string;
+  title: string;
+  description: string;
+  amount: number;
+  severity: "high" | "medium" | "low";
+  recommendation: string;
+};
+
+export type AdvisoryStep = {
+  order: number;
+  title: string;
+  amount: number;
+  description: string;
+  impact: string;
+};
+
+export type AdvisoryPhase = {
+  phase: 1 | 2 | 3;
+  title: string;
+  objective: string;
+  horizon: string;
+  targetAmount: number;
+  monthlyContribution: number;
+  monthsToTarget: number | null;
+  rationale: string;
+  products: {
+    name: string;
+    liquidity: string;
+    risk: string;
+    expectedMonthly: number;
+    expectedAnnual: number;
+    taxNote: string;
+  }[];
+};
+
+export type AdvisoryReport = {
+  generatedAt: string;
+  indicators: Indicators;
+  diagnosis: {
+    monthlyIncome: number;
+    netRealIncome: number;
+    personalExpenses: number;
+    corporateExpenses: number;
+    freeCashFlow: number;
+    netWorth: number;
+    totalDebt: number;
+    debtToAnnualIncome: number;
+    reimbursementsPending: number;
+    savingsRate: number;
+    checkingBalance: number;
+    emergencyFund: number;
+    emergencyMonths: number;
+    importedDocument: ImportDocumentType | null;
+  };
+  leaks: AdvisoryLeak[];
+  debtPlan: {
+    steps: AdvisoryStep[];
+    classification: DebtClassificationResult;
+  };
+  investments: {
+    cdiNetMonthly: number;
+    cdiNetAnnual: number;
+    phases: AdvisoryPhase[];
+    recommendation: string;
+  };
+  privacy: {
+    documentUploaded: false;
+    sanitizedPayload: true;
+    notice: string;
+  };
 };

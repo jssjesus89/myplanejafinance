@@ -64,9 +64,25 @@ const RULES: Rule[] = [
     replacement: "[CHAVE_PIX_REMOVIDA]",
   },
   {
-    type: "Telefone",
-    pattern: /(?:\+?55\s*)?(?:\(?\d{2}\)?\s*)?9?\d{4}[-\s]?\d{4}\b/g,
-    replacement: "[TELEFONE REMOVIDO]",
+    type: "Chave Pix aleatória",
+    pattern: /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi,
+    replacement: "[CHAVE_PIX_REMOVIDA]",
+  },
+  {
+    type: "PIS/NIS/PASEP",
+    pattern: /\b(?:pis|nis|pasep)\s*:?\s*\d{3}\.?\d{5}\.?\d{2}-?\d\b/gi,
+    replacement: "[PIS REMOVIDO]",
+  },
+  {
+    type: "Matrícula",
+    pattern: /\b(?:matr[ií]cula|mat\.?)\s*:?\s*[A-Z0-9][A-Z0-9./-]{3,}\b/gi,
+    replacement: "[MATRICULA REMOVIDA]",
+  },
+  {
+    type: "Contrato / protocolo",
+    pattern:
+      /\b(?:contrato|protocolo|documento|autoriza[cç][aã]o|aut\.|id\.?|identificador|n[ºo°]?\s*do\s*contrato)\s*:?\s*(?:n[ºo°]?\s*)?[A-Z0-9][A-Z0-9./-]{4,}\b/gi,
+    replacement: "[IDENTIFICADOR REMOVIDO]",
   },
   {
     type: "E-mail",
@@ -79,6 +95,11 @@ const RULES: Rule[] = [
     replacement: "[CEP REMOVIDO]",
   },
   {
+    type: "Telefone",
+    pattern: /(?:\+?55\s*)?(?:\(?\d{2}\)?\s*)?9?\d{4}[-\s]?\d{4}\b/g,
+    replacement: "[TELEFONE REMOVIDO]",
+  },
+  {
     type: "Endereço",
     pattern:
       /\b(?:rua|r\.|avenida|av\.?|alameda|travessa|rodovia|estrada|praça|praca)\s+[^,;\n]{3,90}/gi,
@@ -87,18 +108,10 @@ const RULES: Rule[] = [
   {
     type: "Nome do titular",
     pattern:
-      /\b(?:titular|portador|nome|cliente|correntista|benefici[aá]rio)\s*:?\s*[A-ZÀ-Ú][A-Za-zÀ-ú]+(?:\s+[A-ZÀ-Ú][A-Za-zÀ-ú]+){1,5}/g,
+      /\b(?:titular|portador|nome|cliente|correntista|benefici[aá]rio|funcion[aá]rio|colaborador)\s*:?\s*[A-ZÀ-Ú][A-Za-zÀ-ú]+(?:\s+[A-ZÀ-Ú][A-Za-zÀ-ú]+){1,5}/g,
     replacement: "[NOME REMOVIDO]",
   },
-  {
-    type: "Contrato / protocolo",
-    pattern:
-      /\b(?:contrato|protocolo|documento|autoriza[cç][aã]o|aut\.|id\.?|identificador)\s*:?\s*[A-Z0-9][A-Z0-9./-]{4,}\b/gi,
-    replacement: "[IDENTIFICADOR REMOVIDO]",
-  },
 ];
-
-const SAFE_PATTERN = /\[[A-Z0-9_]+_?REMOVID[OA]S?\]/g;
 
 function countMatches(text: string, pattern: RegExp) {
   const matches = text.match(pattern);
@@ -125,7 +138,6 @@ export function redactPII(input: string): RedactionResult {
   }
 
   text = text
-    .replace(SAFE_PATTERN, " ")
     .replace(/\s{2,}/g, " ")
     .replace(/^[\s\-–—|,;]+|[\s\-–—|,;]+$/g, "")
     .slice(0, 120)
@@ -147,7 +159,9 @@ export function redactParticipantFields(text: string) {
 
 export function isProbablySafe(text: string) {
   const normalized = normalizeText(text);
-  return !/(\d{11}|\d{14}|@|cpf|cnpj|agencia|conta corrente|cartao)/.test(normalized);
+  return !/(\d{11}|\d{14}|@|cpf|cnpj|agencia|conta corrente|cartao|pis|matricula|contrato|iban)/.test(
+    normalized,
+  );
 }
 
 export function sanitizeDescription(input: string): RedactionResult {

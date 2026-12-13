@@ -62,6 +62,8 @@ export type DemoImportBatch = {
   userId: string;
   rows: number;
   source: string;
+  documentType: string | null;
+  metadata: Record<string, unknown> | null;
   createdAt: string;
 };
 
@@ -179,6 +181,23 @@ export async function buildDemoSeed(): Promise<DemoState> {
       paidInstallments: 0,
       creditLimit: null,
       isActive: true,
+    },
+    {
+      id: "debt-real-estate",
+      name: "Financiamento imobiliário (SAC)",
+      kind: "REAL_ESTATE",
+      outstandingBalance: 182400,
+      payoffBalance: 180250,
+      onTimeBalance: 214800,
+      installmentAmount: 1710,
+      monthlyRate: 0.0089,
+      totalInstallments: 240,
+      paidInstallments: 72,
+      creditLimit: null,
+      isActive: true,
+      amortizationSystem: "SAC",
+      cetMonthly: 0.0091,
+      cetAnnual: 0.1147,
     },
     {
       id: "debt-card-future",

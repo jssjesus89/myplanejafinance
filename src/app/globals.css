@@ -117,3 +117,40 @@
     animation-delay: 300ms;
   }
 }
+
+/* Exportação limpa do Parecer para impressão/PDF, sem menu ou dados de sessão. */
+@media print {
+  @page {
+    margin: 14mm;
+  }
+
+  .app-sidebar,
+  .app-header,
+  .print-hide {
+    display: none !important;
+  }
+
+  .app-content {
+    padding-left: 0 !important;
+  }
+
+  .app-main {
+    max-width: none !important;
+    margin: 0 !important;
+    padding: 0 !important;
+  }
+
+  body,
+  .app-shell {
+    background: #fff !important;
+  }
+
+  .print-card {
+    break-inside: avoid;
+    box-shadow: none !important;
+  }
+
+  .print-only {
+    display: block !important;
+  }
+}

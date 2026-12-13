@@ -7,6 +7,7 @@ import {
   BookOpen,
   Calculator,
   ChevronRight,
+  ClipboardList,
   HandCoins,
   LayoutDashboard,
   LogOut,
@@ -42,6 +43,7 @@ const navigation = [
   {
     label: "Inteligência",
     items: [
+      { href: "/parecer", label: "Parecer do consultor", icon: ClipboardList },
       { href: "/cambio", label: "Câmbio", icon: RefreshCw },
       { href: "/investimentos", label: "Investimentos", icon: TrendingUp },
       { href: "/simulador", label: "Simulador", icon: Calculator },
@@ -167,18 +169,22 @@ export function AppShell({
   );
 
   return (
-    <div className="min-h-screen bg-muted/25">
-      <aside className="fixed inset-y-0 left-0 z-40 hidden w-64 border-r bg-card lg:block">{sidebar}</aside>
+    <div className="app-shell min-h-screen bg-muted/25">
+      <aside className="app-sidebar fixed inset-y-0 left-0 z-40 hidden w-64 border-r bg-card lg:block">
+        {sidebar}
+      </aside>
 
       {mobileOpen ? (
         <div className="fixed inset-0 z-50 lg:hidden">
           <div className="absolute inset-0 bg-slate-950/50 backdrop-blur-sm" onClick={() => setMobileOpen(false)} />
-          <aside className="absolute inset-y-0 left-0 w-72 animate-fade-in border-r bg-card">{sidebar}</aside>
+          <aside className="app-sidebar absolute inset-y-0 left-0 w-72 animate-fade-in border-r bg-card">
+            {sidebar}
+          </aside>
         </div>
       ) : null}
 
-      <div className="lg:pl-64">
-        <header className="sticky top-0 z-30 flex h-16 items-center justify-between gap-3 border-b bg-background/80 px-4 backdrop-blur-xl sm:px-6">
+      <div className="app-content lg:pl-64">
+        <header className="app-header sticky top-0 z-30 flex h-16 items-center justify-between gap-3 border-b bg-background/80 px-4 backdrop-blur-xl sm:px-6">
           <div className="flex items-center gap-2">
             <button
               type="button"
@@ -205,7 +211,9 @@ export function AppShell({
           </div>
         </header>
 
-        <main className="mx-auto w-full max-w-[1400px] px-4 py-6 sm:px-6 lg:px-8 lg:py-8">{children}</main>
+        <main className="app-main mx-auto w-full max-w-[1400px] px-4 py-6 sm:px-6 lg:px-8 lg:py-8">
+          {children}
+        </main>
       </div>
     </div>
   );

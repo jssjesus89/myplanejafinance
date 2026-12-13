@@ -20,6 +20,7 @@
 11. [Configurações de segurança](#11-configurações-de-segurança)
 12. [Perguntas frequentes](#12-perguntas-frequentes)
 13. [Solução de problemas](#13-solução-de-problemas)
+14. [Parecer do consultor](#14-parecer-do-consultor)
 
 ---
 
@@ -40,7 +41,8 @@ dívidas, patrimônio, câmbio e investimentos. O diferencial é a **privacidade
 | --- | --- |
 | Dashboard | Visão consolidada de patrimônio, dívidas, fluxo de caixa e comprometimento da renda. |
 | Lançamentos | Cadastro, edição e exclusão manual de receitas e despesas. |
-| Importar extrato | Leitura local de CSV, OFX e PDF com pré-visualização e selo de privacidade. |
+| Importar extrato | Leitura local de extratos, holerites, faturas, financiamentos, boletos e imagens (OCR) com pré-visualização e selo de privacidade. |
+| Parecer do consultor | Diagnóstico executivo, mapa de vazamentos, plano de dívidas por CET e investimentos em 3 fases. |
 | Reembolsos | Controle do dinheiro corporativo e do cofre blindado de reembolsos. |
 | Câmbio | Cotação USD/BRL e EUR/BRL atualizada a cada 30 segundos + calculadora. |
 | Investimentos | Sugestões em três fases, comparação de produtos e taxa Selic/CDI. |
@@ -142,7 +144,7 @@ Reiniciar o servidor restaura os dados de exemplo; nenhuma informação é persi
 
 ### 3.2 LGPD
 
-- **Minimização:** o servidor não recebe o arquivo do extrato nem identificadores bancários.
+- **Minimização:** o servidor não recebe o arquivo do documento nem identificadores bancários; recebe apenas lançamentos limpos e metadados numéricos agregados.
 - **Transparência:** os documentos completos estão em `/termos` e `/privacidade`.
 - **Finalidade:** os dados são usados apenas para gerar as análises que você vê.
 - **Transparência:** o selo de privacidade mostra exatamente o que foi removido e o que será enviado.
@@ -230,48 +232,77 @@ normalizado. Nas próximas importações, a regra é aplicada automaticamente. A
 
 ---
 
-## 6. Importação de extratos
+## 6. Importação de extratos e documentos
 
-### 6.1 Formatos suportados
+O importador aceita **seis tipos de documento**. Escolha o tipo correto antes de enviar o arquivo: o
+parser e os metadados extraídos mudam conforme o tipo.
+
+### 6.1 Tipos de documento
+
+| Tipo | O que é extraído |
+| --- | --- |
+| Extrato bancário | Saldos, limite e uso do cheque especial, entradas recorrentes e extras, Pix, débitos automáticos, seguros, assinaturas, juros de limite e IOF. |
+| Folha de pagamento / holerite | Salário base, adiantamentos, INSS, IRRF, consignados e a **Renda Líquida Real**. |
+| Fatura de cartão de crédito | Compras à vista, parcelas `XX/YY`, saldo futuro comprometido, estornos compensados e compras reembolsáveis. |
+| Financiamento de veículo | Sistema PRICE/SAC, parcela, CET mensal e anual, parcelas pagas/restantes, saldo presente, saldo a prazo e economia na quitação. |
+| Financiamento imobiliário | Os mesmos campos do financiamento de veículo, com foco em saldo presente vs. a prazo. |
+| Outras despesas e boletos | Contas de consumo, boletos e recibos categorizados automaticamente. |
+
+### 6.2 Formatos suportados
 
 | Formato | Como é lido |
 | --- | --- |
-| CSV | Papaparse no navegador, com detecção de delimitador e colunas. |
-| OFX | Parser próprio para `STMTTRN`, com fallback para SGML. |
-| PDF | `pdfjs-dist` no navegador, extração de texto e reconhecimento de linhas. |
+| CSV | Papaparse no navegador, com detecção de delimitador, cabeçalho e colunas de débito/crédito. |
+| OFX | Parser próprio para `STMTTRN`, com direção de crédito/débito. |
+| PDF textual | `pdfjs-dist` no navegador, com extração de texto e reconhecimento de linhas. |
+| PDF escaneado | OCR local com `tesseract.js` quando o PDF não tem texto selecionável (primeiras 8 páginas). |
+| Imagem (PNG/JPG/JPEG/WebP) | OCR local com `tesseract.js`, 100% no navegador. |
 
-### 6.2 Fluxo em quatro etapas
+### 6.3 OCR local
 
-1. **Selecionar arquivo** — o arquivo permanece na memória do navegador.
-2. **Sanitizar** — o motor remove PII e mostra o selo de privacidade.
-3. **Revisar** — confira data, descrição, valor, parcela e categoria sugerida.
-4. **Confirmar** — somente o payload sanitizado é enviado.
+Quando o documento é uma imagem ou um PDF escaneado, o texto é reconhecido por OCR **dentro do
+navegador** (tesseract.js em português e inglês). O arquivo original e as imagens renderizadas nunca
+saem do dispositivo; apenas o texto reconhecido é usado pelos parsers locais.
 
-### 6.3 O que é removido
+### 6.4 Fluxo em cinco etapas
 
-- CPF e CNPJ
-- Números de cartão
+1. **Escolher o tipo de documento** — extrato, holerite, fatura, financiamento ou outras despesas.
+2. **Selecionar o arquivo** — o arquivo permanece na memória do navegador.
+3. **Processar localmente** — o parser (ou o OCR) é executado e os metadados numéricos são calculados.
+4. **Revisar e sanitizar** — confira data, descrição, valor, tipo, parcela, categoria, flag de
+   reembolso e conciliações; o selo de privacidade mostra o que foi removido.
+5. **Confirmar** — somente o payload sanitizado é enviado.
+
+### 6.5 O que é removido
+
+- CPF, CNPJ e PIS/NIS/PASEP
+- Números de cartão e linha digitável de boleto
 - Agência e conta
 - IBAN
-- Chaves Pix (e-mail, telefone, CPF, aleatória)
-- Endereços
-- Números de contrato
+- Chaves Pix (e-mail, telefone, CPF, aleatória/UUID)
+- Endereços, CEP e telefone
+- Nomes de titular, funcionário e colaborador
+- Matrícula e números de contrato/protocolo
 
-### 6.4 Selo de privacidade
+### 6.6 Metadados agregados
 
-O selo exibe:
+Além dos lançamentos, o app calcula metadados **apenas numéricos** por documento (por exemplo: saldo
+atual, limite de cheque especial, CET mensal/anual, saldo a prazo e economia na quitação). Esses
+metadados são exibidos na pré-visualização e enviados em formato estrito, sem texto livre nem PII.
 
-- Quantidade de linhas processadas localmente.
-- Campos removidos por tipo.
-- Confirmação de que o arquivo original não foi enviado.
-- Hash do payload final.
+### 6.7 Reconciliação anti-duplicidade
 
-### 6.5 Deduplicação
+Quando um lançamento é o **pagamento de uma fatura** ou a **parcela de um financiamento já cadastrado**
+em dívidas, ele é marcado como conciliação e gravado como **transferência**. Assim ele não soma como
+nova despesa no fluxo de caixa e não distorce o parecer. Você pode revisar a conciliação na
+pré-visualização antes de enviar.
+
+### 6.8 Deduplicação
 
 Cada linha gera uma impressão digital SHA-256 de `data + valor + descrição limpa`. Reimportar o mesmo
-extrato não duplica lançamentos.
+documento não duplica lançamentos.
 
-### 6.6 Categorização e reembolso automáticos
+### 6.9 Categorização e reembolso automáticos
 
 - O dicionário de palavras-chave classifica a descrição limpa.
 - Corridas de Uber fora da Região Metropolitana de São Paulo são marcadas como reembolsáveis.
@@ -462,10 +493,58 @@ Solicite a exclusão em **Segurança** ou pelo canal de suporte. Os dados vincul
 | Não tenho os códigos de recuperação | Códigos perdidos ou já utilizados | Se o 2FA estiver ativo, redefina pelo código TOTP; caso contrário, contate o administrador. |
 | Login bloqueado | 5 tentativas inválidas | O bloqueio de 15 min expira automaticamente; a mensagem mostra os minutos restantes. |
 | “Senha expirou” | 15 dias desde a última troca | Renove a senha na tela indicada. |
-| Importação não encontra transações | Layout de arquivo não reconhecido | Confira o formato e tente CSV exportado pelo banco. |
+| Importação não encontra transações | Layout de arquivo não reconhecido | Confira o formato e tente CSV exportado pelo banco ou o tipo de documento correto. |
 | Cotação indisponível | API externa fora do ar | O sistema usa fallback e sinaliza a origem. |
-| PDF sem texto | Documento escaneado (imagem) | Use CSV/OFX ou um PDF com texto selecionável. |
+| PDF sem texto | Documento escaneado (imagem) | O app tenta OCR local automaticamente; se demorar, aguarde ou use CSV/OFX. |
+| OCR lento ou impreciso | Imagem de baixa qualidade | Use uma foto nítida, sem sombras, ou prefira o PDF com texto selecionável. |
+| Pagamento de fatura duplicado | Conciliação não aplicada | Marque o lançamento como pagamento de fatura para virar transferência. |
 | Erro de CSRF | Origem diferente do domínio da aplicação | Acesse pelo domínio oficial e recarregue. |
+
+---
+
+## 14. Parecer do consultor
+
+A página **Parecer do consultor** (menu **Inteligência → Parecer do consultor**) consolida tudo o que
+o app sabe sobre a sua vida financeira em um relatório executivo, gerado pela API `GET /api/advisory`.
+
+### 14.1 As quatro seções
+
+1. **Diagnóstico executivo** — Renda Líquida Real (do holerite, quando importado), fluxo de caixa
+   livre, dívida total, patrimônio líquido, despesas pessoais e corporativas, reserva e CDI líquido.
+2. **Mapa de vazamentos e alertas** — juros, rotativo e IOF; débitos recorrentes não essenciais;
+   alimentação fora e mobilidade; reembolsos pendentes. Cada item traz impacto estimado e ação.
+3. **Plano de ação para dívidas** — classificação técnica em níveis e ordem de quitação pelo método
+   Avalanche, com CET mensal/anual, spread contra o CDI líquido, saldo presente vs. a prazo,
+   comprometimento da renda e juros mensais.
+4. **Investimentos em 3 fases** — fase 1 (estancamento e reserva inicial), fase 2 (reserva de 3 a 6
+   meses) e fase 3 (diversificação), com produtos, liquidez, risco e rendimento esperado.
+
+### 14.2 Classificação de dívidas por CET
+
+| Nível | Faixa de CET | Exemplos |
+| --- | --- | --- |
+| N1 — Tóxica / crítica | acima de 5,0% a.m. | Cheque especial, rotativo de cartão. |
+| N2 — Onerosa | 1,9% a 5,0% a.m. | Empréstimo pessoal, consignado. |
+| N3 — Estrutural | 1,0% a 1,9% a.m. | Financiamento veicular. |
+| N4 — Patrimonial | abaixo de 1,0% a.m. | Financiamento imobiliário. |
+
+O parecer compara o CET de cada dívida com o **CDI líquido** (após IR) e mostra o **spread**. Dívidas
+com custo acima do CDI líquido são priorizadas. Para dívidas estruturais, o app estima a **amortização
+inversa** (quanto aportar para encurtar o contrato e quantos meses/juros economizar).
+
+### 14.3 Investimentos e reserva
+
+- As taxas **Selic** e **CDI** vêm do Banco Central (com fallback quando a API está indisponível).
+- A reserva de emergência é dimensionada entre **3 e 6 meses** de despesas.
+- A fase ativa depende do seu momento: dívida tóxica → reserva incompleta → diversificação.
+
+### 14.4 Exportação para impressão/PDF
+
+Use o botão **Exportar / imprimir** no topo do parecer. A impressão é limpa: menu, cabeçalho e botões
+são ocultados automaticamente, deixando apenas o relatório para salvar em PDF.
+
+> O parecer é conteúdo educacional e informativo gerado a partir dos seus próprios dados. Não
+> constitui recomendação individual de investimento (CVM).
 
 ---
 

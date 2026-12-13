@@ -5,14 +5,23 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
   ArrowRight,
+  Banknote,
   CheckCircle2,
+  CreditCard,
+  FileImage,
   FileSpreadsheet,
   FileText,
+  Car,
+  Home,
+  Link2,
   Loader2,
   LockKeyhole,
+  ReceiptText,
+  ScanLine,
   ShieldCheck,
   Trash2,
   UploadCloud,
+  Wallet,
   Wand2,
 } from "lucide-react";
 import { Alert } from "@/components/ui/alert";
@@ -24,9 +33,21 @@ import { Switch } from "@/components/ui/switch";
 import { ApiError, postJson } from "@/lib/client";
 import { mergeFindings, sanitizeDescription, type RedactionFinding } from "@/lib/sanitizer";
 import { categorize } from "@/lib/categorizer";
-import { extractInstallment, parseFile } from "@/lib/import/parse";
-import type { Category, ImportSource, SanitizedRow } from "@/lib/types";
-import { formatBRL, cn } from "@/lib/utils";
+import { parseDocument } from "@/lib/import/document";
+import { DOCUMENT_TYPE_HINTS, DOCUMENT_TYPE_LABELS } from "@/lib/import/types";
+import { detectReconciliation } from "@/lib/import/reconcile";
+import { extractInstallment } from "@/lib/import/parse";
+import type { DocumentMetadata } from "@/lib/import/types";
+import type {
+  Category,
+  Debt,
+  ImportDocumentType,
+  ImportSource,
+  ReconciliationKind,
+  SanitizedRow,
+  TransactionType,
+} from "@/lib/types";
+import { formatBRL, formatRate, cn } from "@/lib/utils";
 import { SENSITIVE_REDACTION_NOTICE } from "@/lib/constants";
 
 type Rule = { merchantKey: string; categorySlug: string; isReimbursable: boolean; hits: number };
@@ -34,21 +55,67 @@ type Rule = { merchantKey: string; categorySlug: string; isReimbursable: boolean
 type ImportResult = {
   imported: number;
   skipped: number;
+  reconciled: number;
   rulesLearned: number;
   message: string;
   errors?: string[];
 };
 
-export function ImportWizard({ categories, merchantRules }: { categories: Category[]; merchantRules: Rule[] }) {
+const DOCUMENT_ICONS: Record<ImportDocumentType, React.ComponentType<{ className?: string }>> = {
+  BANK_STATEMENT: Banknote,
+  PAYSLIP: Wallet,
+  CREDIT_CARD: CreditCard,
+  FINANCING_VEHICLE: Car,
+  FINANCING_REAL_ESTATE: Home,
+  OTHER_EXPENSE: ReceiptText,
+};
+
+function transactionTypeFor(
+  documentType: ImportDocumentType,
+  direction: "credit" | "debit" | undefined,
+  description: string,
+): TransactionType {
+  if (documentType === "PAYSLIP") return "INCOME";
+  if (documentType === "BANK_STATEMENT") {
+    if (direction === "credit") return "INCOME";
+    const normalized = description.toLowerCase();
+    if (normalized.includes("estorno") || normalized.includes("devolucao")) return "REFUND";
+    return "EXPENSE";
+  }
+  if (documentType === "CREDIT_CARD") return "EXPENSE";
+  return "EXPENSE";
+}
+
+function metadataPayload(metadata: DocumentMetadata) {
+  const { documentType: _documentType, totals: _totals, ...rest } = metadata;
+  void _documentType;
+  void _totals;
+  return rest;
+}
+
+export function ImportWizard({
+  categories,
+  merchantRules,
+  debts,
+}: {
+  categories: Category[];
+  merchantRules: Rule[];
+  debts: Debt[];
+}) {
   const router = useRouter();
   const inputRef = React.useRef<HTMLInputElement>(null);
   const [fileInfo, setFileInfo] = React.useState<{ name: string; size: number } | null>(null);
+  const [documentType, setDocumentType] = React.useState<ImportDocumentType>("BANK_STATEMENT");
   const [source, setSource] = React.useState<Exclude<ImportSource, "MANUAL">>("CSV");
   const [rows, setRows] = React.useState<SanitizedRow[]>([]);
+  const [metadata, setMetadata] = React.useState<DocumentMetadata | null>(null);
   const [findings, setFindings] = React.useState<RedactionFinding[]>([]);
   const [piiRows, setPiiRows] = React.useState(0);
   const [warnings, setWarnings] = React.useState<string[]>([]);
   const [parsing, setParsing] = React.useState(false);
+  const [ocrProgress, setOcrProgress] = React.useState<{ message: string; progress: number } | null>(
+    null,
+  );
   const [sending, setSending] = React.useState(false);
   const [dragging, setDragging] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
@@ -57,11 +124,13 @@ export function ImportWizard({ categories, merchantRules }: { categories: Catego
   const reset = () => {
     setFileInfo(null);
     setRows([]);
+    setMetadata(null);
     setFindings([]);
     setPiiRows(0);
     setWarnings([]);
     setError(null);
     setResult(null);
+    setOcrProgress(null);
     if (inputRef.current) inputRef.current.value = "";
   };
 
@@ -70,11 +139,16 @@ export function ImportWizard({ categories, merchantRules }: { categories: Catego
     setResult(null);
     setParsing(true);
     setFileInfo({ name: file.name, size: file.size });
+    setOcrProgress(null);
 
     try {
-      const parsed = await parseFile(file);
+      const parsed = await parseDocument(file, documentType, {
+        onProgress: (message, progress) =>
+          setOcrProgress({ message, progress: Math.round(progress * 100) }),
+      });
       setSource(parsed.source);
       setWarnings(parsed.warnings);
+      setMetadata(parsed.metadata);
 
       const redactionResults = [];
       const seen = new Set<string>();
@@ -85,7 +159,6 @@ export function ImportWizard({ categories, merchantRules }: { categories: Catego
         const redaction = sanitizeDescription(raw.description);
         redactionResults.push(redaction);
         if (redaction.hadPII) rowsWithPii += 1;
-
         if (!redaction.text) continue;
 
         const key = `${raw.date}|${raw.amount.toFixed(2)}|${redaction.text.toLowerCase()}`;
@@ -98,17 +171,32 @@ export function ImportWizard({ categories, merchantRules }: { categories: Catego
           amount: raw.amount,
           merchantRules,
         });
+        const reconciliation =
+          raw.kind === "PAYMENT" || raw.kind === "TRANSFER"
+            ? null
+            : detectReconciliation({ description: redaction.text, amount: raw.amount }, debts);
+        const type = reconciliation
+          ? "TRANSFER"
+          : transactionTypeFor(documentType, raw.direction, redaction.text);
 
         sanitizedRows.push({
           date: raw.date,
           description: redaction.text,
           amount: raw.amount,
+          type,
           installmentCurrent: installment.current,
           installmentTotal: installment.total,
-          categorySlug: categorization.categorySlug,
+          categorySlug:
+            type === "INCOME" &&
+            /salario|provento|adiantamento|folha|vencimento/.test(redaction.text.toLowerCase()) &&
+            categories.some((category) => category.slug === "salario")
+              ? "salario"
+              : categorization.categorySlug,
           categoryName: categorization.categoryName,
-          isReimbursable: categorization.isReimbursable,
+          isReimbursable: type === "EXPENSE" ? categorization.isReimbursable : false,
           source: parsed.source,
+          reconciliationKind: (reconciliation?.kind ?? null) as ReconciliationKind | null,
+          reconciliationLabel: reconciliation?.label ?? null,
         });
       }
 
@@ -119,14 +207,16 @@ export function ImportWizard({ categories, merchantRules }: { categories: Catego
       if (!sanitizedRows.length) {
         setError(
           parsed.warnings[0] ??
-            "Nenhum lançamento válido encontrado. Verifique se o arquivo contém data, descrição e valor.",
+            "Nenhum lançamento válido encontrado. Verifique se o documento contém data, descrição e valor.",
         );
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : "Não foi possível ler o arquivo.");
       setRows([]);
+      setMetadata(null);
     } finally {
       setParsing(false);
+      setOcrProgress(null);
     }
   };
 
@@ -149,14 +239,18 @@ export function ImportWizard({ categories, merchantRules }: { categories: Catego
     // Payload mínimo: nenhum nome de arquivo, CPF, conta, cartão ou texto bruto.
     const payload = {
       source,
+      documentType,
+      metadata: metadata ? metadataPayload(metadata) : undefined,
       rows: rows.map((row) => ({
         date: row.date,
         description: row.description,
         amount: row.amount,
+        type: row.type ?? "EXPENSE",
         installmentCurrent: row.installmentCurrent ?? null,
         installmentTotal: row.installmentTotal ?? null,
         categorySlug: row.categorySlug,
         isReimbursable: row.isReimbursable,
+        reconciliationKind: row.reconciliationKind ?? null,
         source,
       })),
     };
@@ -165,6 +259,7 @@ export function ImportWizard({ categories, merchantRules }: { categories: Catego
       const data = await postJson<ImportResult>("/api/import", payload);
       setResult(data);
       setRows([]);
+      setMetadata(null);
       router.refresh();
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "Não foi possível importar os lançamentos.");
@@ -173,30 +268,66 @@ export function ImportWizard({ categories, merchantRules }: { categories: Catego
     }
   };
 
+  const DocumentIcon = DOCUMENT_ICONS[documentType];
   const piiTotal = findings.reduce((acc, finding) => acc + finding.count, 0);
   const reimbursableCount = rows.filter((row) => row.isReimbursable).length;
+  const reconciledCount = rows.filter((row) => row.reconciliationKind).length;
   const total = rows.reduce((acc, row) => acc + row.amount, 0);
 
   return (
     <div className="space-y-6">
       <div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <h1 className="text-2xl font-semibold tracking-tight sm:text-3xl">Importação privada</h1>
           <Badge variant="success" className="gap-1">
             <LockKeyhole className="size-3" /> zero-document upload
           </Badge>
         </div>
         <p className="mt-1 text-sm text-muted-foreground">
-          CSV, OFX e PDF processados no seu navegador. O arquivo original nunca é enviado ou salvo.
+          Extratos, holerites, faturas, financiamentos e boletos processados no seu navegador. O
+          arquivo original nunca é enviado ou salvo.
         </p>
       </div>
 
       <Alert variant="info" title="Como funciona a proteção">
-        O parsing acontece localmente (Web Workers / pdf.js). Antes de qualquer requisição, o motor de
-        redação remove CPF, CNPJ, agência, conta, cartão, IBAN, chaves Pix, telefone, e-mail, endereço e
-        identificadores de contrato. O servidor recebe apenas data, descrição limpa, valor, parcela,
-        categoria e flag de reembolso.
+        O parsing e o OCR (quando necessário) acontecem localmente (pdf.js + tesseract.js). Antes de
+        qualquer requisição, o motor de redação remove CPF, CNPJ, agência, conta, cartão, IBAN, chaves
+        Pix, telefone, e-mail, endereço, PIS, matrícula e identificadores de contrato. O servidor
+        recebe apenas data, descrição limpa, valor, tipo, parcela, categoria, flags e metadados
+        numéricos agregados.
       </Alert>
+
+      <Card>
+        <CardHeader className="pb-3">
+          <CardTitle className="flex items-center gap-2 text-base">
+            <DocumentIcon className="size-4 text-primary" /> Tipo de documento
+          </CardTitle>
+          <CardDescription>{DOCUMENT_TYPE_HINTS[documentType]}</CardDescription>
+        </CardHeader>
+        <CardContent className="grid gap-3 sm:grid-cols-[minmax(0,320px)_1fr] sm:items-center">
+          <Select
+            value={documentType}
+            onChange={(event) => {
+              setDocumentType(event.target.value as ImportDocumentType);
+              reset();
+            }}
+            aria-label="Tipo de documento"
+          >
+            {Object.entries(DOCUMENT_TYPE_LABELS).map(([value, label]) => (
+              <option key={value} value={value}>
+                {label}
+              </option>
+            ))}
+          </Select>
+          <div className="flex flex-wrap gap-2 text-[10px] text-muted-foreground">
+            <Badge variant="outline">CSV</Badge>
+            <Badge variant="outline">OFX</Badge>
+            <Badge variant="outline">PDF textual</Badge>
+            <Badge variant="outline">PDF escaneado (OCR)</Badge>
+            <Badge variant="outline">Imagem (OCR)</Badge>
+          </div>
+        </CardContent>
+      </Card>
 
       {result ? (
         <Card className="border-emerald-500/30">
@@ -209,13 +340,14 @@ export function ImportWizard({ categories, merchantRules }: { categories: Catego
                 <p className="font-semibold">Importação concluída</p>
                 <p className="text-sm text-muted-foreground">{result.message}</p>
                 <p className="mt-1 text-[11px] text-muted-foreground">
-                  {result.rulesLearned} regra(s) de aprendizado salva(s) por estabelecimento.
+                  {result.rulesLearned} regra(s) de aprendizado salva(s) · {result.reconciled}{" "}
+                  conciliação(ões) anti-duplicidade.
                 </p>
               </div>
             </div>
             <div className="flex gap-2">
               <Button asChild variant="outline">
-                <Link href="/transacoes">Ver lançamentos</Link>
+                <Link href="/parecer">Ver parecer</Link>
               </Button>
               <Button onClick={reset}>Importar outro</Button>
             </div>
@@ -246,10 +378,14 @@ export function ImportWizard({ categories, merchantRules }: { categories: Catego
               </span>
               <div>
                 <p className="text-sm font-semibold">
-                  {parsing ? "Processando no navegador..." : "Arraste seu extrato ou fatura aqui"}
+                  {parsing
+                    ? ocrProgress
+                      ? `OCR local: ${ocrProgress.message} (${ocrProgress.progress}%)`
+                      : "Processando no navegador..."
+                    : `Arraste o documento (${DOCUMENT_TYPE_LABELS[documentType]}) aqui`}
                 </p>
                 <p className="mt-1 text-xs text-muted-foreground">
-                  ou clique para escolher · .csv, .ofx, .pdf · até 8 MB
+                  ou clique para escolher · .csv, .ofx, .pdf, .png, .jpg · até 8 MB
                 </p>
               </div>
               <div className="mt-1 flex flex-wrap items-center justify-center gap-2 text-[10px] text-muted-foreground">
@@ -262,12 +398,18 @@ export function ImportWizard({ categories, merchantRules }: { categories: Catego
                 <span className="inline-flex items-center gap-1 rounded-full border bg-background px-2 py-1">
                   <FileText className="size-3" /> PDF
                 </span>
+                <span className="inline-flex items-center gap-1 rounded-full border bg-background px-2 py-1">
+                  <FileImage className="size-3" /> Imagem
+                </span>
+                <span className="inline-flex items-center gap-1 rounded-full border bg-background px-2 py-1">
+                  <ScanLine className="size-3" /> OCR local
+                </span>
               </div>
               <input
                 ref={inputRef}
                 id="file-input"
                 type="file"
-                accept=".csv,.ofx,.pdf,text/csv,application/pdf"
+                accept=".csv,.ofx,.pdf,.png,.jpg,.jpeg,.webp,text/csv,application/pdf,image/*"
                 className="sr-only"
                 onChange={(event) => {
                   const file = event.target.files?.[0];
@@ -277,7 +419,8 @@ export function ImportWizard({ categories, merchantRules }: { categories: Catego
             </label>
             {fileInfo ? (
               <p className="mt-3 text-center text-[11px] text-muted-foreground">
-                Arquivo local: <strong>{fileInfo.name}</strong> · {(fileInfo.size / 1024).toFixed(0)} KB · o nome não é enviado.
+                Arquivo local: <strong>{fileInfo.name}</strong> · {(fileInfo.size / 1024).toFixed(0)} KB
+                · o nome não é enviado.
               </p>
             ) : null}
           </CardContent>
@@ -300,9 +443,11 @@ export function ImportWizard({ categories, merchantRules }: { categories: Catego
         </Alert>
       ) : null}
 
+      {metadata ? <MetadataPreview metadata={metadata} categories={categories} /> : null}
+
       {rows.length > 0 ? (
         <>
-          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
             <Card className="p-4">
               <p className="text-[10px] uppercase tracking-wider text-muted-foreground">Linhas sanitizadas</p>
               <p className="mt-1 text-xl font-semibold">{rows.length}</p>
@@ -319,7 +464,12 @@ export function ImportWizard({ categories, merchantRules }: { categories: Catego
               <p className="text-[10px] text-muted-foreground">Uber / fora da RMSP</p>
             </Card>
             <Card className="p-4">
-              <p className="text-[10px] uppercase tracking-wider text-muted-foreground">Total das despesas</p>
+              <p className="text-[10px] uppercase tracking-wider text-muted-foreground">Conciliações</p>
+              <p className="mt-1 text-xl font-semibold text-violet-600 dark:text-violet-400">{reconciledCount}</p>
+              <p className="text-[10px] text-muted-foreground">não duplicam despesa</p>
+            </Card>
+            <Card className="p-4">
+              <p className="text-[10px] uppercase tracking-wider text-muted-foreground">Total do lote</p>
               <p className="mt-1 text-xl font-semibold">{formatBRL(total)}</p>
               <p className="text-[10px] text-muted-foreground">antes do envio</p>
             </Card>
@@ -332,8 +482,9 @@ export function ImportWizard({ categories, merchantRules }: { categories: Catego
                 {SENSITIVE_REDACTION_NOTICE}
               </p>
               <p className="mt-1 text-[11px] text-emerald-700/80 dark:text-emerald-300/80">
-                O payload abaixo não contém nome de arquivo, números de conta, CPF/CNPJ, cartão, endereço
-                ou texto bruto do documento.
+                O payload abaixo não contém nome de arquivo, números de conta, CPF/CNPJ, cartão,
+                endereço, PIS, matrícula, contrato ou texto bruto do documento. Os metadados enviados
+                são apenas valores numéricos agregados.
               </p>
             </div>
           </div>
@@ -360,7 +511,9 @@ export function ImportWizard({ categories, merchantRules }: { categories: Catego
             <CardHeader className="flex-row items-start justify-between space-y-0">
               <div>
                 <CardTitle>Pré-visualização sanitizada</CardTitle>
-                <CardDescription>Revise categorias e flags antes de enviar</CardDescription>
+                <CardDescription>
+                  {DOCUMENT_TYPE_LABELS[documentType]} · revise tipos, categorias e flags antes de enviar
+                </CardDescription>
               </div>
               <Badge variant="success">
                 <LockKeyhole className="size-3" /> dados limpos
@@ -368,11 +521,12 @@ export function ImportWizard({ categories, merchantRules }: { categories: Catego
             </CardHeader>
             <CardContent>
               <div className="scroll-thin max-h-[460px] overflow-auto rounded-xl border">
-                <table className="w-full min-w-[760px] text-left text-xs">
+                <table className="w-full min-w-[900px] text-left text-xs">
                   <thead className="sticky top-0 bg-muted/90 backdrop-blur">
                     <tr className="text-[10px] uppercase tracking-wider text-muted-foreground">
                       <th className="px-3 py-2.5 font-medium">Data</th>
                       <th className="px-3 py-2.5 font-medium">Descrição limpa</th>
+                      <th className="px-3 py-2.5 font-medium">Tipo</th>
                       <th className="px-3 py-2.5 font-medium">Categoria</th>
                       <th className="px-3 py-2.5 text-right font-medium">Valor</th>
                       <th className="px-3 py-2.5 font-medium">Reemb.</th>
@@ -382,19 +536,44 @@ export function ImportWizard({ categories, merchantRules }: { categories: Catego
                     {rows.map((row, index) => (
                       <tr key={`${row.date}-${index}`} className="border-t">
                         <td className="whitespace-nowrap px-3 py-2.5 text-muted-foreground">{row.date}</td>
-                        <td className="max-w-[280px] px-3 py-2.5">
+                        <td className="max-w-[300px] px-3 py-2.5">
                           <p className="truncate font-medium">{row.description}</p>
                           {row.installmentTotal ? (
                             <p className="text-[10px] text-muted-foreground">
                               parcela {row.installmentCurrent}/{row.installmentTotal}
                             </p>
                           ) : null}
+                          {row.reconciliationKind ? (
+                            <p className="mt-0.5 inline-flex items-center gap-1 text-[10px] text-violet-600 dark:text-violet-400">
+                              <Link2 className="size-2.5" /> {row.reconciliationLabel}
+                            </p>
+                          ) : null}
+                        </td>
+                        <td className="px-3 py-2.5">
+                          <Badge
+                            variant={
+                              row.type === "INCOME"
+                                ? "success"
+                                : row.type === "TRANSFER"
+                                  ? "secondary"
+                                  : "outline"
+                            }
+                          >
+                            {row.type === "INCOME"
+                              ? "Entrada"
+                              : row.type === "TRANSFER"
+                                ? "Transferência"
+                                : row.type === "REFUND"
+                                  ? "Estorno"
+                                  : "Despesa"}
+                          </Badge>
                         </td>
                         <td className="px-3 py-2.5">
                           <Select
                             value={row.categorySlug}
                             onChange={(event) => updateRow(index, { categorySlug: event.target.value })}
                             className="h-8 min-w-[150px] text-[11px]"
+                            disabled={row.type === "TRANSFER"}
                           >
                             {categories.map((category) => (
                               <option key={category.id} value={category.slug}>
@@ -411,6 +590,7 @@ export function ImportWizard({ categories, merchantRules }: { categories: Catego
                             checked={row.isReimbursable}
                             onCheckedChange={(checked) => updateRow(index, { isReimbursable: checked })}
                             label="Reembolsável"
+                            disabled={row.type !== "EXPENSE"}
                           />
                         </td>
                       </tr>
@@ -430,8 +610,139 @@ export function ImportWizard({ categories, merchantRules }: { categories: Catego
               </div>
             </CardContent>
           </Card>
+
+          <div className="text-center">
+            <Button asChild variant="ghost" size="sm">
+              <Link href="/parecer">
+                Ir para o Parecer do Consultor <ArrowRight className="size-3.5" />
+              </Link>
+            </Button>
+          </div>
         </>
       ) : null}
     </div>
   );
+}
+
+function MetadataPreview({
+  metadata,
+  categories,
+}: {
+  metadata: DocumentMetadata;
+  categories: Category[];
+}) {
+  const entries: { label: string; value: string; tone?: "danger" | "success" }[] = [];
+
+  if (metadata.bank) {
+    entries.push(
+      { label: "Saldo atual", value: money(metadata.bank.closingBalance) },
+      { label: "Limite de cheque especial", value: money(metadata.bank.overdraftLimit) },
+      { label: "Cheque especial usado", value: money(metadata.bank.overdraftUsed), tone: "danger" },
+      { label: "Entradas recorrentes", value: money(metadata.bank.recurringIncome), tone: "success" },
+      { label: "Entradas extras", value: money(metadata.bank.extraIncome) },
+      { label: "Transferências Pix", value: money(metadata.bank.pixTransfers) },
+      { label: "Débitos automáticos", value: money(metadata.bank.autoDebits) },
+      { label: "Seguros bancários", value: money(metadata.bank.insurance) },
+      { label: "Assinaturas", value: money(metadata.bank.subscriptions) },
+      { label: "Juros de limite", value: money(metadata.bank.overdraftInterest), tone: "danger" },
+      { label: "IOF", value: money(metadata.bank.iof), tone: "danger" },
+    );
+  }
+
+  if (metadata.payslip) {
+    entries.push(
+      { label: "Salário base", value: money(metadata.payslip.baseSalary) },
+      { label: "Adiantamento", value: money(metadata.payslip.advance) },
+      { label: "INSS", value: money(metadata.payslip.inss), tone: "danger" },
+      { label: "IRRF", value: money(metadata.payslip.irrf), tone: "danger" },
+      { label: "Consignados", value: money(metadata.payslip.payrollLoans), tone: "danger" },
+      { label: "Renda Líquida Real", value: money(metadata.payslip.netRealIncome), tone: "success" },
+    );
+  }
+
+  if (metadata.creditCard) {
+    entries.push(
+      { label: "Fatura", value: money(metadata.creditCard.invoiceTotal) },
+      { label: "Parcelas na fatura", value: money(metadata.creditCard.installmentTotal) },
+      { label: "Saldo futuro comprometido", value: money(metadata.creditCard.futureCommitted), tone: "danger" },
+      { label: "Estornos ignorados", value: money(metadata.creditCard.reversed) },
+      { label: "Reembolsável", value: money(metadata.creditCard.reimbursableTotal), tone: "success" },
+    );
+  }
+
+  if (metadata.financing) {
+    entries.push(
+      { label: "Sistema", value: metadata.financing.system ?? "não identificado" },
+      { label: "Parcela", value: money(metadata.financing.installment) },
+      { label: "CET mensal", value: percent(metadata.financing.cetMonthly ?? metadata.financing.monthlyRate) },
+      { label: "CET anual", value: percent(metadata.financing.cetAnnual ?? metadata.financing.annualRate) },
+      {
+        label: "Parcelas pagas",
+        value:
+          metadata.financing.paidInstallments !== null && metadata.financing.totalInstallments !== null
+            ? `${metadata.financing.paidInstallments}/${metadata.financing.totalInstallments}`
+            : "não identificado",
+      },
+      { label: "Saldo à vista (presente)", value: money(metadata.financing.payoffBalance) },
+      { label: "Saldo a prazo", value: money(metadata.financing.onTimeBalance), tone: "danger" },
+      { label: "Economia na quitação", value: money(metadata.financing.savings), tone: "success" },
+    );
+  }
+
+  if (metadata.other) {
+    entries.push(
+      { label: "Total do documento", value: money(metadata.other.total) },
+      { label: "Boletos/contas", value: money(metadata.other.boletos) },
+      { label: "Recibos", value: money(metadata.other.receipts) },
+      ...Object.entries(metadata.other.byCategory)
+        .sort((a, b) => b[1] - a[1])
+        .slice(0, 4)
+        .map(([slug, value]) => ({
+          label: categories.find((category) => category.slug === slug)?.name ?? slug,
+          value: money(value),
+        })),
+    );
+  }
+
+  if (!entries.length) return null;
+
+  return (
+    <Card>
+      <CardHeader className="pb-3">
+        <CardTitle className="flex items-center gap-2 text-base">
+          <Wand2 className="size-4 text-primary" /> Metadados extraídos localmente
+        </CardTitle>
+        <CardDescription>
+          Apenas valores numéricos agregados serão enviados; nenhum texto do documento sai do
+          navegador.
+        </CardDescription>
+      </CardHeader>
+      <CardContent className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
+        {entries.map((entry) => (
+          <div key={entry.label} className="rounded-xl border bg-muted/20 p-3">
+            <p className="text-[10px] uppercase tracking-wider text-muted-foreground">{entry.label}</p>
+            <p
+              className={cn(
+                "mt-1 text-sm font-semibold",
+                entry.tone === "danger" && "text-red-600 dark:text-red-400",
+                entry.tone === "success" && "text-emerald-600 dark:text-emerald-400",
+              )}
+            >
+              {entry.value}
+            </p>
+          </div>
+        ))}
+      </CardContent>
+    </Card>
+  );
+}
+
+function money(value: number | null | undefined) {
+  if (value === null || value === undefined) return "não identificado";
+  return formatBRL(value);
+}
+
+function percent(value: number | null | undefined) {
+  if (value === null || value === undefined) return "não identificado";
+  return formatRate(value);
 }

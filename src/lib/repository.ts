@@ -24,6 +24,7 @@ import type {
   Category,
   DashboardData,
   Debt,
+  ImportDocumentType,
   ImportSource,
   RecurringExpense,
   ReimbursementStatus,
@@ -1044,7 +1045,12 @@ export async function upsertMerchantRule(
 
 export async function createImportBatch(
   userId: string,
-  data: { rows: number; source: "CSV" | "OFX" | "PDF" | "MANUAL" },
+  data: {
+    rows: number;
+    source: ImportSource;
+    documentType?: ImportDocumentType | null;
+    metadata?: Record<string, unknown> | null;
+  },
 ) {
   if (isDemoMode()) {
     const state = await getDemoState();
@@ -1053,13 +1059,53 @@ export async function createImportBatch(
       userId,
       rows: data.rows,
       source: data.source,
+      documentType: data.documentType ?? null,
+      metadata: data.metadata ?? null,
       createdAt: new Date().toISOString(),
     });
     return;
   }
   await db().importBatch.create({
-    data: { userId, rows: data.rows, source: data.source as any },
+    data: {
+      userId,
+      rows: data.rows,
+      source: data.source as any,
+      documentType: (data.documentType ?? null) as any,
+      metadata: (data.metadata ?? null) as any,
+    },
   });
+}
+
+export type ImportSummary = {
+  documentType: ImportDocumentType;
+  metadata: Record<string, unknown>;
+};
+
+/**
+ * Recupera o último lote importado com metadados agregados (sem PII) para
+ * enriquecer o Parecer do Consultor.
+ */
+export async function getLatestImportSummary(userId: string): Promise<ImportSummary | null> {
+  if (isDemoMode()) {
+    const state = await getDemoState();
+    const batch = state.importBatches.find((item) => item.userId === userId && item.documentType);
+    if (!batch?.documentType) return null;
+    return {
+      documentType: batch.documentType as ImportDocumentType,
+      metadata: batch.metadata ?? {},
+    };
+  }
+
+  const row = await db().importBatch.findFirst({
+    where: { userId, documentType: { not: null } },
+    orderBy: { createdAt: "desc" },
+    select: { documentType: true, metadata: true },
+  });
+  if (!row?.documentType) return null;
+  return {
+    documentType: row.documentType as ImportDocumentType,
+    metadata: (row.metadata as Record<string, unknown> | null) ?? {},
+  };
 }
 
 export async function addAuditLog(data: {

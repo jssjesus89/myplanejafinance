@@ -42,6 +42,16 @@ enum ImportSource {
   CSV
   OFX
   PDF
+  IMAGE
+}
+
+enum ImportDocumentType {
+  BANK_STATEMENT
+  PAYSLIP
+  CREDIT_CARD
+  FINANCING_VEHICLE
+  FINANCING_REAL_ESTATE
+  OTHER_EXPENSE
 }
 
 enum DebtKind {
@@ -49,6 +59,7 @@ enum DebtKind {
   VEHICLE
   PAYROLL_LOAN
   CREDIT_CARD
+  REAL_ESTATE
   OTHER
 }
 
@@ -245,12 +256,14 @@ model MerchantRule {
 }
 
 model ImportBatch {
-  id        String       @id @default(cuid())
-  userId    String
-  rows      Int
-  source    ImportSource
-  createdAt DateTime     @default(now())
-  user      User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  id           String              @id @default(cuid())
+  userId       String
+  rows         Int
+  source       ImportSource
+  documentType ImportDocumentType?
+  metadata     Json?
+  createdAt    DateTime            @default(now())
+  user         User                @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@index([userId, createdAt])
 }

@@ -43,4 +43,35 @@ describe("sanitizador de PII", () => {
     expect(isProbablySafe("PADARIA CENTRAL")).toBe(true);
     expect(isProbablySafe("CPF 12345678900")).toBe(false);
   });
+
+  it("remove PIS/NIS e matrícula de holerite", () => {
+    const pis = sanitizeDescription("PIS 123.45678.90-1");
+    expect(pis.text).not.toContain("123.45678.90-1");
+    expect(pis.text).toContain("[PIS REMOVIDO]");
+
+    const matricula = sanitizeDescription("Matrícula 1234567-8");
+    expect(matricula.text).not.toContain("1234567-8");
+    expect(matricula.text).toContain("[MATRICULA REMOVIDA]");
+  });
+
+  it("remove chave Pix aleatória (UUID)", () => {
+    const result = sanitizeDescription("chave pix 550e8400-e29b-41d4-a716-446655440000");
+    expect(result.text).not.toContain("550e8400-e29b-41d4-a716-446655440000");
+    expect(result.text).toContain("[CHAVE_PIX_REMOVIDA]");
+  });
+
+  it("remove nome de funcionário e identificador de contrato", () => {
+    const funcionario = sanitizeDescription("funcionário: Maria Souza");
+    expect(funcionario.text).not.toContain("Maria Souza");
+    expect(funcionario.text).toContain("[NOME REMOVIDO]");
+
+    const contrato = sanitizeDescription("contrato 123456789");
+    expect(contrato.text).not.toContain("123456789");
+    expect(contrato.text).toContain("[IDENTIFICADOR REMOVIDO]");
+  });
+
+  it("marca PIS/matrícula como texto não seguro", () => {
+    expect(isProbablySafe("pis 12345678901")).toBe(false);
+    expect(isProbablySafe("matricula 123")).toBe(false);
+  });
 });

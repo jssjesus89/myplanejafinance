@@ -23,6 +23,7 @@ import { Progress } from "@/components/ui/progress";
 import { CategoryChart } from "@/components/charts/category-chart";
 import { CashflowChart } from "@/components/charts/cashflow-chart";
 import { DebtCurveChart } from "@/components/charts/debt-curve-chart";
+import { MonthSelector } from "./month-selector";
 
 export const dynamic = "force-dynamic";
 
@@ -33,6 +34,7 @@ function MetricCard({
   icon: Icon,
   tone = "neutral",
   footer,
+  testId,
 }: {
   title: string;
   value: string;
@@ -40,6 +42,7 @@ function MetricCard({
   icon: React.ElementType;
   tone?: "neutral" | "positive" | "negative" | "warning";
   footer?: React.ReactNode;
+  testId?: string;
 }) {
   const toneClass =
     tone === "positive"
@@ -51,7 +54,7 @@ function MetricCard({
           : "text-foreground";
 
   return (
-    <Card className="p-5">
+    <Card className="p-5" data-testid={testId}>
       <div className="flex items-start justify-between gap-2">
         <p className="text-[11px] font-medium uppercase tracking-wider text-muted-foreground">{title}</p>
         <span className="flex size-8 items-center justify-center rounded-lg bg-muted text-muted-foreground">
@@ -65,11 +68,16 @@ function MetricCard({
   );
 }
 
-export default async function DashboardPage() {
+export default async function DashboardPage({
+  searchParams,
+}: {
+  searchParams?: Promise<{ month?: string }>;
+}) {
   const user = await getAuthenticatedUser();
   if (!user) redirect("/login");
 
-  const data = await getDashboardData(user.id);
+  const params = (await searchParams) ?? {};
+  const data = await getDashboardData(user.id, { month: params.month });
   const { metrics, series, debts, recurring, refundPocket } = data;
   const checking = data.accounts.find((a) => a.kind === "checking") ?? data.accounts[0];
   const otherDebts = debts.filter((d) => d.kind !== "OVERDRAFT");
@@ -81,6 +89,10 @@ export default async function DashboardPage() {
     checking?.overdraftLimit && checking.balance < 0
       ? Math.min(100, (Math.abs(checking.balance) / checking.overdraftLimit) * 100)
       : 0;
+  const referenceLabel = new Intl.DateTimeFormat("pt-BR", {
+    month: "long",
+    year: "numeric",
+  }).format(new Date(`${data.referenceMonth}-01T12:00:00`));
 
   return (
     <div className="space-y-6">
@@ -88,7 +100,7 @@ export default async function DashboardPage() {
         <div>
           <div className="flex items-center gap-2 text-[11px] font-medium uppercase tracking-[0.18em] text-muted-foreground">
             <CalendarDays className="size-3.5" />
-            {new Intl.DateTimeFormat("pt-BR", { month: "long", year: "numeric" }).format(new Date())}
+            <MonthSelector months={data.availableMonths} value={data.referenceMonth} />
           </div>
           <h1 className="mt-1 text-2xl font-semibold tracking-tight sm:text-3xl">
             Olá, {user.firstName}
@@ -115,9 +127,10 @@ export default async function DashboardPage() {
         <MetricCard
           title="Saldo líquido real"
           value={formatBRL(metrics.netWorth)}
-          hint="Conta + cofre − dívidas ativas"
+          hint="Conta + cofre + investimentos − dívidas ativas"
           icon={Wallet}
           tone={metrics.netWorth >= 0 ? "positive" : "negative"}
+          testId="metric-net-worth"
         />
         <MetricCard
           title="Saldo devedor total"
@@ -125,6 +138,7 @@ export default async function DashboardPage() {
           hint={`Cheque especial + ${otherDebts.length} contratos ativos`}
           icon={Landmark}
           tone="negative"
+          testId="metric-total-debt"
         />
         <MetricCard
           title="A receber (reembolsos)"
@@ -132,6 +146,7 @@ export default async function DashboardPage() {
           hint={`${pending.length} lançamento(s) corporativo(s) pendente(s)`}
           icon={HandCoins}
           tone="positive"
+          testId="metric-reimbursements"
         />
         <MetricCard
           title="Fluxo de caixa livre"
@@ -139,6 +154,7 @@ export default async function DashboardPage() {
           hint={`Receitas ${formatBRL(metrics.monthlyIncome)} − despesas ${formatBRL(metrics.monthlyExpenses)}`}
           icon={ArrowUpDown}
           tone={metrics.freeCashFlow >= 0 ? "positive" : "negative"}
+          testId="metric-free-cash-flow"
         />
         <MetricCard
           title="Comprometimento de renda"
@@ -146,6 +162,7 @@ export default async function DashboardPage() {
           hint="Parcelas + recorrentes sobre a renda mensal"
           icon={TriangleAlert}
           tone={metrics.incomeCommitment >= 0.5 ? "warning" : "positive"}
+          testId="metric-commitment"
           footer={
             <div className="space-y-1.5">
               <Progress
@@ -192,9 +209,9 @@ export default async function DashboardPage() {
           <CardHeader className="flex-row items-start justify-between space-y-0">
             <div>
               <CardTitle>Gastos por categoria</CardTitle>
-              <CardDescription>Despesas do mês corrente</CardDescription>
+              <CardDescription>Despesas do mês selecionado</CardDescription>
             </div>
-            <Badge variant="outline">mês atual</Badge>
+            <Badge variant="outline">{referenceLabel}</Badge>
           </CardHeader>
           <CardContent>
             <CategoryChart data={series.byCategory} />

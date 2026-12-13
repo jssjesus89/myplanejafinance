@@ -157,6 +157,169 @@ test.describe("importação multi-documento", () => {
     await request.dispose();
   });
 
+  test("atualiza conta, dívidas e dashboard após importar extrato, cartão e financiamento", async ({
+    page,
+    playwright,
+    baseURL,
+  }) => {
+    const request = await playwright.request.newContext({ baseURL, storageState });
+    const origin = baseURL!;
+    const now = new Date();
+    const currentMonth = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`;
+    const previous = new Date(now.getFullYear(), now.getMonth() - 1, 15);
+    const previousMonth = `${previous.getFullYear()}-${String(previous.getMonth() + 1).padStart(2, "0")}`;
+
+    const bank = await request.post("/api/import", {
+      headers: { Origin: origin },
+      data: {
+        source: "OFX",
+        documentType: "BANK_STATEMENT",
+        metadata: {
+          bank: {
+            closingBalance: -2204.76,
+            overdraftLimit: 14220,
+            overdraftUsed: 2204.76,
+            recurringIncome: 5000,
+            extraIncome: 0,
+            pixTransfers: 0,
+            autoDebits: 145.8,
+            insurance: 89.9,
+            subscriptions: 55.9,
+            overdraftInterest: 0,
+            iof: 0,
+          },
+        },
+        rows: [
+          {
+            date: `${currentMonth}-01`,
+            description: "SALARIO EMPRESA",
+            amount: 5000,
+            type: "INCOME",
+            categorySlug: "salario",
+            isReimbursable: false,
+            reconciliationKind: null,
+            source: "OFX",
+          },
+          {
+            date: `${currentMonth}-02`,
+            description: "HOTEL CORPORATIVO",
+            amount: 1000,
+            type: "EXPENSE",
+            categorySlug: "viagens-hospedagem",
+            isReimbursable: true,
+            reconciliationKind: null,
+            source: "OFX",
+          },
+          {
+            date: `${previousMonth}-15`,
+            description: "MERCADO MES ANTERIOR",
+            amount: 200,
+            type: "EXPENSE",
+            categorySlug: "alimentacao",
+            isReimbursable: false,
+            reconciliationKind: null,
+            source: "OFX",
+          },
+        ],
+      },
+    });
+    expect(bank.status()).toBe(200);
+    const bankBody = (await bank.json()) as {
+      ok?: boolean;
+      sync?: { accountBalance?: number | null };
+    };
+    expect(bankBody.ok).toBe(true);
+    expect(bankBody.sync?.accountBalance).toBeCloseTo(-2204.76, 2);
+
+    const card = await request.post("/api/import", {
+      headers: { Origin: origin },
+      data: {
+        source: "PDF",
+        documentType: "CREDIT_CARD",
+        metadata: {
+          creditCard: {
+            invoiceTotal: 1500,
+            installmentTotal: 500,
+            futureCommitted: 1000,
+            reversed: 0,
+            reimbursableTotal: 200,
+            installmentCount: 1,
+            creditLimit: 8000,
+            cetMonthly: 0.08,
+            cetAnnual: 1.518,
+          },
+        },
+        rows: [
+          {
+            date: `${currentMonth}-03`,
+            description: "PASSAGEM AEREA",
+            amount: 1500,
+            type: "EXPENSE",
+            categorySlug: "viagens-hospedagem",
+            isReimbursable: true,
+            reconciliationKind: null,
+            source: "PDF",
+          },
+        ],
+      },
+    });
+    expect(card.status()).toBe(200);
+
+    const financing = await request.post("/api/import", {
+      headers: { Origin: origin },
+      data: {
+        source: "PDF",
+        documentType: "FINANCING_VEHICLE",
+        metadata: {
+          financing: {
+            system: "PRICE",
+            installment: 500,
+            monthlyRate: 0.015,
+            annualRate: 0.195,
+            cetMonthly: 0.015,
+            cetAnnual: 0.195,
+            totalInstallments: 48,
+            paidInstallments: 12,
+            payoffBalance: 18000,
+            onTimeBalance: 21000,
+            savings: 3000,
+          },
+        },
+        rows: [
+          {
+            date: `${currentMonth}-04`,
+            description: "PARCELA FINANCIAMENTO",
+            amount: 500,
+            type: "EXPENSE",
+            categorySlug: "manutencao-carro",
+            isReimbursable: false,
+            reconciliationKind: null,
+            source: "PDF",
+          },
+        ],
+      },
+    });
+    expect(financing.status()).toBe(200);
+    await request.dispose();
+
+    await page.context().addCookies(storageState.cookies);
+    await page.goto("/dashboard");
+
+    await expect(page.getByTestId("metric-total-debt")).not.toContainText("R$ 0,00");
+    await expect(page.getByTestId("metric-free-cash-flow")).not.toContainText("R$ 0,00");
+    await expect(page.getByTestId("metric-reimbursements")).not.toContainText("R$ 0,00");
+    await expect(page.getByTestId("metric-commitment")).not.toHaveText("0,0%");
+    await expect(page.getByText("Nenhuma despesa neste mês.")).toHaveCount(0);
+
+    const selector = page.getByLabel("Mês de referência");
+    await expect(selector).toBeVisible();
+    const flowCard = page.getByTestId("metric-free-cash-flow");
+    const currentFlow = await flowCard.innerText();
+    await selector.selectOption(previousMonth);
+    await expect(page).toHaveURL(new RegExp(`month=${previousMonth}`));
+    await expect(flowCard).not.toHaveText(currentFlow);
+  });
+
   test("salva contrato importado na tabela de dívidas", async ({ playwright, baseURL }) => {
     const request = await playwright.request.newContext({ baseURL, storageState });
 
@@ -221,7 +384,12 @@ test.describe("importação multi-documento", () => {
 
 test.describe("parecer do consultor", () => {
   test("renderiza as quatro seções e o botão de exportação", async ({ page }) => {
+    const advisoryResponse = page.waitForResponse(
+      (response) => response.url().includes("/api/advisory") && response.status() === 200,
+      { timeout: 30_000 },
+    );
     await openAuthed(page, "/parecer");
+    await advisoryResponse;
 
     await expect(page.getByRole("heading", { name: "Parecer do Consultor" }).first()).toBeVisible();
     await expect(page.getByRole("heading", { name: /Diagnóstico executivo/ })).toBeVisible();

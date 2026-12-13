@@ -14,6 +14,15 @@ type AwesomeQuote = {
 };
 
 export async function getRates(): Promise<MarketRates> {
+  // Bypass exclusivo de E2E: evita dependência de APIs externas nos testes.
+  if (process.env.E2E_DISABLE_EXTERNAL_APIS === "true") {
+    return {
+      usd: { ...FALLBACK_RATES.usd, updatedAt: new Date().toISOString() },
+      eur: { ...FALLBACK_RATES.eur, updatedAt: new Date().toISOString() },
+      source: "fallback",
+      fetchedAt: new Date().toISOString(),
+    };
+  }
   try {
     const response = await fetch(
       "https://economia.awesomeapi.com.br/json/last/USD-BRL,EUR-BRL",
@@ -80,6 +89,20 @@ async function fetchSgs(series: number): Promise<number | null> {
 }
 
 export async function getIndicators(): Promise<Indicators> {
+  // Bypass exclusivo de E2E: usa fallback imediato e determinístico.
+  if (process.env.E2E_DISABLE_EXTERNAL_APIS === "true") {
+    const selicAnnual = 0.15;
+    const cdiAnnual = 0.149;
+    return {
+      selicAnnual,
+      cdiAnnual,
+      selicMonthly: Math.pow(1 + selicAnnual, 1 / 12) - 1,
+      cdiMonthly: Math.pow(1 + cdiAnnual, 1 / 12) - 1,
+      source: "fallback",
+      updatedAt: new Date().toISOString(),
+    };
+  }
+
   const [selic, cdi] = await Promise.all([fetchSgs(11), fetchSgs(12)]);
   const selicAnnual = selic && selic > 0 ? selic / 100 : 0.15;
   const cdiAnnual = cdi && cdi > 0 ? cdi / 100 : 0.149;

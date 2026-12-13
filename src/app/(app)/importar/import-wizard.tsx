@@ -3,6 +3,7 @@
 import * as React from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
+import { useSWRConfig } from "swr";
 import {
   ArrowRight,
   Banknote,
@@ -58,12 +59,22 @@ type Rule = { merchantKey: string; categorySlug: string; isReimbursable: boolean
 
 type ImportResult = {
   imported: number;
+  incomeImported?: number;
+  expenseImported?: number;
   skipped: number;
   reconciled: number;
   contractsSaved?: number;
   rulesLearned: number;
   message: string;
   errors?: string[];
+  sync?: {
+    accountUpdated: boolean;
+    accountBalance: number | null;
+    overdraftLimit: number | null;
+    recurringUpserted: number;
+    debtsCreated: number;
+    debtsUpdated: number;
+  };
 };
 
 type ContractDraft = {
@@ -120,6 +131,7 @@ export function ImportWizard({
   debts: Debt[];
 }) {
   const router = useRouter();
+  const { mutate: mutateSWR } = useSWRConfig();
   const inputRef = React.useRef<HTMLInputElement>(null);
   const [fileInfo, setFileInfo] = React.useState<{ name: string; size: number } | null>(null);
   const [documentType, setDocumentType] = React.useState<ImportDocumentType>("BANK_STATEMENT");
@@ -387,6 +399,9 @@ export function ImportWizard({
       setRows([]);
       setFutureRows([]);
       setMetadata(null);
+      // Limpa o cache SWR e o cache de RSC para o Dashboard refletir na hora.
+      await mutateSWR(() => true, undefined, { revalidate: false });
+      router.prefetch("/dashboard");
       router.refresh();
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "Não foi possível importar os lançamentos.");
@@ -553,18 +568,39 @@ export function ImportWizard({
               <div>
                 <p className="font-semibold">Importação concluída</p>
                 <p className="text-sm text-muted-foreground">{result.message}</p>
-                <p className="mt-1 text-[11px] text-muted-foreground">
-                  {result.rulesLearned} regra(s) de aprendizado salva(s) · {result.reconciled}{" "}
-                  conciliação(ões) anti-duplicidade · {result.contractsSaved ?? 0} contrato(s)
-                  salvo(s).
-                </p>
+                <ul className="mt-1 space-y-0.5 text-[11px] text-muted-foreground">
+                  <li>
+                    {result.incomeImported ?? 0} receita(s) · {result.expenseImported ?? 0} despesa(s) ·{" "}
+                    {result.reconciled} conciliação(ões) anti-duplicidade
+                  </li>
+                  {result.sync?.accountUpdated && result.sync.accountBalance !== null ? (
+                    <li>Saldo da conta atualizado para {formatBRL(result.sync.accountBalance)}</li>
+                  ) : null}
+                  {result.sync && result.sync.debtsCreated + result.sync.debtsUpdated > 0 ? (
+                    <li>
+                      {result.sync.debtsCreated + result.sync.debtsUpdated} contrato(s) sincronizado(s)
+                      {result.sync.recurringUpserted > 0
+                        ? ` · ${result.sync.recurringUpserted} recorrência(s)`
+                        : ""}
+                    </li>
+                  ) : null}
+                  <li>
+                    {result.rulesLearned} regra(s) de aprendizado salva(s) ·{" "}
+                    {result.contractsSaved ?? 0} contrato(s) confirmado(s)
+                  </li>
+                </ul>
               </div>
             </div>
-            <div className="flex gap-2">
+            <div className="flex flex-wrap gap-2">
+              <Button asChild>
+                <Link href="/dashboard">Ver no Dashboard</Link>
+              </Button>
               <Button asChild variant="outline">
                 <Link href="/parecer">Ver parecer</Link>
               </Button>
-              <Button onClick={reset}>Importar outro</Button>
+              <Button variant="ghost" onClick={reset}>
+                Importar outro
+              </Button>
             </div>
           </CardContent>
         </Card>

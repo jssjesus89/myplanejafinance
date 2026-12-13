@@ -13,11 +13,14 @@ import {
   getDebts,
   getMerchantRules,
   getTransactions,
+  syncEntitiesFromImport,
   updateDebt,
   upsertMerchantRule,
 } from "@/lib/repository";
 import { firstError, importBatchSchema } from "@/lib/validators";
-import { syncCurrentSnapshot } from "@/lib/monthly-snapshots";
+import { rebuildMonthlySnapshots } from "@/lib/monthly-snapshots";
+import { revalidateFinancialPaths } from "@/lib/revalidate";
+import type { DocumentMetadata } from "@/lib/import/types";
 import type { SanitizedRow, TransactionType } from "@/lib/types";
 
 export const dynamic = "force-dynamic";
@@ -58,6 +61,8 @@ export async function POST(request: Request) {
   );
 
   let imported = 0;
+  let incomeImported = 0;
+  let expenseImported = 0;
   let skipped = 0;
   let reconciled = 0;
   let contractsSaved = 0;
@@ -163,6 +168,8 @@ export async function POST(request: Request) {
       existingPrints.add(print);
       existingLoose.add(loose);
       imported += 1;
+      if (type === "INCOME") incomeImported += 1;
+      else if (type === "EXPENSE") expenseImported += 1;
 
       const key = normalizeMerchantKey(sanitized.text);
       if (type === "EXPENSE" && key && key.length >= 3 && categorization.matchedBy !== "fallback") {
@@ -183,17 +190,40 @@ export async function POST(request: Request) {
     });
   }
 
-  if (imported > 0 || contractsSaved > 0) {
+  // Sincroniza conta, dívidas e recorrências a partir dos metadados do
+  // documento (saldo do extrato, fatura do cartão, financiamento, consignado).
+  const sync = await syncEntitiesFromImport(auth.user.id, {
+    documentType: parsed.data.documentType ?? null,
+    metadata: (parsed.data.metadata as DocumentMetadata | undefined) ?? null,
+    rows: parsed.data.rows.map((row) => ({
+      description: row.description,
+      amount: row.amount,
+      type: row.type,
+    })),
+    skipFinancingDebt: contractInputs.length > 0,
+  });
+
+  const batchChanged =
+    imported > 0 ||
+    contractsSaved > 0 ||
+    sync.accountUpdated ||
+    sync.recurringUpserted > 0 ||
+    sync.debtsCreated > 0 ||
+    sync.debtsUpdated > 0;
+
+  if (batchChanged) {
     await createImportBatch(auth.user.id, {
       rows: imported,
       source: parsed.data.source,
       documentType: parsed.data.documentType ?? null,
       metadata: (parsed.data.metadata as Record<string, unknown> | undefined) ?? null,
     });
-    await syncCurrentSnapshot(auth.user.id).catch((error) => {
-      console.warn("[import] snapshot", error);
+    await rebuildMonthlySnapshots(auth.user.id).catch((error) => {
+      console.warn("[import] snapshots", error);
     });
   }
+
+  revalidateFinancialPaths();
 
   await addAuditLog({
     userId: auth.user.id,
@@ -201,9 +231,15 @@ export async function POST(request: Request) {
     ipHash: clientIpHash(request),
     metadata: {
       imported,
+      incomeImported,
+      expenseImported,
       skipped,
       reconciled,
       contractsSaved,
+      accountUpdated: sync.accountUpdated,
+      debtsCreated: sync.debtsCreated,
+      debtsUpdated: sync.debtsUpdated,
+      recurringUpserted: sync.recurringUpserted,
       source: parsed.data.source,
       documentType: parsed.data.documentType ?? null,
       rulesLearned: learned.size,
@@ -213,9 +249,12 @@ export async function POST(request: Request) {
   return json({
     ok: true,
     imported,
+    incomeImported,
+    expenseImported,
     skipped,
     reconciled,
     contractsSaved,
+    sync,
     rulesLearned: learned.size,
     documentType: parsed.data.documentType ?? null,
     errors: errors.slice(0, 10),

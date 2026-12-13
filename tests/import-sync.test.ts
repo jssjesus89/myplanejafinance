@@ -1,0 +1,186 @@
+import { describe, expect, it } from "vitest";
+import { getDemoState } from "@/lib/demo-store";
+import {
+  createTransaction,
+  getDashboardData,
+  getDebts,
+  getMonthlySnapshots,
+  getRecurring,
+  isDemoMode,
+  resetFinancialData,
+  syncEntitiesFromImport,
+} from "@/lib/repository";
+import { rebuildMonthlySnapshots } from "@/lib/monthly-snapshots";
+import type { DocumentMetadata } from "@/lib/import/types";
+
+const now = new Date();
+const today = now.toISOString().slice(0, 10);
+
+function metadata(overrides: Partial<DocumentMetadata>): DocumentMetadata {
+  return {
+    documentType: "BANK_STATEMENT",
+    totals: { total: 0, income: 0, expenses: 0, reimbursable: 0, installments: 0 },
+    ...overrides,
+  };
+}
+
+async function userId() {
+  const state = await getDemoState();
+  return state.users[0]!.id;
+}
+
+describe("sincronização de entidades pós-importação", () => {
+  it("atualiza conta, recorrências, dívidas e métricas do dashboard", async () => {
+    if (!isDemoMode()) return;
+    const id = await userId();
+    await resetFinancialData(id);
+
+    const bankSync = await syncEntitiesFromImport(id, {
+      documentType: "BANK_STATEMENT",
+      metadata: metadata({
+        bank: {
+          closingBalance: -2204.76,
+          overdraftLimit: 14_220,
+          overdraftUsed: 2204.76,
+          recurringIncome: 5_000,
+          extraIncome: 0,
+          pixTransfers: 0,
+          autoDebits: 145.8,
+          insurance: 89.9,
+          subscriptions: 55.9,
+          overdraftInterest: 0,
+          iof: 0,
+        },
+      }),
+      rows: [
+        { description: "Doação mensal igreja", amount: 50, type: "EXPENSE" },
+        { description: "PIX recebido", amount: 100, type: "INCOME" },
+      ],
+    });
+
+    expect(bankSync.accountUpdated).toBe(true);
+    expect(bankSync.accountBalance).toBeCloseTo(-2204.76, 2);
+    expect(bankSync.overdraftLimit).toBe(14_220);
+    expect(bankSync.recurringUpserted).toBeGreaterThanOrEqual(3);
+
+    const state = await getDemoState();
+    const account = state.accounts.find((item) => item.kind === "checking") ?? state.accounts[0];
+    expect(account?.balance).toBeCloseTo(-2204.76, 2);
+    expect(account?.overdraftLimit).toBe(14_220);
+
+    const recurring = await getRecurring(id);
+    expect(recurring.some((item) => item.name === "Seguros bancários")).toBe(true);
+    expect(recurring.some((item) => item.name === "Assinaturas e serviços")).toBe(true);
+    expect(recurring.some((item) => item.name === "Doações recorrentes")).toBe(true);
+
+    const payslipSync = await syncEntitiesFromImport(id, {
+      documentType: "PAYSLIP",
+      metadata: metadata({
+        documentType: "PAYSLIP",
+        payslip: {
+          baseSalary: 5_000,
+          advance: 2_500,
+          inss: 500,
+          irrf: 300,
+          payrollLoans: 400,
+          netRealIncome: 6_700,
+        },
+      }),
+    });
+    expect(payslipSync.debtsCreated).toBe(1);
+
+    const cardSync = await syncEntitiesFromImport(id, {
+      documentType: "CREDIT_CARD",
+      metadata: metadata({
+        documentType: "CREDIT_CARD",
+        creditCard: {
+          invoiceTotal: 1_500,
+          installmentTotal: 500,
+          futureCommitted: 2_400,
+          reversed: 0,
+          reimbursableTotal: 300,
+          installmentCount: 2,
+          creditLimit: 8_000,
+          cetMonthly: 0.08,
+          cetAnnual: 1.518,
+        },
+      }),
+    });
+    expect(cardSync.debtsCreated).toBe(1);
+
+    const financingSync = await syncEntitiesFromImport(id, {
+      documentType: "FINANCING_VEHICLE",
+      metadata: metadata({
+        documentType: "FINANCING_VEHICLE",
+        financing: {
+          system: "PRICE",
+          installment: 500,
+          monthlyRate: 0.015,
+          annualRate: 0.195,
+          cetMonthly: 0.015,
+          cetAnnual: 0.195,
+          totalInstallments: 48,
+          paidInstallments: 12,
+          payoffBalance: 18_000,
+          onTimeBalance: 21_000,
+          savings: 3_000,
+        },
+      }),
+    });
+    expect(financingSync.debtsCreated).toBe(1);
+
+    const debts = await getDebts(id);
+    expect(debts.some((debt) => debt.kind === "PAYROLL_LOAN")).toBe(true);
+    const card = debts.find((debt) => debt.kind === "CREDIT_CARD");
+    expect(card?.outstandingBalance).toBeCloseTo(3_900, 2);
+    expect(card?.creditLimit).toBe(8_000);
+    const vehicle = debts.find((debt) => debt.kind === "VEHICLE");
+    expect(vehicle?.payoffBalance).toBeCloseTo(18_000, 2);
+    expect(vehicle?.amortizationSystem).toBe("PRICE");
+
+    await createTransaction(id, {
+      type: "INCOME",
+      description: "Salário",
+      amount: 5_000,
+      occurredAt: now.toISOString(),
+      categoryId: state.categories.find((category) => category.slug === "salario")?.id ?? null,
+      source: "CSV",
+    });
+    await createTransaction(id, {
+      type: "EXPENSE",
+      description: "Hotel corporativo",
+      amount: 1_000,
+      occurredAt: now.toISOString(),
+      categoryId: state.categories.find((category) => category.slug === "viagens-hospedagem")?.id ?? null,
+      isReimbursable: true,
+      reimbursementStatus: "PENDING",
+      source: "CSV",
+    });
+    await createTransaction(id, {
+      type: "EXPENSE",
+      description: "Agendado futuro",
+      amount: 9_000,
+      occurredAt: new Date(now.getTime() + 86_400_000).toISOString(),
+      source: "CSV",
+    });
+
+    const dashboard = await getDashboardData(id);
+    expect(dashboard.metrics.monthlyIncome).toBe(5_000);
+    expect(dashboard.metrics.monthlyExpenses).toBe(1_000);
+    expect(dashboard.metrics.freeCashFlow).toBe(4_000);
+    expect(dashboard.metrics.reimbursementsPending).toBe(1_000);
+    expect(dashboard.metrics.totalDebt).toBeGreaterThan(0);
+    expect(dashboard.series.byCategory.length).toBeGreaterThan(0);
+    expect(dashboard.availableMonths).toContain(today.slice(0, 7));
+    expect(dashboard.referenceMonth).toBe(today.slice(0, 7));
+
+    await rebuildMonthlySnapshots(id);
+    const snapshots = await getMonthlySnapshots(id);
+    const current = snapshots.find((snapshot) => snapshot.month === today.slice(0, 7));
+    expect(current).toBeDefined();
+    expect(current?.income).toBe(5_000);
+    expect(current?.expenses).toBe(1_000);
+    expect(current?.debtBalance).toBeCloseTo(dashboard.metrics.totalDebt, 2);
+    expect(current?.netWorth).toBeCloseTo(dashboard.metrics.netWorth, 2);
+  });
+});

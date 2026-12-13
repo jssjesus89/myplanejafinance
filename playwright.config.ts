@@ -36,6 +36,7 @@ export default defineConfig({
       AUTH_SECRET: "test-secret-with-at-least-32-bytes-length!!",
       ENCRYPTION_KEY: "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=",
       E2E_DISABLE_RATE_LIMIT: "true",
+      E2E_DISABLE_EXTERNAL_APIS: "true",
     },
   },
 });

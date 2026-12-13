@@ -131,6 +131,8 @@ export type DashboardData = {
   debts: Debt[];
   recurring: RecurringExpense[];
   refundPocket: number;
+  referenceMonth: string;
+  availableMonths: string[];
   series: {
     byCategory: { name: string; value: number; color: string }[];
     cashflow: { month: string; receitas: number; despesas: number; trabalho: number }[];

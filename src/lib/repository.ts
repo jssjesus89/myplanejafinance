@@ -11,6 +11,7 @@ import { env } from "@/lib/env";
 import { clearExpiredLock, isLockActive, nextFailureState } from "@/lib/auth/login-lock";
 import { generateRecoveryCodes, hashRecoveryCode } from "@/lib/auth/recovery";
 import { getPrisma } from "@/lib/prisma";
+import type { DocumentMetadata } from "@/lib/import/types";
 import {
   createDemoUser,
   findDemoUserByEmail,
@@ -34,7 +35,7 @@ import type {
   Transaction,
   TransactionType,
 } from "@/lib/types";
-import { normalizeText } from "@/lib/utils";
+import { normalizeText, monthKey } from "@/lib/utils";
 
 export const isDemoMode = () => env.demoMode;
 
@@ -1425,6 +1426,370 @@ export async function upsertMerchantRule(
   });
 }
 
+export type ImportSyncInput = {
+  documentType?: ImportDocumentType | null;
+  metadata?: DocumentMetadata | null;
+  rows?: Array<{ description: string; amount: number; type?: TransactionType }>;
+  /** Evita duplicar o contrato quando `contracts` explícitos foram enviados. */
+  skipFinancingDebt?: boolean;
+};
+
+export type ImportSyncResult = {
+  accountUpdated: boolean;
+  accountBalance: number | null;
+  overdraftLimit: number | null;
+  recurringUpserted: number;
+  debtsCreated: number;
+  debtsUpdated: number;
+};
+
+type SyncPlan = {
+  account: { balance?: number; overdraftLimit?: number } | null;
+  recurring: Array<{
+    name: string;
+    amount: number;
+    categorySlug: string;
+    alertLevel: "review" | "cut" | "keep";
+  }>;
+  debts: DebtInput[];
+};
+
+const round2 = (value: number) => Number(value.toFixed(2));
+
+function buildImportSyncPlan(input: ImportSyncInput): SyncPlan {
+  const plan: SyncPlan = { account: null, recurring: [], debts: [] };
+  const documentType = input.documentType;
+  const metadata = input.metadata;
+  if (!documentType || !metadata) return plan;
+
+  const addRecurring = (name: string, amount: number, categorySlug: string) => {
+    if (!Number.isFinite(amount) || amount <= 0) return;
+    const key = normalizeText(name);
+    if (plan.recurring.some((item) => normalizeText(item.name) === key)) return;
+    plan.recurring.push({ name, amount: round2(amount), categorySlug, alertLevel: "review" });
+  };
+
+  if (documentType === "BANK_STATEMENT" && metadata.bank) {
+    const bank = metadata.bank;
+    const account: { balance?: number; overdraftLimit?: number } = {};
+    if (typeof bank.closingBalance === "number") account.balance = round2(bank.closingBalance);
+    if (typeof bank.overdraftLimit === "number" && bank.overdraftLimit > 0) {
+      account.overdraftLimit = round2(bank.overdraftLimit);
+    }
+    if (Object.keys(account).length > 0) plan.account = account;
+
+    addRecurring("Seguros bancários", bank.insurance, "seguros-taxas-assinaturas");
+    addRecurring("Assinaturas e serviços", bank.subscriptions, "seguros-taxas-assinaturas");
+    const otherAutoDebits = bank.autoDebits - bank.insurance - bank.subscriptions;
+    addRecurring("Débitos automáticos", otherAutoDebits, "seguros-taxas-assinaturas");
+
+    const donations = (input.rows ?? []).reduce((acc, row) => {
+      if (row.type === "INCOME") return acc;
+      const description = normalizeText(row.description);
+      return /doa|dizimo|contribuicao/.test(description) ? acc + row.amount : acc;
+    }, 0);
+    addRecurring("Doações recorrentes", donations, "compras-outros");
+  }
+
+  if (documentType === "PAYSLIP" && metadata.payslip) {
+    const loans = metadata.payslip.payrollLoans ?? 0;
+    if (loans > 0) {
+      const monthlyRate = 0.02;
+      plan.debts.push({
+        name: "Empréstimo consignado (folha)",
+        kind: "PAYROLL_LOAN",
+        outstandingBalance: round2(loans * 12),
+        payoffBalance: round2(loans * 12),
+        onTimeBalance: round2(loans * 12),
+        installmentAmount: round2(loans),
+        monthlyRate,
+        totalInstallments: 12,
+        paidInstallments: 0,
+        cetMonthly: monthlyRate,
+        cetAnnual: Number((Math.pow(1 + monthlyRate, 12) - 1).toFixed(6)),
+      });
+    }
+  }
+
+  if (documentType === "CREDIT_CARD" && metadata.creditCard) {
+    const card = metadata.creditCard;
+    const total = round2((card.invoiceTotal ?? 0) + (card.futureCommitted ?? 0));
+    if (total > 0) {
+      const monthlyRate = card.cetMonthly ?? 0.08;
+      plan.debts.push({
+        name: "Fatura de cartão de crédito",
+        kind: "CREDIT_CARD",
+        outstandingBalance: total,
+        payoffBalance: total,
+        onTimeBalance: total,
+        installmentAmount:
+          card.installmentTotal && card.installmentTotal > 0 ? round2(card.installmentTotal) : total,
+        monthlyRate,
+        totalInstallments: null,
+        paidInstallments: 0,
+        creditLimit: card.creditLimit ?? null,
+        cetMonthly: monthlyRate,
+        cetAnnual:
+          card.cetAnnual ?? Number((Math.pow(1 + monthlyRate, 12) - 1).toFixed(6)),
+      });
+    }
+  }
+
+  if (
+    (documentType === "FINANCING_VEHICLE" || documentType === "FINANCING_REAL_ESTATE") &&
+    metadata.financing &&
+    !input.skipFinancingDebt
+  ) {
+    const financing = metadata.financing;
+    const remaining =
+      financing.totalInstallments !== null && financing.paidInstallments !== null
+        ? Math.max(0, financing.totalInstallments - financing.paidInstallments)
+        : null;
+    const present =
+      financing.payoffBalance ??
+      financing.onTimeBalance ??
+      (financing.installment !== null && remaining !== null
+        ? round2(financing.installment * remaining)
+        : 0);
+    if (present > 0 || financing.installment !== null) {
+      const monthlyRate = financing.cetMonthly ?? financing.monthlyRate ?? 0;
+      plan.debts.push({
+        name:
+          documentType === "FINANCING_REAL_ESTATE"
+            ? "Financiamento imobiliário importado"
+            : "Financiamento de veículo importado",
+        kind: documentType === "FINANCING_REAL_ESTATE" ? "REAL_ESTATE" : "VEHICLE",
+        outstandingBalance: round2(present),
+        payoffBalance: financing.payoffBalance ?? round2(present),
+        onTimeBalance: financing.onTimeBalance ?? round2(present),
+        installmentAmount: financing.installment ?? null,
+        monthlyRate,
+        totalInstallments: financing.totalInstallments ?? null,
+        paidInstallments: financing.paidInstallments ?? 0,
+        amortizationSystem: financing.system ?? null,
+        cetMonthly: financing.cetMonthly ?? null,
+        cetAnnual: financing.cetAnnual ?? null,
+      });
+    }
+  }
+
+  return plan;
+}
+
+async function applySyncPlanPrisma(client: any, userId: string, plan: SyncPlan): Promise<ImportSyncResult> {
+  let accountBalance: number | null = null;
+  let overdraftLimit: number | null = null;
+  let accountUpdated = false;
+
+  if (plan.account) {
+    let account = await client.account.findFirst({
+      where: { userId },
+      orderBy: { createdAt: "asc" },
+    });
+    if (!account) {
+      account = await client.account.create({
+        data: {
+          userId,
+          name: "Conta principal",
+          kind: "checking",
+          balance: plan.account.balance ?? 0,
+          overdraftLimit: plan.account.overdraftLimit ?? null,
+          monthlyRate: 0.08,
+        },
+      });
+    } else {
+      account = await client.account.update({
+        where: { id: account.id },
+        data: {
+          ...(plan.account.balance !== undefined ? { balance: plan.account.balance } : {}),
+          ...(plan.account.overdraftLimit !== undefined
+            ? { overdraftLimit: plan.account.overdraftLimit }
+            : {}),
+        },
+      });
+    }
+    accountBalance = Number(account.balance);
+    overdraftLimit = account.overdraftLimit == null ? null : Number(account.overdraftLimit);
+    accountUpdated = true;
+  }
+
+  for (const item of plan.recurring) {
+    const category = await client.category.findFirst({
+      where: { userId, slug: item.categorySlug },
+    });
+    const existing = await client.recurringExpense.findFirst({
+      where: { userId, name: { equals: item.name, mode: "insensitive" } },
+    });
+    if (existing) {
+      await client.recurringExpense.update({
+        where: { id: existing.id },
+        data: {
+          amount: item.amount,
+          isActive: true,
+          alertLevel: item.alertLevel,
+          frequency: "monthly",
+          categoryId: category?.id ?? existing.categoryId,
+        },
+      });
+    } else {
+      await client.recurringExpense.create({
+        data: {
+          userId,
+          name: item.name,
+          amount: item.amount,
+          frequency: "monthly",
+          alertLevel: item.alertLevel,
+          categoryId: category?.id ?? null,
+        },
+      });
+    }
+  }
+
+  let debtsCreated = 0;
+  let debtsUpdated = 0;
+  for (const input of plan.debts) {
+    const existing = await client.debt.findFirst({
+      where: { userId, isActive: true, kind: input.kind },
+      orderBy: { createdAt: "asc" },
+    });
+    const data = {
+      name: input.name,
+      kind: input.kind,
+      outstandingBalance: input.outstandingBalance,
+      payoffBalance: input.payoffBalance ?? null,
+      onTimeBalance: input.onTimeBalance ?? null,
+      installmentAmount: input.installmentAmount ?? null,
+      monthlyRate: input.monthlyRate,
+      totalInstallments: input.totalInstallments ?? null,
+      paidInstallments: input.paidInstallments ?? 0,
+      creditLimit: input.creditLimit ?? null,
+      amortizationSystem: input.amortizationSystem ?? null,
+      cetMonthly: input.cetMonthly ?? null,
+      cetAnnual: input.cetAnnual ?? null,
+    };
+    if (existing) {
+      await client.debt.update({ where: { id: existing.id }, data });
+      debtsUpdated += 1;
+    } else {
+      await client.debt.create({ data: { userId, ...data } });
+      debtsCreated += 1;
+    }
+  }
+
+  return {
+    accountUpdated,
+    accountBalance,
+    overdraftLimit,
+    recurringUpserted: plan.recurring.length,
+    debtsCreated,
+    debtsUpdated,
+  };
+}
+
+/**
+ * Sincroniza as entidades que alimentam o Dashboard após uma importação.
+ * No Prisma roda em transação; no modo demo altera o estado em memória.
+ */
+export async function syncEntitiesFromImport(
+  userId: string,
+  input: ImportSyncInput,
+): Promise<ImportSyncResult> {
+  const plan = buildImportSyncPlan(input);
+
+  if (isDemoMode()) {
+    const state = await getDemoState();
+    if (!state.users.some((user) => user.id === userId)) {
+      throw new Error("Conta não encontrada.");
+    }
+
+    let account = state.accounts.find((item) => item.kind === "checking") ?? state.accounts[0];
+    let accountBalance: number | null = null;
+    let overdraftLimit: number | null = null;
+    if (plan.account) {
+      if (!account) {
+        account = {
+          id: `acc-${randomUUID()}`,
+          name: "Conta principal",
+          kind: "checking",
+          balance: plan.account.balance ?? 0,
+          overdraftLimit: plan.account.overdraftLimit ?? null,
+          monthlyRate: 0.08,
+        };
+        state.accounts.push(account);
+      } else {
+        if (plan.account.balance !== undefined) account.balance = plan.account.balance;
+        if (plan.account.overdraftLimit !== undefined) {
+          account.overdraftLimit = plan.account.overdraftLimit;
+        }
+      }
+      accountBalance = account.balance;
+      overdraftLimit = account.overdraftLimit;
+    }
+
+    for (const item of plan.recurring) {
+      const key = normalizeText(item.name);
+      const category = state.categories.find((c) => c.slug === item.categorySlug);
+      const existing = state.recurring.find((r) => normalizeText(r.name) === key);
+      if (existing) {
+        existing.amount = item.amount;
+        existing.isActive = true;
+        existing.alertLevel = item.alertLevel;
+        existing.categoryId = category?.id ?? existing.categoryId;
+      } else {
+        state.recurring.push({
+          id: `rec-${randomUUID()}`,
+          name: item.name,
+          amount: item.amount,
+          frequency: "monthly",
+          alertLevel: item.alertLevel,
+          categoryId: category?.id ?? null,
+          isActive: true,
+        });
+      }
+    }
+
+    let debtsCreated = 0;
+    let debtsUpdated = 0;
+    for (const input of plan.debts) {
+      const existing = state.debts.find((d) => d.isActive && d.kind === input.kind);
+      const data = {
+        name: input.name,
+        kind: input.kind,
+        outstandingBalance: input.outstandingBalance,
+        payoffBalance: input.payoffBalance ?? null,
+        onTimeBalance: input.onTimeBalance ?? null,
+        installmentAmount: input.installmentAmount ?? null,
+        monthlyRate: input.monthlyRate,
+        totalInstallments: input.totalInstallments ?? null,
+        paidInstallments: input.paidInstallments ?? 0,
+        creditLimit: input.creditLimit ?? null,
+        amortizationSystem: input.amortizationSystem ?? null,
+        cetMonthly: input.cetMonthly ?? null,
+        cetAnnual: input.cetAnnual ?? null,
+        isActive: true,
+      };
+      if (existing) {
+        Object.assign(existing, data);
+        debtsUpdated += 1;
+      } else {
+        state.debts.push({ id: `debt-${randomUUID()}`, ...data });
+        debtsCreated += 1;
+      }
+    }
+
+    return {
+      accountUpdated: Boolean(plan.account),
+      accountBalance,
+      overdraftLimit,
+      recurringUpserted: plan.recurring.length,
+      debtsCreated,
+      debtsUpdated,
+    };
+  }
+
+  return db().$transaction(async (tx) => applySyncPlanPrisma(tx, userId, plan));
+}
+
 export async function createImportBatch(
   userId: string,
   data: {
@@ -1518,7 +1883,30 @@ export async function addAuditLog(data: {
   });
 }
 
-export async function getDashboardData(userId: string): Promise<DashboardData> {
+function dashboardReference(month?: string) {
+  const current = monthKey(new Date());
+  const selected = month && /^\d{4}-\d{2}$/.test(month) ? month : current;
+  if (selected === current) return { month: current, now: new Date() };
+  const [year, monthNumber] = selected.split("-").map(Number);
+  return { month: selected, now: new Date(year, monthNumber, 0, 23, 59, 59) };
+}
+
+function dashboardMonths(transactions: Transaction[], referenceMonth: string) {
+  const currentMonth = monthKey(new Date());
+  const months = new Set(
+    transactions
+      .map((transaction) => monthKey(transaction.occurredAt))
+      .filter((month) => month <= currentMonth),
+  );
+  months.add(referenceMonth);
+  return Array.from(months).sort((a, b) => b.localeCompare(a));
+}
+
+export async function getDashboardData(
+  userId: string,
+  options?: { month?: string },
+): Promise<DashboardData> {
+  const reference = dashboardReference(options?.month);
   if (isDemoMode()) {
     const state = await getDemoState();
     const user = state.users.find((u) => u.id === userId) ?? state.users[0];
@@ -1532,6 +1920,7 @@ export async function getDashboardData(userId: string): Promise<DashboardData> {
       recurring: state.recurring,
       refundPocket,
       investments,
+      now: reference.now,
     });
     return {
       user: toAppUser(user),
@@ -1542,8 +1931,10 @@ export async function getDashboardData(userId: string): Promise<DashboardData> {
       debts: state.debts,
       recurring: state.recurring,
       refundPocket,
+      referenceMonth: reference.month,
+      availableMonths: dashboardMonths(transactions, reference.month),
       series: {
-        byCategory: buildCategoryBreakdown(transactions, state.categories),
+        byCategory: buildCategoryBreakdown(transactions, state.categories, reference.now),
         cashflow: buildCashflowSeries(transactions),
         debtCurve: buildDebtCurve(state.debts),
       },
@@ -1585,6 +1976,7 @@ export async function getDashboardData(userId: string): Promise<DashboardData> {
     recurring: mappedRecurring,
     refundPocket,
     investments: investments.map(mapInvestment),
+    now: reference.now,
   });
 
   return {
@@ -1596,8 +1988,10 @@ export async function getDashboardData(userId: string): Promise<DashboardData> {
     debts: mappedDebts,
     recurring: mappedRecurring,
     refundPocket,
+    referenceMonth: reference.month,
+    availableMonths: dashboardMonths(mappedTransactions, reference.month),
     series: {
-      byCategory: buildCategoryBreakdown(mappedTransactions, mappedCategories),
+      byCategory: buildCategoryBreakdown(mappedTransactions, mappedCategories, reference.now),
       cashflow: buildCashflowSeries(mappedTransactions),
       debtCurve: buildDebtCurve(mappedDebts),
     },

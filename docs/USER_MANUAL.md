@@ -190,9 +190,16 @@ O dashboard reúne cinco indicadores principais:
 
 ### Gráficos
 
-- **Despesas por categoria:** distribuição do mês nas 11 categorias principais.
+- **Despesas por categoria:** distribuição do mês selecionado nas 11 categorias principais.
 - **Fluxo de caixa:** receitas, despesas e despesas de trabalho nos últimos meses.
 - **Curva da dívida:** projeção do saldo devedor com e sem amortização extra.
+
+### Seletor de mês
+
+No cabeçalho do Dashboard, use o seletor ao lado do calendário para alternar entre os meses que
+possuem lançamentos importados. Os cards de receitas, despesas, fluxo livre, comprometimento e o
+gráfico **Gastos por categoria** passam a refletir o mês escolhido. O patrimônio líquido, a dívida
+total e os reembolsos pendentes continuam consolidados.
 
 ### Blocos de apoio
 
@@ -356,6 +363,20 @@ O app classifica automaticamente o tipo do documento (extrato, fatura, holerite,
 outras despesas) por heurística local. Quando a variável opcional `GEMINI_API_KEY` está configurada,
 a classificação pode usar IA com saída estruturada. Em ambos os casos, somente texto sanitizado é
 enviado ao servidor.
+
+### 6.13 Sincronização automática do painel
+
+Ao confirmar a importação, o app atualiza automaticamente o que alimenta o Dashboard:
+
+- **Extrato:** saldo e limite da conta, além de seguros, assinaturas, débitos automáticos e doações
+  recorrentes.
+- **Holerite:** receitas na categoria Salário e contrato de consignado, quando houver desconto.
+- **Fatura:** dívida consolidada do cartão com fatura, parcelas futuras, limite e CET.
+- **Financiamento:** contrato com saldo presente, saldo a prazo, parcelas, PRICE/SAC e CET.
+- **Outras despesas:** lançamentos nas datas originais e recálculo dos snapshots mensais.
+
+Ao final, você vê um resumo com receitas, despesas, saldo atualizado, contratos e recorrências
+sincronizados, além do botão **Ver no Dashboard**.
 
 ---
 

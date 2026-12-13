@@ -6,6 +6,7 @@ import {
   getTransactions,
   updateTransaction,
 } from "@/lib/repository";
+import { revalidateFinancialPaths } from "@/lib/revalidate";
 import { firstError, transactionUpdateSchema } from "@/lib/validators";
 
 export const dynamic = "force-dynamic";
@@ -43,6 +44,7 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
     ipHash: clientIpHash(request),
     metadata: { id },
   });
+  revalidateFinancialPaths();
 
   return json({ ok: true, transaction });
 }
@@ -67,6 +69,7 @@ export async function DELETE(request: Request, context: { params: Promise<{ id: 
     ipHash: clientIpHash(request),
     metadata: { id },
   });
+  revalidateFinancialPaths();
 
   return json({ ok: true });
 }

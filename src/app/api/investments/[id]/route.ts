@@ -7,6 +7,7 @@ import {
   requireApiUser,
 } from "@/lib/api";
 import { addAuditLog, deleteInvestment, updateInvestment } from "@/lib/repository";
+import { revalidateFinancialPaths } from "@/lib/revalidate";
 import { firstError, investmentUpdateSchema } from "@/lib/validators";
 
 export const dynamic = "force-dynamic";
@@ -40,6 +41,7 @@ export async function PATCH(request: Request, { params }: Params) {
       ipHash: clientIpHash(request),
       metadata: { kind: investment.kind },
     });
+    revalidateFinancialPaths();
     return json({ ok: true, investment });
   } catch (error) {
     console.error("[investments.update]", error);
@@ -64,6 +66,7 @@ export async function DELETE(request: Request, { params }: Params) {
       action: "investment.deleted",
       ipHash: clientIpHash(request),
     });
+    revalidateFinancialPaths();
     return json({ ok: true });
   } catch (error) {
     console.error("[investments.delete]", error);

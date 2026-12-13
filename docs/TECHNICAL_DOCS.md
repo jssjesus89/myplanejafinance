@@ -459,6 +459,11 @@ arquivo → parseDocument
   navegador, com limite configurável (padrão: 12 páginas).
 - `src/lib/import/smart-parse.ts` classifica o documento (`AI` ou `heuristic`) e devolve linhas
   estruturadas; a IA só recebe texto já sanitizado.
+- `syncEntitiesFromImport` sincroniza conta, dívidas e recorrências a partir de `documentType` +
+  `metadata` (saldo/limite do extrato, fatura do cartão, financiamento, consignado) e roda em
+  transação no Prisma. Em seguida `rebuildMonthlySnapshots` recalcula os meses afetados.
+- Após a importação, `revalidateFinancialPaths()` invalida `/dashboard`, `/parecer`, `/evolucao` e
+  `/transacoes`; o wizard também limpa o cache SWR e faz `router.refresh()`.
 
 ## 8. Categorização automática
 
@@ -554,6 +559,26 @@ Cada item calcula:
 
 `classifyDebts` também sintetiza o cheque especial a partir de `Account.balance < 0` e aceita
 `extraDebts` (financiamento importado) sem duplicar contratos já cadastrados.
+
+### Dashboard e visão mensal
+
+- O Dashboard aceita `?month=YYYY-MM` e exibe os cards de fluxo e o gráfico de categorias do mês
+  selecionado, com seletor de meses que possuem lançamentos.
+- O patrimônio líquido, a dívida total e os reembolsos pendentes permanecem consolidados; os cards
+  mensais refletem o mês escolhido.
+- Toda mutação financeira (importação, lançamentos, reset e investimentos) invalida as rotas do
+  Dashboard, Parecer e Evolução para evitar cache obsoleto.
+
+### Importação e sincronização de entidades
+
+`POST /api/import` persiste as transações e chama `syncEntitiesFromImport`, que:
+
+- **Extrato:** atualiza `Account.balance` e `Account.overdraftLimit` e faz upsert de `RecurringExpense`
+  (seguros, assinaturas, débitos automáticos e doações).
+- **Holerite:** garante receitas na categoria `salario` e cria/atualiza `Debt` de consignado.
+- **Cartão:** cria/atualiza `Debt` consolidada com fatura + saldo futuro, limite e CET.
+- **Financiamentos:** cria/atualiza `Debt` com saldo presente/a prazo, parcelas, PRICE/SAC e CET.
+- **Outras despesas:** mantém as transações e recalcula os snapshots mensais.
 
 ### Parecer do consultor
 
@@ -700,7 +725,7 @@ Playwright). Eles não são necessários para o deploy automático e podem ser a
 npm test
 ```
 
-A suíte cobre 129 casos em `tests/` (17 arquivos): remoção de
+A suíte cobre 130 casos em `tests/` (18 arquivos): remoção de
 CPF/CNPJ/cartão/conta/endereço/PIS/matrícula/contrato/chave Pix aleatória, cartão mascarado, linha
 digitável de boleto, raiz de CNPJ de MEI, homoglyphs, titular dinâmico sem rótulo e terceiros em
 Pix/TED, preservação de descrições comerciais, parsers de extrato/holerite/fatura/financiamento/outras
@@ -710,7 +735,8 @@ seriais), classificação heurística multi-instituição, reconciliação anti-
 N1-N4 com spread vs. CDI e Avalanche, geração do parecer com e sem metadados importados, persistência
 e atualização de contratos em `Debt`, evolução mensal (série, deltas, status, exclusão de
 TRANSFER/REFUND/futuros e dicas), patrimônio com investimentos, proteção contra divisão por zero, reset
-financeiro (escopo, idempotência e preservação de categorias/conta), CRUD de investimentos, categorização por
+financeiro (escopo, idempotência e preservação de categorias/conta), sincronização de conta/dívidas/
+recorrências após importação, CRUD de investimentos, categorização por
 palavra-chave/regra/fallback, reembolso fora da RMSP, métricas do dashboard, parsing de valores, hash
 de códigos de recuperação, schemas Zod de cadastro, login, transações, contratos, investimentos, reset
 e importação, bloqueio de login com fake timers, geração de 10 códigos, uso único, TOTP com anti-replay
@@ -727,10 +753,11 @@ A suíte sobe o app em modo demo na porta `3100` (`DEMO_MODE=true`). Em CI, o wo
 Chromium e publica o relatório em caso de falha. Os testes cobrem o cadastro com confirmação dos 10
 códigos, a recuperação de senha por código e por TOTP, o ciclo completo de 2FA (start, enable, TOTP,
 código de recuperação, reutilização e disable), a importação multi-documento (lote com metadata, rejeição
-de texto livre, wizard e seleção de tipo), o parecer (quatro seções, exportação e API), a evolução
-mensal (página, API e estado vazio), a carteira de investimentos (criar/atualizar/remover), o reset
-financeiro (senha + `ZERAR`, preservação da conta e estado vazio) e o acesso às páginas `/termos` e
-`/privacidade`.
+de texto livre, wizard e seleção de tipo), a sincronização de conta/dívidas e o Dashboard saindo de
+`R$ 0,00` após extrato + cartão + financiamento, o seletor de mês, o parecer (quatro seções, exportação
+e API), a evolução mensal (página, API e estado vazio), a carteira de investimentos
+(criar/atualizar/remover), o reset financeiro (senha + `ZERAR`, preservação da conta e estado vazio) e
+o acesso às páginas `/termos` e `/privacidade`.
 
 ### Cenários críticos a testar
 

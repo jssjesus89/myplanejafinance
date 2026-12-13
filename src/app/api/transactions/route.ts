@@ -1,5 +1,6 @@
 import { apiError, clientIpHash, guardRequest, json, readJson, requireApiUser } from "@/lib/api";
 import { addAuditLog, createTransaction, getCategories, getTransactions } from "@/lib/repository";
+import { revalidateFinancialPaths } from "@/lib/revalidate";
 import { firstError, transactionSchema } from "@/lib/validators";
 
 export const dynamic = "force-dynamic";
@@ -46,6 +47,7 @@ export async function POST(request: Request) {
     ipHash: clientIpHash(request),
     metadata: { type: transaction.type, amount: transaction.amount },
   });
+  revalidateFinancialPaths();
 
   return json({ ok: true, transaction }, { status: 201 });
 }

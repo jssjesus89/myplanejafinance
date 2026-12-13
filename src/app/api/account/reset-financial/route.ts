@@ -10,6 +10,7 @@ import { rateLimit } from "@/lib/auth/rate-limit";
 import { verifyPassword } from "@/lib/auth/password";
 import { syncCurrentSnapshot } from "@/lib/monthly-snapshots";
 import { addAuditLog, findUserById, resetFinancialData } from "@/lib/repository";
+import { revalidateFinancialPaths } from "@/lib/revalidate";
 import { firstError, resetFinancialSchema } from "@/lib/validators";
 
 export const dynamic = "force-dynamic";
@@ -59,6 +60,7 @@ export async function POST(request: Request) {
     await syncCurrentSnapshot(user.id).catch((error) => {
       console.warn("[reset-financial] snapshot", error);
     });
+    revalidateFinancialPaths();
 
     return json({
       ok: true,

@@ -15,6 +15,7 @@ import {
   getInvestments,
 } from "@/lib/repository";
 import { firstError, investmentSchema } from "@/lib/validators";
+import { revalidateFinancialPaths } from "@/lib/revalidate";
 
 export const dynamic = "force-dynamic";
 
@@ -112,6 +113,7 @@ export async function POST(request: Request) {
       ipHash: clientIpHash(request),
       metadata: { kind: investment.kind },
     });
+    revalidateFinancialPaths();
     return json({ ok: true, investment });
   } catch (error) {
     console.error("[investments.create]", error);

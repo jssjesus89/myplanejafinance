@@ -243,7 +243,7 @@ parser e os metadados extraídos mudam conforme o tipo.
 | --- | --- |
 | Extrato bancário | Saldos, limite e uso do cheque especial, entradas recorrentes e extras, Pix, débitos automáticos, seguros, assinaturas, juros de limite e IOF. |
 | Folha de pagamento / holerite | Salário base, adiantamentos, INSS, IRRF, consignados e a **Renda Líquida Real**. |
-| Fatura de cartão de crédito | Compras à vista, parcelas `XX/YY`, saldo futuro comprometido, estornos compensados e compras reembolsáveis. |
+| Fatura de cartão de crédito | Compras à vista, parcelas `XX/YY`, saldo futuro comprometido, estornos compensados, limite/CET e compras parceladas das próximas faturas. |
 | Financiamento de veículo | Sistema PRICE/SAC, parcela, CET mensal e anual, parcelas pagas/restantes, saldo presente, saldo a prazo e economia na quitação. |
 | Financiamento imobiliário | Os mesmos campos do financiamento de veículo, com foco em saldo presente vs. a prazo. |
 | Outras despesas e boletos | Contas de consumo, boletos e recibos categorizados automaticamente. |
@@ -252,61 +252,94 @@ parser e os metadados extraídos mudam conforme o tipo.
 
 | Formato | Como é lido |
 | --- | --- |
-| CSV | Papaparse no navegador, com detecção de delimitador, cabeçalho e colunas de débito/crédito. |
+| CSV / TSV | Papaparse no navegador, com detecção de delimitador, cabeçalho e colunas de débito/crédito. |
+| Excel (`.xlsx`, `.xls`, `.xlsm`, `.xlsb`, `.ods`) | SheetJS no navegador, com múltiplas abas, datas seriais, valores `(100,00)`/`100,00-`/`D`/`C` e cabeçalho abaixo de linhas de resumo. |
 | OFX | Parser próprio para `STMTTRN`, com direção de crédito/débito. |
-| PDF textual | `pdfjs-dist` no navegador, com extração de texto e reconhecimento de linhas. |
-| PDF escaneado | OCR local com `tesseract.js` quando o PDF não tem texto selecionável (primeiras 8 páginas). |
+| PDF textual | `pdfjs-dist` com **reconstrução espacial**: agrupa texto por coordenadas, detecta 1 ou 2 colunas, une transações quebradas e infere o ano de datas `DD/MM`. |
+| PDF escaneado | OCR local com `tesseract.js` quando o PDF não tem texto selecionável (padrão: 12 páginas, ajustável). |
 | Imagem (PNG/JPG/JPEG/WebP) | OCR local com `tesseract.js`, 100% no navegador. |
 
-### 6.3 OCR local
+### 6.3 Leitura inteligente de layout
+
+- **Colunas lado a lado:** faturas com duas colunas de lançamentos são reconstruídas na ordem correta.
+- **Linhas quebradas:** uma transação dividida em até 4 linhas é unida, mesmo quando o valor aparece
+  antes da descrição.
+- **Datas sem ano:** em faturas, o ano é inferido pelo vencimento/fechamento do cabeçalho, incluindo a
+  virada dezembro/janeiro.
+- **Ruído ignorado:** saldo diário acumulado, ficha de compensação, instruções legais, SAC/ouvidoria e
+  simulações de parcelamento não entram como lançamentos.
+- **Futuros separados:** lançamentos futuros, saídas agendadas e compras das próximas faturas aparecem
+  em uma seção própria e não somam como despesa efetivada.
+- **Abas de planilha:** quando o arquivo tem mais de uma aba, você escolhe quais importar.
+
+### 6.4 OCR local
 
 Quando o documento é uma imagem ou um PDF escaneado, o texto é reconhecido por OCR **dentro do
 navegador** (tesseract.js em português e inglês). O arquivo original e as imagens renderizadas nunca
-saem do dispositivo; apenas o texto reconhecido é usado pelos parsers locais.
+saem do dispositivo; apenas o texto reconhecido é usado pelos parsers locais. O limite de páginas do
+OCR (padrão 12) pode ser ajustado na tela de importação.
 
-### 6.4 Fluxo em cinco etapas
+### 6.5 Fluxo em cinco etapas
 
 1. **Escolher o tipo de documento** — extrato, holerite, fatura, financiamento ou outras despesas.
 2. **Selecionar o arquivo** — o arquivo permanece na memória do navegador.
 3. **Processar localmente** — o parser (ou o OCR) é executado e os metadados numéricos são calculados.
-4. **Revisar e sanitizar** — confira data, descrição, valor, tipo, parcela, categoria, flag de
-   reembolso e conciliações; o selo de privacidade mostra o que foi removido.
+   Se a heurística reconhecer outro tipo, o app sugere a troca com um clique.
+4. **Revisar e sanitizar** — confira receitas, despesas, lançamentos futuros e contratos; edite
+   categorias e reembolsos em lote; o selo de privacidade mostra o que foi removido.
 5. **Confirmar** — somente o payload sanitizado é enviado.
 
-### 6.5 O que é removido
+### 6.6 O que é removido
 
-- CPF, CNPJ e PIS/NIS/PASEP
-- Números de cartão e linha digitável de boleto
+- CPF, CNPJ, raiz de CNPJ de MEI e PIS/NIS/PASEP
+- Números de cartão (completo ou mascarado `XXXX`) e linha digitável de boleto
 - Agência e conta
 - IBAN
 - Chaves Pix (e-mail, telefone, CPF, aleatória/UUID)
 - Endereços, CEP e telefone
-- Nomes de titular, funcionário e colaborador
+- Nome do titular (detectado no cabeçalho, mesmo sem rótulo) e nomes de funcionários
+- Nomes de terceiros em Pix/TED, preservando empresas e estabelecimentos
 - Matrícula e números de contrato/protocolo
+- Homoglyphs de fontes bancárias são normalizados antes da checagem
 
-### 6.6 Metadados agregados
+### 6.7 Metadados agregados
 
 Além dos lançamentos, o app calcula metadados **apenas numéricos** por documento (por exemplo: saldo
-atual, limite de cheque especial, CET mensal/anual, saldo a prazo e economia na quitação). Esses
-metadados são exibidos na pré-visualização e enviados em formato estrito, sem texto livre nem PII.
+atual, limite de cheque especial, limite do cartão, CET mensal/anual, saldo a prazo e economia na
+quitação). Esses metadados são exibidos na pré-visualização e enviados em formato estrito, sem texto
+livre nem PII.
 
-### 6.7 Reconciliação anti-duplicidade
+### 6.8 Contratos e dívidas
+
+Em financiamentos, a seção **Contratos e saldos** permite salvar o contrato identificado diretamente
+na sua lista de dívidas (ou atualizar um contrato existente). O resultado aparece imediatamente no
+Dashboard, na classificação N1–N4 e no Parecer do Consultor.
+
+### 6.9 Reconciliação anti-duplicidade
 
 Quando um lançamento é o **pagamento de uma fatura** ou a **parcela de um financiamento já cadastrado**
 em dívidas, ele é marcado como conciliação e gravado como **transferência**. Assim ele não soma como
 nova despesa no fluxo de caixa e não distorce o parecer. Você pode revisar a conciliação na
 pré-visualização antes de enviar.
 
-### 6.8 Deduplicação
+### 6.10 Deduplicação
 
 Cada linha gera uma impressão digital SHA-256 de `data + valor + descrição limpa`. Reimportar o mesmo
 documento não duplica lançamentos.
 
-### 6.9 Categorização e reembolso automáticos
+### 6.11 Categorização e reembolso automáticos
 
 - O dicionário de palavras-chave classifica a descrição limpa.
-- Corridas de Uber fora da Região Metropolitana de São Paulo são marcadas como reembolsáveis.
+- Corridas de Uber são sempre reembolsáveis.
+- Refeições, hospedagem, combustível, pedágio e serviços de viagem **fora da RMSP** são reembolsáveis.
 - Regras de comerciante têm prioridade sobre o dicionário.
+
+### 6.12 Reconhecimento multi-instituição
+
+O app classifica automaticamente o tipo do documento (extrato, fatura, holerite, financiamento ou
+outras despesas) por heurística local. Quando a variável opcional `GEMINI_API_KEY` está configurada,
+a classificação pode usar IA com saída estruturada. Em ambos os casos, somente texto sanitizado é
+enviado ao servidor.
 
 ---
 

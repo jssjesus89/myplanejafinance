@@ -45,4 +45,25 @@ describe("categorizador", () => {
     expect(result.categorySlug).toBe("compras-outros");
     expect(result.matchedBy).toBe("fallback");
   });
+
+  it("marca refeição fora da RMSP como reembolsável", () => {
+    const result = categorize({ description: "RESTAURANTE CAMPINAS", amount: 120 });
+    expect(result.isReimbursable).toBe(true);
+    expect(result.matchedBy).toBe("reimbursement");
+  });
+
+  it("marca hospedagem, combustível e pedágio fora da RMSP", () => {
+    expect(categorize({ description: "HOTEL CAMPINAS", amount: 300 }).isReimbursable).toBe(true);
+    expect(categorize({ description: "POSTO IPIRANGA CAMPINAS", amount: 250 }).isReimbursable).toBe(
+      true,
+    );
+    expect(categorize({ description: "PEDAGIO RODOVIA CAMPINAS", amount: 12 }).isReimbursable).toBe(
+      true,
+    );
+  });
+
+  it("não reembolsa refeição dentro da RMSP", () => {
+    const result = categorize({ description: "RESTAURANTE SAO PAULO", amount: 80 });
+    expect(result.isReimbursable).toBe(false);
+  });
 });

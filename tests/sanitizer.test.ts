@@ -1,5 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { isProbablySafe, redactPII, sanitizeDescription } from "@/lib/sanitizer";
+import {
+  detectHolderName,
+  isProbablySafe,
+  normalizeHomoglyphs,
+  redactPII,
+  redactTransferCounterparty,
+  sanitizeDescription,
+} from "@/lib/sanitizer";
 
 describe("sanitizador de PII", () => {
   it("remove CPF formatado", () => {
@@ -73,5 +80,71 @@ describe("sanitizador de PII", () => {
   it("marca PIS/matrícula como texto não seguro", () => {
     expect(isProbablySafe("pis 12345678901")).toBe(false);
     expect(isProbablySafe("matricula 123")).toBe(false);
+  });
+
+  it("normaliza homoglyphs de fontes bancárias", () => {
+    expect(normalizeHomoglyphs("ΡIX")).toBe("PIX");
+    expect(normalizeHomoglyphs("ТЕD")).toBe("TED");
+    expect(sanitizeDescription("ΡIX ENVIADO PARA MERCADO LTDA").text).toContain("PIX ENVIADO");
+  });
+
+  it("detecta o titular sem rótulo no cabeçalho e redige todas as ocorrências", () => {
+    const text = ["EXTRATO DE CONTA CORRENTE", "JOAO DA SILVA", "PIX RECEBIDO DE JOAO DA SILVA"].join(
+      "\n",
+    );
+    const holder = detectHolderName(text);
+    expect(holder).toBe("JOAO DA SILVA");
+
+    const result = sanitizeDescription("PIX RECEBIDO DE JOAO DA SILVA", { holderName: holder });
+    expect(result.text).not.toContain("JOAO DA SILVA");
+    expect(result.text).toContain("[TITULAR REMOVIDO]");
+  });
+
+  it("detecta titular rotulado e ignora nome do banco", () => {
+    expect(detectHolderName("Banco Digital S.A.\nTitular: Maria Souza")).toBe("Maria Souza");
+    expect(detectHolderName("EXTRATO CONTA CORRENTE\nBANCO DO BRASIL S.A.")).toBeNull();
+  });
+
+  it("anonimiza terceiros em Pix/TED preservando empresas", () => {
+    const pessoa = sanitizeDescription("PIX ENVIADO DE MARIA SOUZA", {
+      transactionContext: true,
+    });
+    expect(pessoa.text).not.toContain("MARIA SOUZA");
+    expect(pessoa.text).toContain("[PESSOA REMOVIDA]");
+
+    const empresa = sanitizeDescription("PIX ENVIADO PARA MERCADO CENTRAL LTDA", {
+      transactionContext: true,
+    });
+    expect(empresa.text).toContain("MERCADO CENTRAL LTDA");
+    expect(empresa.text).not.toContain("[PESSOA REMOVIDA]");
+  });
+
+  it("remove cartão mascarado", () => {
+    expect(sanitizeDescription("4831.XXXX.XXXX.2688").text).toContain("[CARTAO REMOVIDO]");
+    expect(sanitizeDescription("final **** 2688").text).toContain("[CARTAO REMOVIDO]");
+  });
+
+  it("remove linha digitável de boleto com 47 dígitos", () => {
+    const result = sanitizeDescription(
+      "34191.79001 01043.510047 91020.150008 8 91380000010000",
+    );
+    expect(result.text).toContain("[BOLETO REMOVIDO]");
+    expect(result.text).not.toContain("91380000010000");
+  });
+
+  it("remove a raiz de CNPJ de MEI mantendo o nome comercial", () => {
+    const result = sanitizeDescription("MP*35463560 PADARIA CENTRAL");
+    expect(result.text).toContain("MP PADARIA CENTRAL");
+    expect(result.text).not.toContain("35463560");
+  });
+
+  it("redige terceiros apenas em contexto de transferência", () => {
+    const withoutContext = sanitizeDescription("PIX ENVIADO DE MARIA SOUZA");
+    expect(withoutContext.text).not.toContain("MARIA SOUZA");
+    expect(withoutContext.text).not.toContain("[PESSOA REMOVIDA]");
+
+    const withContext = redactTransferCounterparty("PIX ENVIADO DE MARIA SOUZA");
+    expect(withContext.text).toContain("[PESSOA REMOVIDA]");
+    expect(withContext.count).toBe(1);
   });
 });

@@ -18,9 +18,17 @@ export type RawRow = {
 
 export type ParsedFile = {
   rows: RawRow[];
+  /** Lançamentos futuros, agendados ou de faturas futuras (não efetivados). */
+  futureRows?: RawRow[];
   source: "CSV" | "OFX" | "PDF" | "IMAGE";
   warnings: string[];
-  meta: { lines: number; pages?: number; ocr?: boolean };
+  meta: {
+    lines: number;
+    pages?: number;
+    columns?: 1 | 2;
+    sheets?: string[];
+    ocr?: boolean;
+  };
   /** Texto extraído localmente. Nunca sai do navegador. */
   text?: string;
 };
@@ -55,6 +63,13 @@ export type CreditCardMetadata = {
   reversed: number;
   reimbursableTotal: number;
   installmentCount: number;
+  /** Limite total do cartão, quando declarado no quadro consolidado. */
+  creditLimit?: number | null;
+  /** CET mensal/anual do rotativo ou parcelamento, quando declarado. */
+  cetMonthly?: number | null;
+  cetAnnual?: number | null;
+  /** Valor total das compras parceladas nas próximas faturas. */
+  futureInstallmentsTotal?: number | null;
 };
 
 export type FinancingMetadata = {
@@ -96,6 +111,8 @@ export type DocumentMetadata = {
 
 export type ParserContext = {
   rows: RawRow[];
+  /** Lançamentos futuros/agendados separados das movimentações efetivadas. */
+  futureRows?: RawRow[];
   text: string;
   fileName?: string;
 };

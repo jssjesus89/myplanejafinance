@@ -71,6 +71,32 @@ export function isInsideRmsp(text: string) {
   return false;
 }
 
+/** Categorias elegíveis a reembolso corporativo quando fora da RMSP. */
+const REIMBURSABLE_SLUGS = new Set([
+  "deslocamento-uber",
+  "refeicao",
+  "alimentacao",
+  "viagens-hospedagem",
+  "combustivel",
+]);
+
+/** Serviços típicos de viagem a trabalho. */
+const SERVICE_HINTS = [
+  "restaurante",
+  "hotel",
+  "pousada",
+  "posto",
+  "pedagio",
+  "pedágio",
+  "estacionamento",
+  "passagem",
+  "aereo",
+  "aéreo",
+  "voo",
+  "coworking",
+  "lavanderia",
+];
+
 export function categorize(input: CategorizationInput): CategorizationResult {
   const text = normalizeText(`${input.description} ${input.merchant ?? ""}`);
   const merchantKey = normalizeMerchantKey(input.merchant || input.description);
@@ -108,13 +134,22 @@ export function categorize(input: CategorizationInput): CategorizationResult {
     reasons.push("Nenhuma palavra-chave conhecida; classificado como Compras e Outros.");
   }
 
-  // 3) Regra de reembolso corporativo: Uber sempre; cidade fora da RMSP.
+  // 3) Regra de reembolso corporativo: Uber sempre; refeições, hospedagem,
+  // combustível/pedágio e serviços realizados fora da RMSP.
   const isUber = best.slug === "deslocamento-uber";
   const outsideCity = detectOutsideRmsp(text);
-  const isReimbursable = isUber || Boolean(outsideCity);
+  const isEligibleCategory = REIMBURSABLE_SLUGS.has(best.slug);
+  const isService = SERVICE_HINTS.some((hint) => text.includes(hint));
+  const isReimbursable = isUber || Boolean(outsideCity && (isEligibleCategory || isService));
 
   if (isUber) reasons.push("Deslocamento Uber é elegível a reembolso corporativo.");
-  if (outsideCity) reasons.push(`Gasto em "${outsideCity}" (fora da RMSP) sugere viagem a trabalho.`);
+  if (outsideCity && isEligibleCategory) {
+    reasons.push(`Gasto de viagem/refeição em "${outsideCity}" (fora da RMSP) é reembolsável.`);
+  } else if (outsideCity && isService) {
+    reasons.push(`Serviço de viagem em "${outsideCity}" (fora da RMSP) é reembolsável.`);
+  } else if (outsideCity) {
+    reasons.push(`Gasto em "${outsideCity}" (fora da RMSP) sugere viagem a trabalho.`);
+  }
 
   return {
     categorySlug: best.slug,

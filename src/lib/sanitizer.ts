@@ -11,11 +11,50 @@ export type RedactionResult = {
   hadPII: boolean;
 };
 
+export type SanitizeOptions = {
+  /** Nome do titular detectado no cabeçalho do documento (redação dinâmica). */
+  holderName?: string | null;
+  /** Aplica a anonimização de terceiros em Pix/TED. */
+  transactionContext?: boolean;
+};
+
 type Rule = {
   type: string;
   pattern: RegExp;
   replacement: string;
 };
+
+// ---------------------------------------------------------------------------
+// Normalização de homoglyphs (fontes bancárias)
+// ---------------------------------------------------------------------------
+
+const HOMOGLYPHS: Record<string, string> = {
+  // Grego
+  "Α": "A", "Β": "B", "Ε": "E", "Ζ": "Z", "Η": "H", "Ι": "I", "Κ": "K", "Μ": "M",
+  "Ν": "N", "Ο": "O", "Ρ": "P", "Τ": "T", "Υ": "Y", "Χ": "X",
+  "α": "a", "β": "b", "ε": "e", "ι": "i", "κ": "k", "ο": "o", "ρ": "p", "τ": "t",
+  "υ": "u", "χ": "x",
+  // Cirílico
+  "А": "A", "В": "B", "Е": "E", "К": "K", "М": "M", "Н": "H", "О": "O", "Р": "P",
+  "С": "C", "Т": "T", "У": "Y", "Х": "X", "І": "I", "Ј": "J", "Ѕ": "S",
+  "а": "a", "е": "e", "о": "o", "р": "p", "с": "c", "у": "y", "х": "x", "і": "i",
+  "ј": "j", "ѕ": "s",
+  // Fullwidth
+  "Ｒ": "R", "Ｐ": "P", "Ｉ": "I", "Ｘ": "X", "０": "0", "１": "1", "２": "2", "３": "3",
+  "４": "4", "５": "5", "６": "6", "７": "7", "８": "8", "９": "9",
+};
+
+/** Converte caracteres especiais de fontes bancárias para ASCII padrão. */
+export function normalizeHomoglyphs(input: string): string {
+  return (input ?? "").replace(
+    /[\u0370-\u03ff\u0400-\u04ff\uff10-\uff19\uff21-\uff3a\uff41-\uff5a]/g,
+    (char) => HOMOGLYPHS[char] ?? char,
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Regras de PII
+// ---------------------------------------------------------------------------
 
 /**
  * PII Redaction Engine — executado 100% no navegador, antes de qualquer
@@ -23,14 +62,32 @@ type Rule = {
  */
 const RULES: Rule[] = [
   {
+    type: "Linha digitável / boleto",
+    // Linha digitável formatada (47 dígitos em grupos) ou código de barras puro.
+    pattern:
+      /\b(?:\d{5}[.\s]?\d{5}\s+\d{5}[.\s]?\d{6}\s+\d{5}[.\s]?\d{6}\s+\d\s+\d{14}|\d{44,48})\b/g,
+    replacement: "[BOLETO REMOVIDO]",
+  },
+  {
     type: "Cartão de crédito",
     pattern: /\b(?:\d[ -]?){13,19}\b/g,
     replacement: "[CARTAO REMOVIDO]",
   },
   {
-    type: "Linha digitável / código de barras",
-    pattern: /\b\d{44,48}\b/g,
-    replacement: "[CODIGO_BARRAS_REMOVIDO]",
+    type: "Cartão mascarado",
+    pattern: /\b\d{4}(?:[.\s-]?[Xx*]{4}){2}[.\s-]?\d{4}\b/g,
+    replacement: "[CARTAO REMOVIDO]",
+  },
+  {
+    type: "Cartão mascarado",
+    pattern: /\*{4,}\s*\d{2,4}\b/g,
+    replacement: "[CARTAO REMOVIDO]",
+  },
+  {
+    type: "Raiz de CNPJ de MEI",
+    // "MP*35463560 PADARIA" → mantém o nome comercial e remove o identificador.
+    pattern: /\b([A-Z0-9]{2,6})\*[0-9]{8,14}\b/g,
+    replacement: "$1",
   },
   {
     type: "CNPJ",
@@ -113,20 +170,176 @@ const RULES: Rule[] = [
   },
 ];
 
+// ---------------------------------------------------------------------------
+// Redação dinâmica do titular e de terceiros
+// ---------------------------------------------------------------------------
+
+const COMPANY_HINTS =
+  /\b(?:ltda|s\.?\s?a\.?|me|epp|eireli|mei|com[eé]rcio|mercado|loja|restaurante|farmacia|farm[aá]cia|posto|supermercado|magazine|americanas|shopee|ifood|uber|99|empresa|servi[cç]os|hotel|pousada|combust[ií]vel|auto\s?posto|banco|financeira|seguros|telecom|energia|saneamento)\b/i;
+
+const HEADER_BLOCKLIST =
+  /extrato|fatura|holerite|demonstrativo|recibo|comprovante|contrato|boleto|nota fiscal|conta corrente|cart[aã]o|ag[eê]ncia|banco|per[ií]odo|vencimento|fechamento|emiss[aã]o|saldo|limite|total|pagamento|resumo|movimenta[cç][aã]o|cliente|titular|cnpj|cpf/i;
+
+const PERSON_WORDS = /^[\p{L}][\p{L}'’. -]{3,70}$/u;
+
+function looksLikePersonName(value: string) {
+  const trimmed = value.trim().replace(/\s{2,}/g, " ");
+  if (!PERSON_WORDS.test(trimmed)) return false;
+  if (/\d/.test(trimmed)) return false;
+  const words = trimmed.split(/\s+/);
+  if (words.length < 2 || words.length > 6) return false;
+  return words.every(
+    (word) =>
+      /^(?:de|da|do|dos|das|e)$/i.test(word) ||
+      /^[\p{Lu}][\p{L}'’.-]*$/u.test(word),
+  );
+}
+
+/**
+ * Detecta o nome completo do titular no topo do documento, com ou sem rótulo.
+ * Executado apenas localmente; o nome nunca é enviado.
+ */
+export function detectHolderName(text: string): string | null {
+  const lines = (text ?? "")
+    .split(/\r?\n/)
+    .map((line) => line.replace(/\s+/g, " ").trim())
+    .filter(Boolean)
+    .slice(0, 20);
+
+  for (const line of lines) {
+    const labeled = line.match(
+      /(?:titular|cliente|correntista|portador|nome(?:\s+do\s+titular)?)\s*:?\s*([\p{L}'’. -]{5,70})/iu,
+    );
+    if (!labeled) continue;
+    const candidate = labeled[1].trim();
+    if (looksLikePersonName(candidate) && !COMPANY_HINTS.test(candidate)) return candidate;
+  }
+
+  for (const line of lines) {
+    if (HEADER_BLOCKLIST.test(line)) continue;
+    if (COMPANY_HINTS.test(line)) continue;
+    if (!looksLikePersonName(line)) continue;
+    return line;
+  }
+
+  return null;
+}
+
+function escapeRegExp(value: string) {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+export function redactHolderName(
+  input: string,
+  holderName: string | null | undefined,
+): { text: string; count: number } {
+  if (!holderName || holderName.trim().length < 5) return { text: input, count: 0 };
+  const pattern = new RegExp(
+    escapeRegExp(holderName.trim()).replace(/\s+/g, "\\s+"),
+    "gi",
+  );
+  const matches = input.match(pattern);
+  if (!matches?.length) return { text: input, count: 0 };
+  return { text: input.replace(pattern, "[TITULAR REMOVIDO]"), count: matches.length };
+}
+
+/** Executa uma transformação somente fora dos marcadores `[...]`. */
+function mapOutsideMarkers(text: string, transform: (segment: string) => string) {
+  return text
+    .split(/(\[[^\]]+\])/g)
+    .map((segment) =>
+      segment.startsWith("[") && segment.endsWith("]") ? segment : transform(segment),
+    )
+    .join("");
+}
+
+const PERSON_TITLE_CASE =
+  /\b[\p{Lu}][\p{Ll}]+(?:\s+(?:[\p{Lu}][\p{Ll}]+|de|da|do|dos|das|e)){1,4}\b/gu;
+const PERSON_UPPER_CASE =
+  /\b[\p{Lu}]{2,}(?:\s+(?:DE|DA|DO|DOS|DAS|E)\s+[\p{Lu}]{2,}|\s+[\p{Lu}]{2,}){1,4}\b/gu;
+
+/**
+ * Em Pix/TED, mascara nomes de pessoas físicas e preserva empresas/comércios
+ * (LTDA, S.A., ME, EPP e redes conhecidas), que são úteis para categorização
+ * e reembolso corporativo.
+ */
+export function redactTransferCounterparty(input: string): { text: string; count: number } {
+  const match = input.match(
+    /^((?:PIX|TED|DOC|TRANSFER[EÊ]NCIA)(?:\s+(?:ENVIADO|ENVIADA|RECEBIDO|RECEBIDA|AGENDADO|AGENDADA))?)(?:\s+(?:DE|DO|DA|PARA|A|AO))?\s+(.+)$/i,
+  );
+  if (!match) return { text: input, count: 0 };
+
+  const prefix = match[1];
+  const rest = match[2];
+  if (COMPANY_HINTS.test(rest)) return { text: input, count: 0 };
+
+  let count = 0;
+  const masked = mapOutsideMarkers(rest, (segment) =>
+    segment
+      .replace(PERSON_TITLE_CASE, () => {
+        count += 1;
+        return "[PESSOA REMOVIDA]";
+      })
+      .replace(PERSON_UPPER_CASE, () => {
+        count += 1;
+        return "[PESSOA REMOVIDA]";
+      }),
+  );
+
+  if (count === 0) return { text: input, count: 0 };
+  return { text: `${prefix} ${masked}`.replace(/\s{2,}/g, " ").trim(), count };
+}
+
+// ---------------------------------------------------------------------------
+// API principal
+// ---------------------------------------------------------------------------
+
 function countMatches(text: string, pattern: RegExp) {
   const matches = text.match(pattern);
   return matches ? matches.length : 0;
 }
 
-export function redactPII(input: string): RedactionResult {
-  let text = input ?? "";
+export function redactPII(input: string, options?: SanitizeOptions): RedactionResult {
+  return applyRedaction(input, options, 120);
+}
+
+/**
+ * Sanitização de texto longo (documento inteiro) antes de qualquer chamada
+ * externa — por exemplo, o smart-parse com LLM. Não trunca em 120 caracteres.
+ */
+export function redactDocumentText(input: string, options?: SanitizeOptions): RedactionResult {
+  return applyRedaction(input, options, null);
+}
+
+function applyRedaction(
+  input: string,
+  options: SanitizeOptions | undefined,
+  maxLength: number | null,
+): RedactionResult {
+  let text = normalizeHomoglyphs(input ?? "");
   const findings: RedactionFinding[] = [];
+
+  if (options?.holderName) {
+    const holder = redactHolderName(text, options.holderName);
+    if (holder.count > 0) {
+      findings.push({ type: "Titular do documento", count: holder.count });
+      text = holder.text;
+    }
+  }
 
   for (const rule of RULES) {
     const count = countMatches(text, rule.pattern);
     if (count > 0) {
       findings.push({ type: rule.type, count });
       text = text.replace(rule.pattern, rule.replacement);
+    }
+  }
+
+  if (options?.transactionContext) {
+    const counterparty = redactTransferCounterparty(text);
+    if (counterparty.count > 0) {
+      findings.push({ type: "Terceiro em transferência", count: counterparty.count });
+      text = counterparty.text;
     }
   }
 
@@ -140,32 +353,41 @@ export function redactPII(input: string): RedactionResult {
   text = text
     .replace(/\s{2,}/g, " ")
     .replace(/^[\s\-–—|,;]+|[\s\-–—|,;]+$/g, "")
-    .slice(0, 120)
     .trim();
+
+  if (maxLength !== null) text = text.slice(0, maxLength);
 
   return { text, findings, hadPII: findings.length > 0 };
 }
 
+const TRANSFER_OR_COMPANY_WORDS =
+  /\b(?:PIX|TED|DOC|TRANSFER[EÊ]NCIA|ENVIADO|ENVIADA|RECEBIDO|RECEBIDA|AGENDADO|AGENDADA|PARA|LTDA|ME|EPP|EIRELI|S\.?\s?A\.?|MERCADO|LOJA|HOTEL|POSTO|RESTAURANTE|FARMACIA|FARM[AÁ]CIA|SUPERMERCADO|COMERCIO|COM[EÉ]RCIO)\b/i;
+
 export function redactParticipantFields(text: string) {
   // Nomes completos em caixa alta com partícula (ex.: "FULANO DE TAL") ou
-  // sequências muito longas (5+ palavras), preservando descrições comerciais.
-  return text
-    .replace(
-      /\b[A-ZÀ-Ú]{2,}(?:\s+(?:DE|DA|DO|DOS|DAS)\s+[A-ZÀ-Ú]{2,})+(?:\s+[A-ZÀ-Ú]{2,}){0,2}\b/g,
-      "[NOME REMOVIDO]",
-    )
-    .replace(/\b(?:[A-ZÀ-Ú]{2,}\s+){4,}[A-ZÀ-Ú]{2,}\b/g, "[NOME REMOVIDO]");
+  // sequências muito longas (5+ palavras), preservando descrições comerciais
+  // e transferências para empresas.
+  return mapOutsideMarkers(text, (segment) =>
+    segment
+      .replace(
+        /\b[A-ZÀ-Ú]{2,}(?:\s+(?:DE|DA|DO|DOS|DAS)\s+[A-ZÀ-Ú]{2,})+(?:\s+[A-ZÀ-Ú]{2,}){0,2}\b/g,
+        "[NOME REMOVIDO]",
+      )
+      .replace(/\b(?:[A-ZÀ-Ú]{2,}\s+){4,}[A-ZÀ-Ú]{2,}\b/g, (match) =>
+        TRANSFER_OR_COMPANY_WORDS.test(match) ? match : "[NOME REMOVIDO]",
+      ),
+  );
 }
 
 export function isProbablySafe(text: string) {
-  const normalized = normalizeText(text);
-  return !/(\d{11}|\d{14}|@|cpf|cnpj|agencia|conta corrente|cartao|pis|matricula|contrato|iban)/.test(
+  const normalized = normalizeText(normalizeHomoglyphs(text));
+  return !/(\d{11}|\d{14}|@|cpf|cnpj|agencia|conta corrente|cartao|boleto|pis|matricula|contrato|iban)/.test(
     normalized,
   );
 }
 
-export function sanitizeDescription(input: string): RedactionResult {
-  const pass1 = redactPII(input);
+export function sanitizeDescription(input: string, options?: SanitizeOptions): RedactionResult {
+  const pass1 = redactPII(input, options);
   const pass2 = redactParticipantFields(pass1.text);
   return { ...pass1, text: pass2.replace(/\s{2,}/g, " ").trim().slice(0, 120) };
 }

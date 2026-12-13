@@ -6,12 +6,14 @@ import { sanitizeDescription } from "@/lib/sanitizer";
 import { fingerprint } from "@/lib/crypto";
 import {
   addAuditLog,
+  createDebt,
   createImportBatch,
   createTransaction,
   getCategories,
   getDebts,
   getMerchantRules,
   getTransactions,
+  updateDebt,
   upsertMerchantRule,
 } from "@/lib/repository";
 import { firstError, importBatchSchema } from "@/lib/validators";
@@ -57,8 +59,50 @@ export async function POST(request: Request) {
   let imported = 0;
   let skipped = 0;
   let reconciled = 0;
+  let contractsSaved = 0;
   const learned = new Map<string, { slug: string; reimbursable: boolean }>();
   const errors: string[] = [];
+
+  // Contratos importados (financiamento/empréstimo) confirmados na revisão.
+  const contractInputs = parsed.data.contracts ?? [];
+  const debtIds = new Set(debts.map((debt) => debt.id));
+  if (contractInputs.some((contract) => contract.mode === "UPDATE" && !debtIds.has(contract.debtId!))) {
+    return apiError(
+      "O contrato selecionado para atualização não pertence à sua conta.",
+      422,
+      "VALIDATION_ERROR",
+    );
+  }
+
+  for (const contract of contractInputs) {
+    try {
+      const payload = {
+        name: contract.name,
+        kind: contract.kind,
+        outstandingBalance: contract.outstandingBalance,
+        payoffBalance: contract.payoffBalance ?? null,
+        onTimeBalance: contract.onTimeBalance ?? null,
+        installmentAmount: contract.installmentAmount ?? null,
+        monthlyRate: contract.monthlyRate,
+        totalInstallments: contract.totalInstallments ?? null,
+        paidInstallments: contract.paidInstallments ?? 0,
+        creditLimit: contract.creditLimit ?? null,
+        amortizationSystem: contract.amortizationSystem ?? null,
+        cetMonthly: contract.cetMonthly ?? null,
+        cetAnnual: contract.cetAnnual ?? null,
+      };
+      if (contract.mode === "UPDATE") {
+        const updated = await updateDebt(auth.user.id, contract.debtId!, payload);
+        if (updated) contractsSaved += 1;
+      } else {
+        await createDebt(auth.user.id, payload);
+        contractsSaved += 1;
+      }
+    } catch (error) {
+      errors.push("Falha ao salvar contrato importado.");
+      console.error("[import] contract", error);
+    }
+  }
 
   for (const [index, row] of parsed.data.rows.entries()) {
     const sanitized = sanitizeDescription(row.description);
@@ -138,7 +182,7 @@ export async function POST(request: Request) {
     });
   }
 
-  if (imported > 0) {
+  if (imported > 0 || contractsSaved > 0) {
     await createImportBatch(auth.user.id, {
       rows: imported,
       source: parsed.data.source,
@@ -155,6 +199,7 @@ export async function POST(request: Request) {
       imported,
       skipped,
       reconciled,
+      contractsSaved,
       source: parsed.data.source,
       documentType: parsed.data.documentType ?? null,
       rulesLearned: learned.size,
@@ -166,10 +211,13 @@ export async function POST(request: Request) {
     imported,
     skipped,
     reconciled,
+    contractsSaved,
     rulesLearned: learned.size,
     documentType: parsed.data.documentType ?? null,
     errors: errors.slice(0, 10),
-    message: `${imported} lançamento(s) importado(s), ${skipped} ignorado(s), ${reconciled} conciliado(s).`,
+    message: `${imported} lançamento(s) importado(s), ${skipped} ignorado(s), ${reconciled} conciliado(s)${
+      contractsSaved ? `, ${contractsSaved} contrato(s) salvo(s)` : ""
+    }.`,
   });
 }
 

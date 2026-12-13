@@ -92,7 +92,8 @@ são processados no navegador e apenas um payload sanitizado chega ao backend.
 | Autenticação | JWT com `jose`, bcryptjs custo 12, TOTP próprio |
 | Recuperação de senha | Códigos de recuperação (SHA-256) + TOTP, sem provedor de e-mail |
 | Dados remotos | AwesomeAPI (câmbio), BCB (Selic/CDI), SWR |
-| Parsers | Papaparse, `pdfjs-dist`, parser OFX próprio, `tesseract.js` (OCR) |
+| Parsers | Papaparse, SheetJS (`xlsx`), `pdfjs-dist` espacial, parser OFX próprio, `tesseract.js` (OCR) |
+| IA | Gemini 2.5 Flash (`@google/genai`, opcional via `GEMINI_API_KEY`) |
 | Deploy | Vercel + GitHub Actions |
 
 ## 3. Arquitetura
@@ -358,22 +359,29 @@ O motor em `src/lib/sanitizer.ts` aplica expressões regulares antes de qualquer
 
 | Dado | Estratégia |
 | --- | --- |
+| Homoglyphs | letras gregas/cirílicas e fullwidth de fontes bancárias → ASCII (`ΡIX` → `PIX`) |
 | CPF | `\d{3}\.?\d{3}\.?\d{3}-?\d{2}` → `[CPF REMOVIDO]` |
 | CNPJ | `\d{2}\.?\d{3}\.?\d{3}/?\d{4}-?\d{2}` → `[CNPJ REMOVIDO]` |
+| Raiz de CNPJ de MEI | `MP*35463560` → `MP` (mantém o nome comercial) |
 | Cartão | 13–19 dígitos com separadores → `[CARTAO REMOVIDO]` |
+| Cartão mascarado | `4831.XXXX.XXXX.2688` e `**** 2688` → `[CARTAO REMOVIDO]` |
+| Linha digitável / boleto | 44–48 dígitos ou linha formatada de 47 → `[BOLETO REMOVIDO]` |
 | Agência/Conta | rótulos `ag`, `agência`, `conta`, `c/c` + dígitos → `[AGENCIA/CONTA REMOVIDA]` |
 | IBAN | `[A-Z]{2}\d{2}[A-Z0-9]{11,30}` → `[IBAN REMOVIDO]` |
 | Pix | e-mail, telefone, CPF/CNPJ e chave aleatória (UUID) → `[CHAVE_PIX_REMOVIDA]` |
 | PIS/NIS/PASEP | `pis/nis/pasep` + `\d{3}\.?\d{5}\.?\d{2}-?\d` → `[PIS REMOVIDO]` |
 | Matrícula | `matrícula`/`mat.` + identificador → `[MATRICULA REMOVIDA]` |
 | Funcionário/titular | rótulo + nome capitalizado → `[NOME REMOVIDO]` |
+| Titular dinâmico | nome completo detectado no cabeçalho (com ou sem rótulo) → `[TITULAR REMOVIDO]` em todas as ocorrências |
+| Terceiros em Pix/TED | nomes de pessoas físicas → `[PESSOA REMOVIDA]`; empresas (`LTDA`, `S.A.`, `ME`, `EPP`, comércios) são preservadas |
 | Endereço | logradouro + número → `[ENDERECO REMOVIDO]` |
 | CEP/telefone | `\d{5}-?\d{3}` e `9?dddd-dddd` → `[CEP/TELEFONE REMOVIDO]` |
 | Contrato | `contrato`, `apólice`, `protocolo` + identificador → `[IDENTIFICADOR REMOVIDO]` |
 
-A ordem das regras importa: identificadores específicos (CPF, CNPJ, Pix/UUID, PIS, matrícula,
+A ordem das regras importa: identificadores específicos (boleto, CPF, CNPJ, Pix/UUID, PIS, matrícula,
 contrato) são aplicados **antes** da regra genérica de telefone, para que sequências longas não sejam
-capturadas pelo padrão de telefone.
+capturadas pelo padrão de telefone. O pipeline de documento também usa `redactDocumentText` (sem o
+limite de 120 caracteres) antes de qualquer chamada externa.
 
 ### Contrato do payload
 
@@ -420,20 +428,30 @@ re-sanitiza a descrição, recalcula o fingerprint e aplica a reconciliação an
 ### Pipeline de importação (client-side)
 
 ```text
-arquivo → parseFile / parseDocument
-        → (CSV | OFX | PDF pdfjs | OCR tesseract.js)
-        → parser especializado (bank/payslip/credit-card/financing/other)
-        → metadados numéricos agregados
-        → sanitização (sanitizeDescription)
-        → pré-visualização + reconciliação local
+arquivo → parseDocument
+        → (CSV/TSV | OFX | Excel SheetJS | PDF pdfjs espacial | OCR tesseract.js)
+        → adaptador do tipo de documento (DocumentAdapter)
+        → metadados numéricos agregados + lançamentos futuros separados
+        → sanitização (titular, terceiros, homoglyphs, PII)
+        → pré-visualização + reconciliação local + contratos
         → POST /api/import (payload limpo)
+        → (opcional) POST /api/import/smart-parse para classificação por IA
 ```
 
-- `src/lib/import/document.ts` orquestra extração + parser por `documentType`.
+- `src/lib/import/document.ts` orquestra extração + adaptador por `documentType`.
+- `src/lib/import/adapters.ts` define o contrato `DocumentAdapter` (id, tipo, pistas e parser) e o
+  registro extensível. Novos bancos/layouts entram como um novo adaptador.
+- `src/lib/import/layout.ts` reconstrói PDFs por coordenadas (X/Y), detecta 1 ou 2 colunas, une
+  transações quebradas em até 4 linhas, infere o ano de datas DD/MM pelo cabeçalho e separa
+  lançamentos futuros/agendados.
+- `src/lib/import/spreadsheet.ts` lê `.xlsx`, `.xls`, `.xlsm`, `.xlsb` e `.ods` via SheetJS, com
+  múltiplas abas, datas seriais, valores `(100,00)`/`100,00-`/`D`/`C` e cabeçalho abaixo de resumos.
 - `src/lib/import/reconcile.ts` detecta pagamento de fatura/parcela já cadastrada; o lançamento vira
   `TRANSFER` para não duplicar despesa.
 - `src/lib/import/ocr.ts` usa `tesseract.js` (`por+eng`) para imagens e PDFs escaneados, 100% no
-  navegador.
+  navegador, com limite configurável (padrão: 12 páginas).
+- `src/lib/import/smart-parse.ts` classifica o documento (`AI` ou `heuristic`) e devolve linhas
+  estruturadas; a IA só recebe texto já sanitizado.
 
 ## 8. Categorização automática
 
@@ -444,6 +462,8 @@ arquivo → parseFile / parseDocument
 5. Marca reembolso quando:
    - a descrição contém Uber/99/táxi **e**
    - a cidade extraída não pertence à RMSP; ou
+   - a categoria é refeição/alimentação/hospedagem/combustível e a cidade está fora da RMSP; ou
+   - a descrição indica serviço de viagem (hotel, pousada, posto, pedágio, passagem) fora da RMSP; ou
    - a regra do comerciante define `reimbursable=true`.
 
 ## 9. APIs
@@ -463,7 +483,8 @@ arquivo → parseFile / parseDocument
 | GET/POST | `/api/transactions` | Lista e cria lançamentos. |
 | PATCH/DELETE | `/api/transactions/[id]` | Atualiza e exclui. |
 | GET/POST | `/api/categories` | Lista e cria categorias. |
-| POST | `/api/import` | Recebe lote sanitizado multi-documento (`documentType`, `metadata`, `rows`) com reconciliação. |
+| POST | `/api/import` | Recebe lote sanitizado multi-documento (`documentType`, `metadata`, `contracts`, `rows`) com reconciliação e persistência de dívidas. |
+| POST | `/api/import/smart-parse` | Classifica texto/linhas sanitizados (`BANK_STATEMENT`, `PAYSLIP`, `CREDIT_CARD`, financiamentos ou `OTHER_EXPENSE`) via Gemini 2.5 Flash ou heurística. |
 | GET | `/api/refunds` | Cofre de reembolsos. |
 | GET/POST | `/api/merchant-rules` | Regras de categorização. |
 | GET | `/api/rates` | Câmbio USD/EUR. |
@@ -562,10 +583,12 @@ NEXT_PUBLIC_APP_URL=https://myplanejafinance.vercel.app
 DEMO_MODE=false
 UPSTASH_REDIS_REST_URL=    # opcional para rate limit distribuído
 UPSTASH_REDIS_REST_TOKEN=
+GEMINI_API_KEY=            # opcional: classificação por Gemini 2.5 Flash
 ```
 
 `assertProductionSecrets()` impede o boot em produção sem `AUTH_SECRET` e `ENCRYPTION_KEY`.
 Sem `DATABASE_URL`, a aplicação só inicia com `DEMO_MODE=true` (dados em memória).
+Sem `GEMINI_API_KEY`, o `smart-parse` usa o classificador heurístico universal (sem chamadas externas).
 
 ## 13. Deploy
 
@@ -632,12 +655,17 @@ push com um token que tenha o escopo `workflow` (`gh auth refresh -s workflow`).
 npm test
 ```
 
-A suíte cobre 76 casos em `tests/`: remoção de CPF/CNPJ/cartão/conta/endereço/PIS/matrícula/contrato e
-chave Pix aleatória, preservação de descrições comerciais, parsers de extrato/holerite/fatura/
-financiamento/outras despesas, reconciliação anti-duplicidade, classificador N1–N4 com spread vs. CDI e
-Avalanche, geração do parecer com e sem metadados importados, categorização por
-palavra-chave/regra/fallback, métricas do dashboard, parsing de valores, hash de códigos de recuperação,
-schemas Zod de cadastro, login, transações e importação, bloqueio de login com fake timers, geração de
+A suíte cobre 116 casos em `tests/` (15 arquivos): remoção de
+CPF/CNPJ/cartão/conta/endereço/PIS/matrícula/contrato/chave Pix aleatória, cartão mascarado, linha
+digitável de boleto, raiz de CNPJ de MEI, homoglyphs, titular dinâmico sem rótulo e terceiros em
+Pix/TED, preservação de descrições comerciais, parsers de extrato/holerite/fatura/financiamento/outras
+despesas, reconstrução espacial de PDFs (1 e 2 colunas, linhas quebradas, saldo diário, datas DD/MM
+com inferência de ano, lançamentos futuros), leitura de Excel multi-abas (`.xlsx`/`.xls`, datas
+seriais), classificação heurística multi-instituição, reconciliação anti-duplicidade, classificador
+N1-N4 com spread vs. CDI e Avalanche, geração do parecer com e sem metadados importados, persistência
+e atualização de contratos em `Debt`, categorização por palavra-chave/regra/fallback, reembolso fora
+da RMSP, métricas do dashboard, parsing de valores, hash de códigos de recuperação, schemas Zod de
+cadastro, login, transações, contratos e importação, bloqueio de login com fake timers, geração de
 10 códigos, uso único, TOTP com anti-replay e bloqueio das 3 últimas senhas.
 
 ### Playwright
@@ -684,14 +712,17 @@ páginas `/termos` e `/privacidade`.
 - Adicionar WebAuthn/passkeys.
 - OpenTelemetry + Sentry.
 - Suporte a múltiplas moedas e cartões.
-- Persistir dívidas importadas como `Debt` (hoje entram como `extraDebts` no parecer).
+- Integração Open Finance para importação automática.
 - Banco gerenciado (Neon/Supabase) com migrações versionadas.
 
 ## 17. Limitações conhecidas
 
-- O OCR é executado no navegador e depende da qualidade da imagem; PDFs escaneados usam as 8 primeiras
-  páginas por padrão.
+- O OCR é executado no navegador e depende da qualidade da imagem; PDFs escaneados usam as 12
+  primeiras páginas por padrão (configurável no wizard).
+- A reconstrução espacial cobre a maioria dos layouts de 1 e 2 colunas, mas PDFs com tabelas muito
+  irregulares podem exigir revisão manual.
 - O parser de financiamento depende de rótulos textuais reconhecíveis no contrato.
+- A classificação por IA depende de `GEMINI_API_KEY`; sem ela o fallback heurístico é usado.
 - Cotações e indicadores dependem de APIs públicas.
 - O modo demo não persiste dados.
 - Seed usa dados anonimizados de referência; não representa uma pessoa real.

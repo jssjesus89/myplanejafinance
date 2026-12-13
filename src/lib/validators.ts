@@ -131,6 +131,10 @@ export const importMetadataSchema = z
         reversed: metric,
         reimbursableTotal: metric,
         installmentCount: metric,
+        creditLimit: metric,
+        cetMonthly: metric,
+        cetAnnual: metric,
+        futureInstallmentsTotal: metric,
       })
       .strict()
       .optional(),
@@ -204,11 +208,54 @@ export const importRowSchema = z
   })
   .strict();
 
+export const debtKindSchema = z.enum([
+  "OVERDRAFT",
+  "VEHICLE",
+  "PAYROLL_LOAN",
+  "CREDIT_CARD",
+  "REAL_ESTATE",
+  "OTHER",
+]);
+
+/**
+ * Contrato detectado na importação (financiamento/empréstimo) que o usuário
+ * confirmou salvar ou atualizar na tabela Debt. Somente números e enums.
+ */
+export const importContractSchema = z
+  .object({
+    mode: z.enum(["CREATE", "UPDATE"]),
+    debtId: z.string().max(64).optional(),
+    name: z.string().trim().min(2).max(80),
+    kind: debtKindSchema,
+    outstandingBalance: z.coerce.number().min(0).max(1_000_000_000),
+    payoffBalance: metric,
+    onTimeBalance: metric,
+    installmentAmount: metric,
+    monthlyRate: z.coerce.number().min(0).max(1),
+    totalInstallments: z.coerce.number().int().min(1).max(600).nullable().optional(),
+    paidInstallments: z.coerce.number().int().min(0).max(600).optional(),
+    creditLimit: metric,
+    amortizationSystem: z.enum(["PRICE", "SAC"]).nullable().optional(),
+    cetMonthly: z.coerce.number().min(0).max(1).nullable().optional(),
+    cetAnnual: z.coerce.number().min(0).max(10).nullable().optional(),
+  })
+  .strict()
+  .superRefine((data, ctx) => {
+    if (data.mode === "UPDATE" && !data.debtId) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["debtId"],
+        message: "Informe o contrato que será atualizado.",
+      });
+    }
+  });
+
 export const importBatchSchema = z
   .object({
     source: z.enum(["CSV", "OFX", "PDF", "IMAGE"]),
     documentType: importDocumentTypeSchema.optional(),
     metadata: importMetadataSchema.optional(),
+    contracts: z.array(importContractSchema).max(20).optional(),
     rows: z.array(importRowSchema).min(1).max(500),
   })
   .strict();

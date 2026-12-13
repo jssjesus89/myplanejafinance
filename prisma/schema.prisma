@@ -206,6 +206,9 @@ model Debt {
   totalInstallments  Int?
   paidInstallments   Int      @default(0)
   creditLimit        Decimal? @db.Decimal(14, 2)
+  amortizationSystem String? // PRICE | SAC
+  cetMonthly         Decimal? @db.Decimal(7, 6)
+  cetAnnual          Decimal? @db.Decimal(9, 6)
   isActive           Boolean  @default(true)
   createdAt          DateTime @default(now())
   updatedAt          DateTime @updatedAt

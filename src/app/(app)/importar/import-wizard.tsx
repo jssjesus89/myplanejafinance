@@ -6,6 +6,7 @@ import { useRouter } from "next/navigation";
 import {
   ArrowRight,
   Banknote,
+  CalendarClock,
   CheckCircle2,
   CreditCard,
   FileImage,
@@ -13,12 +14,14 @@ import {
   FileText,
   Car,
   Home,
+  Layers,
   Link2,
   Loader2,
   LockKeyhole,
   ReceiptText,
   ScanLine,
   ShieldCheck,
+  Sparkles,
   Trash2,
   UploadCloud,
   Wallet,
@@ -28,10 +31,10 @@ import { Alert } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import { Select } from "@/components/ui/input";
+import { Input, Select } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
 import { ApiError, postJson } from "@/lib/client";
-import { mergeFindings, sanitizeDescription, type RedactionFinding } from "@/lib/sanitizer";
+import { detectHolderName, mergeFindings, sanitizeDescription, type RedactionFinding } from "@/lib/sanitizer";
 import { categorize } from "@/lib/categorizer";
 import { parseDocument } from "@/lib/import/document";
 import { DOCUMENT_TYPE_HINTS, DOCUMENT_TYPE_LABELS } from "@/lib/import/types";
@@ -41,6 +44,7 @@ import type { DocumentMetadata } from "@/lib/import/types";
 import type {
   Category,
   Debt,
+  DebtKind,
   ImportDocumentType,
   ImportSource,
   ReconciliationKind,
@@ -56,9 +60,22 @@ type ImportResult = {
   imported: number;
   skipped: number;
   reconciled: number;
+  contractsSaved?: number;
   rulesLearned: number;
   message: string;
   errors?: string[];
+};
+
+type ContractDraft = {
+  mode: "NONE" | "CREATE" | "UPDATE";
+  debtId: string;
+  name: string;
+  kind: DebtKind;
+};
+
+const FINANCING_DEBT_KIND: Partial<Record<ImportDocumentType, DebtKind>> = {
+  FINANCING_VEHICLE: "VEHICLE",
+  FINANCING_REAL_ESTATE: "REAL_ESTATE",
 };
 
 const DOCUMENT_ICONS: Record<ImportDocumentType, React.ComponentType<{ className?: string }>> = {
@@ -108,7 +125,23 @@ export function ImportWizard({
   const [documentType, setDocumentType] = React.useState<ImportDocumentType>("BANK_STATEMENT");
   const [source, setSource] = React.useState<Exclude<ImportSource, "MANUAL">>("CSV");
   const [rows, setRows] = React.useState<SanitizedRow[]>([]);
+  const [futureRows, setFutureRows] = React.useState<SanitizedRow[]>([]);
   const [metadata, setMetadata] = React.useState<DocumentMetadata | null>(null);
+  const [detection, setDetection] = React.useState<{
+    documentType: ImportDocumentType;
+    confidence: number;
+  } | null>(null);
+  const [sheets, setSheets] = React.useState<Array<{ name: string; rowCount: number }>>([]);
+  const [selectedSheets, setSelectedSheets] = React.useState<string[]>([]);
+  const [ocrPageLimit, setOcrPageLimit] = React.useState(12);
+  const [pendingFile, setPendingFile] = React.useState<File | null>(null);
+  const [contract, setContract] = React.useState<ContractDraft>({
+    mode: "NONE",
+    debtId: "",
+    name: "",
+    kind: "OTHER",
+  });
+  const [batchCategory, setBatchCategory] = React.useState("");
   const [findings, setFindings] = React.useState<RedactionFinding[]>([]);
   const [piiRows, setPiiRows] = React.useState(0);
   const [warnings, setWarnings] = React.useState<string[]>([]);
@@ -124,7 +157,14 @@ export function ImportWizard({
   const reset = () => {
     setFileInfo(null);
     setRows([]);
+    setFutureRows([]);
     setMetadata(null);
+    setDetection(null);
+    setSheets([]);
+    setSelectedSheets([]);
+    setPendingFile(null);
+    setContract({ mode: "NONE", debtId: "", name: "", kind: "OTHER" });
+    setBatchCategory("");
     setFindings([]);
     setPiiRows(0);
     setWarnings([]);
@@ -134,73 +174,107 @@ export function ImportWizard({
     if (inputRef.current) inputRef.current.value = "";
   };
 
-  const processFile = async (file: File) => {
+  const processFile = async (file: File, sheetSelection?: string[]) => {
     setError(null);
     setResult(null);
     setParsing(true);
     setFileInfo({ name: file.name, size: file.size });
+    setPendingFile(file);
     setOcrProgress(null);
 
     try {
       const parsed = await parseDocument(file, documentType, {
+        selectedSheets: sheetSelection,
+        ocrPageLimit,
         onProgress: (message, progress) =>
           setOcrProgress({ message, progress: Math.round(progress * 100) }),
       });
       setSource(parsed.source);
       setWarnings(parsed.warnings);
       setMetadata(parsed.metadata);
+      setDetection({
+        documentType: parsed.detection.documentType,
+        confidence: parsed.detection.confidence,
+      });
+      setSheets(parsed.sheets ?? []);
+      setSelectedSheets(sheetSelection ?? parsed.sheets?.map((sheet) => sheet.name) ?? []);
 
-      const redactionResults = [];
+      const holderName = detectHolderName(parsed.text ?? "");
+      const redactionResults: Array<ReturnType<typeof sanitizeDescription>> = [];
       const seen = new Set<string>();
       const sanitizedRows: SanitizedRow[] = [];
       let rowsWithPii = 0;
 
-      for (const raw of parsed.rows) {
-        const redaction = sanitizeDescription(raw.description);
-        redactionResults.push(redaction);
-        if (redaction.hadPII) rowsWithPii += 1;
-        if (!redaction.text) continue;
+      const sanitizeRows = (rawRows: typeof parsed.rows, allowReconciliation: boolean) => {
+        const output: SanitizedRow[] = [];
+        for (const raw of rawRows) {
+          const redaction = sanitizeDescription(raw.description, {
+            holderName,
+            transactionContext: true,
+          });
+          redactionResults.push(redaction);
+          if (redaction.hadPII) rowsWithPii += 1;
+          if (!redaction.text) continue;
 
-        const key = `${raw.date}|${raw.amount.toFixed(2)}|${redaction.text.toLowerCase()}`;
-        if (seen.has(key)) continue;
-        seen.add(key);
+          const key = `${raw.date}|${raw.amount.toFixed(2)}|${redaction.text.toLowerCase()}`;
+          if (seen.has(key)) continue;
+          seen.add(key);
 
-        const installment = extractInstallment(raw.description);
-        const categorization = categorize({
-          description: redaction.text,
-          amount: raw.amount,
-          merchantRules,
-        });
-        const reconciliation =
-          raw.kind === "PAYMENT" || raw.kind === "TRANSFER"
-            ? null
-            : detectReconciliation({ description: redaction.text, amount: raw.amount }, debts);
-        const type = reconciliation
-          ? "TRANSFER"
-          : transactionTypeFor(documentType, raw.direction, redaction.text);
+          const installment = extractInstallment(raw.description);
+          const categorization = categorize({
+            description: redaction.text,
+            amount: raw.amount,
+            merchantRules,
+          });
+          const reconciliation =
+            !allowReconciliation || raw.kind === "PAYMENT" || raw.kind === "TRANSFER"
+              ? null
+              : detectReconciliation({ description: redaction.text, amount: raw.amount }, debts);
+          const type = reconciliation
+            ? "TRANSFER"
+            : transactionTypeFor(documentType, raw.direction, redaction.text);
 
-        sanitizedRows.push({
-          date: raw.date,
-          description: redaction.text,
-          amount: raw.amount,
-          type,
-          installmentCurrent: installment.current,
-          installmentTotal: installment.total,
-          categorySlug:
-            type === "INCOME" &&
-            /salario|provento|adiantamento|folha|vencimento/.test(redaction.text.toLowerCase()) &&
-            categories.some((category) => category.slug === "salario")
-              ? "salario"
-              : categorization.categorySlug,
-          categoryName: categorization.categoryName,
-          isReimbursable: type === "EXPENSE" ? categorization.isReimbursable : false,
-          source: parsed.source,
-          reconciliationKind: (reconciliation?.kind ?? null) as ReconciliationKind | null,
-          reconciliationLabel: reconciliation?.label ?? null,
+          output.push({
+            date: raw.date,
+            description: redaction.text,
+            amount: raw.amount,
+            type,
+            installmentCurrent: installment.current,
+            installmentTotal: installment.total,
+            categorySlug:
+              type === "INCOME" &&
+              /salario|provento|adiantamento|folha|vencimento/.test(redaction.text.toLowerCase()) &&
+              categories.some((category) => category.slug === "salario")
+                ? "salario"
+                : categorization.categorySlug,
+            categoryName: categorization.categoryName,
+            isReimbursable: type === "EXPENSE" ? categorization.isReimbursable : false,
+            source: parsed.source,
+            reconciliationKind: (reconciliation?.kind ?? null) as ReconciliationKind | null,
+            reconciliationLabel: reconciliation?.label ?? null,
+          });
+        }
+        return output;
+      };
+
+      sanitizedRows.push(...sanitizeRows(parsed.rows, true));
+      const sanitizedFuture = sanitizeRows(parsed.futureRows ?? [], false);
+
+      const financingKind = FINANCING_DEBT_KIND[documentType];
+      if (financingKind && parsed.metadata.financing) {
+        setContract({
+          mode: "NONE",
+          debtId: "",
+          name:
+            documentType === "FINANCING_REAL_ESTATE"
+              ? "Financiamento imobiliário importado"
+              : "Financiamento de veículo importado",
+          kind: financingKind,
         });
       }
 
       setRows(sanitizedRows);
+      setFutureRows(sanitizedFuture);
       setFindings(mergeFindings(redactionResults));
       setPiiRows(rowsWithPii);
 
@@ -213,6 +287,7 @@ export function ImportWizard({
     } catch (err) {
       setError(err instanceof Error ? err.message : "Não foi possível ler o arquivo.");
       setRows([]);
+      setFutureRows([]);
       setMetadata(null);
     } finally {
       setParsing(false);
@@ -231,13 +306,43 @@ export function ImportWizard({
     setRows((list) => list.map((row, i) => (i === index ? { ...row, ...patch } : row)));
   };
 
+  const applyBatchCategory = () => {
+    if (!batchCategory) return;
+    setRows((list) =>
+      list.map((row) =>
+        row.type === "EXPENSE" || row.type === "INCOME"
+          ? {
+              ...row,
+              categorySlug: batchCategory,
+              categoryName: categories.find((category) => category.slug === batchCategory)?.name,
+            }
+          : row,
+      ),
+    );
+  };
+
+  const applyBatchReimbursable = (value: boolean) => {
+    setRows((list) =>
+      list.map((row) => (row.type === "EXPENSE" ? { ...row, isReimbursable: value } : row)),
+    );
+  };
+
   const submit = async () => {
     if (!rows.length) return;
     setSending(true);
     setError(null);
 
+    const financing = metadata?.financing;
+    if (contract.mode !== "NONE" && (!financing || !(financing.payoffBalance ?? 0) || !contract.name.trim())) {
+      setError(
+        "Para salvar o contrato, informe o nome e garanta que o saldo presente foi identificado no documento.",
+      );
+      setSending(false);
+      return;
+    }
+
     // Payload mínimo: nenhum nome de arquivo, CPF, conta, cartão ou texto bruto.
-    const payload = {
+    const payload: Record<string, unknown> = {
       source,
       documentType,
       metadata: metadata ? metadataPayload(metadata) : undefined,
@@ -255,10 +360,32 @@ export function ImportWizard({
       })),
     };
 
+    if (contract.mode !== "NONE" && financing) {
+      payload.contracts = [
+        {
+          mode: contract.mode,
+          debtId: contract.mode === "UPDATE" ? contract.debtId : undefined,
+          name: contract.name.trim(),
+          kind: contract.kind,
+          outstandingBalance: financing.payoffBalance ?? financing.installment ?? 0,
+          payoffBalance: financing.payoffBalance,
+          onTimeBalance: financing.onTimeBalance,
+          installmentAmount: financing.installment,
+          monthlyRate: financing.cetMonthly ?? financing.monthlyRate ?? 0,
+          totalInstallments: financing.totalInstallments,
+          paidInstallments: financing.paidInstallments ?? 0,
+          amortizationSystem: financing.system,
+          cetMonthly: financing.cetMonthly,
+          cetAnnual: financing.cetAnnual,
+        },
+      ];
+    }
+
     try {
       const data = await postJson<ImportResult>("/api/import", payload);
       setResult(data);
       setRows([]);
+      setFutureRows([]);
       setMetadata(null);
       router.refresh();
     } catch (err) {
@@ -321,13 +448,100 @@ export function ImportWizard({
           </Select>
           <div className="flex flex-wrap gap-2 text-[10px] text-muted-foreground">
             <Badge variant="outline">CSV</Badge>
+            <Badge variant="outline">TSV</Badge>
             <Badge variant="outline">OFX</Badge>
+            <Badge variant="outline">Excel (XLSX/XLS/XLSM/XLSB/ODS)</Badge>
             <Badge variant="outline">PDF textual</Badge>
             <Badge variant="outline">PDF escaneado (OCR)</Badge>
             <Badge variant="outline">Imagem (OCR)</Badge>
           </div>
+          <div className="sm:col-span-2 flex flex-col gap-2 rounded-xl border bg-muted/20 p-3 sm:flex-row sm:items-center sm:justify-between">
+            <label className="flex items-center gap-2 text-[11px] text-muted-foreground">
+              <ScanLine className="size-3.5" />
+              Limite de páginas do OCR local
+              <Input
+                type="number"
+                min={1}
+                max={60}
+                value={ocrPageLimit}
+                onChange={(event) =>
+                  setOcrPageLimit(Math.max(1, Math.min(60, Number(event.target.value) || 12)))
+                }
+                className="h-8 w-20 text-xs"
+                aria-label="Limite de páginas do OCR"
+              />
+            </label>
+            {detection && detection.documentType !== documentType ? (
+              <Button
+                variant="outline"
+                size="sm"
+                className="h-8 text-[11px]"
+                onClick={() => {
+                  setDocumentType(detection.documentType);
+                  if (pendingFile) void processFile(pendingFile);
+                }}
+              >
+                <Sparkles className="size-3.5" />
+                Sugestão automática: {DOCUMENT_TYPE_LABELS[detection.documentType]} (
+                {Math.round(detection.confidence * 100)}%)
+              </Button>
+            ) : detection ? (
+              <span className="inline-flex items-center gap-1.5 text-[11px] text-emerald-600 dark:text-emerald-400">
+                <Sparkles className="size-3.5" /> Tipo confirmado pela heurística (
+                {Math.round(detection.confidence * 100)}%)
+              </span>
+            ) : null}
+          </div>
         </CardContent>
       </Card>
+
+      {sheets.length > 1 ? (
+        <Card>
+          <CardHeader className="pb-3">
+            <CardTitle className="flex items-center gap-2 text-base">
+              <Layers className="size-4 text-primary" /> Abas da planilha
+            </CardTitle>
+            <CardDescription>
+              {sheets.length} aba(s) não vazia(s). Selecione as que deseja importar.
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-3">
+            <div className="flex flex-wrap gap-2">
+              {sheets.map((sheet) => {
+                const active = selectedSheets.includes(sheet.name);
+                return (
+                  <button
+                    key={sheet.name}
+                    type="button"
+                    onClick={() =>
+                      setSelectedSheets((list) =>
+                        active ? list.filter((name) => name !== sheet.name) : [...list, sheet.name],
+                      )
+                    }
+                    className={cn(
+                      "rounded-full border px-3 py-1.5 text-[11px] transition",
+                      active
+                        ? "border-primary bg-primary/10 text-primary"
+                        : "border-border bg-background text-muted-foreground hover:border-primary/40",
+                    )}
+                  >
+                    {sheet.name} · {sheet.rowCount} linhas
+                  </button>
+                );
+              })}
+            </div>
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={!pendingFile || parsing || selectedSheets.length === 0}
+              onClick={() => pendingFile && void processFile(pendingFile, selectedSheets)}
+            >
+              {parsing ? <Loader2 className="size-3.5 animate-spin" /> : <Layers className="size-3.5" />}
+              Reprocessar abas selecionadas
+            </Button>
+          </CardContent>
+        </Card>
+      ) : null}
 
       {result ? (
         <Card className="border-emerald-500/30">
@@ -341,7 +555,8 @@ export function ImportWizard({
                 <p className="text-sm text-muted-foreground">{result.message}</p>
                 <p className="mt-1 text-[11px] text-muted-foreground">
                   {result.rulesLearned} regra(s) de aprendizado salva(s) · {result.reconciled}{" "}
-                  conciliação(ões) anti-duplicidade.
+                  conciliação(ões) anti-duplicidade · {result.contractsSaved ?? 0} contrato(s)
+                  salvo(s).
                 </p>
               </div>
             </div>
@@ -385,7 +600,8 @@ export function ImportWizard({
                     : `Arraste o documento (${DOCUMENT_TYPE_LABELS[documentType]}) aqui`}
                 </p>
                 <p className="mt-1 text-xs text-muted-foreground">
-                  ou clique para escolher · .csv, .ofx, .pdf, .png, .jpg · até 8 MB
+                  ou clique para escolher · .csv, .tsv, .ofx, .pdf, .xlsx, .xls, .ods, .png, .jpg ·
+                  até 8 MB
                 </p>
               </div>
               <div className="mt-1 flex flex-wrap items-center justify-center gap-2 text-[10px] text-muted-foreground">
@@ -409,7 +625,7 @@ export function ImportWizard({
                 ref={inputRef}
                 id="file-input"
                 type="file"
-                accept=".csv,.ofx,.pdf,.png,.jpg,.jpeg,.webp,text/csv,application/pdf,image/*"
+                accept=".csv,.tsv,.ofx,.pdf,.xlsx,.xls,.xlsm,.xlsb,.ods,.png,.jpg,.jpeg,.webp,text/csv,application/pdf,image/*"
                 className="sr-only"
                 onChange={(event) => {
                   const file = event.target.files?.[0];
@@ -503,6 +719,109 @@ export function ImportWizard({
                     {finding.type}: {finding.count}
                   </Badge>
                 ))}
+              </CardContent>
+            </Card>
+          ) : null}
+
+          <Card>
+            <CardHeader className="pb-3">
+              <CardTitle className="text-base">Edição em lote</CardTitle>
+              <CardDescription>
+                Aplique categoria ou reembolso a todas as despesas de uma vez.
+              </CardDescription>
+            </CardHeader>
+            <CardContent className="flex flex-wrap items-end gap-3">
+              <div className="min-w-[220px] flex-1">
+                <Select
+                  value={batchCategory}
+                  onChange={(event) => setBatchCategory(event.target.value)}
+                  aria-label="Categoria em lote"
+                >
+                  <option value="">Selecione uma categoria</option>
+                  {categories.map((category) => (
+                    <option key={category.id} value={category.slug}>
+                      {category.name}
+                    </option>
+                  ))}
+                </Select>
+              </div>
+              <Button variant="outline" onClick={applyBatchCategory} disabled={!batchCategory}>
+                Aplicar categoria
+              </Button>
+              <Button variant="outline" onClick={() => applyBatchReimbursable(true)}>
+                Marcar reembolsáveis
+              </Button>
+              <Button variant="ghost" onClick={() => applyBatchReimbursable(false)}>
+                Desmarcar
+              </Button>
+            </CardContent>
+          </Card>
+
+          {FINANCING_DEBT_KIND[documentType] && metadata?.financing ? (
+            <Card className="border-primary/30">
+              <CardHeader className="pb-3">
+                <CardTitle className="flex items-center gap-2 text-base">
+                  <ReceiptText className="size-4 text-primary" /> Contratos e saldos
+                </CardTitle>
+                <CardDescription>
+                  Salve o contrato identificado no documento para refletir no Dashboard, no
+                  classificador N1–N4 e no Parecer.
+                </CardDescription>
+              </CardHeader>
+              <CardContent className="space-y-3">
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <Select
+                    value={contract.mode}
+                    onChange={(event) =>
+                      setContract((current) => ({
+                        ...current,
+                        mode: event.target.value as ContractDraft["mode"],
+                      }))
+                    }
+                    aria-label="Ação do contrato"
+                  >
+                    <option value="NONE">Não salvar contrato agora</option>
+                    <option value="CREATE">Criar nova dívida</option>
+                    <option value="UPDATE">Atualizar contrato existente</option>
+                  </Select>
+                  {contract.mode !== "NONE" ? (
+                    <Input
+                      value={contract.name}
+                      onChange={(event) =>
+                        setContract((current) => ({ ...current, name: event.target.value }))
+                      }
+                      maxLength={80}
+                      aria-label="Nome do contrato"
+                      placeholder="Nome do contrato"
+                    />
+                  ) : null}
+                  {contract.mode === "UPDATE" ? (
+                    <Select
+                      value={contract.debtId}
+                      onChange={(event) =>
+                        setContract((current) => ({ ...current, debtId: event.target.value }))
+                      }
+                      aria-label="Contrato existente"
+                    >
+                      <option value="">Selecione o contrato</option>
+                      {debts.map((debt) => (
+                        <option key={debt.id} value={debt.id}>
+                          {debt.name}
+                        </option>
+                      ))}
+                    </Select>
+                  ) : null}
+                </div>
+                <p className="text-[11px] text-muted-foreground">
+                  Saldo presente: {formatBRL(metadata.financing.payoffBalance ?? 0)} · Parcela:{" "}
+                  {formatBRL(metadata.financing.installment ?? 0)} · CET:{" "}
+                  {formatRate(metadata.financing.cetMonthly ?? metadata.financing.monthlyRate ?? 0)} a.m.
+                </p>
+                {contract.mode !== "NONE" && !(metadata.financing.payoffBalance ?? 0) ? (
+                  <Alert variant="warning" title="Saldo presente não identificado">
+                    O contrato só pode ser salvo quando o documento informa o saldo de quitação.
+                  </Alert>
+                ) : null}
               </CardContent>
             </Card>
           ) : null}
@@ -610,6 +929,53 @@ export function ImportWizard({
               </div>
             </CardContent>
           </Card>
+
+          {futureRows.length > 0 ? (
+            <Card>
+              <CardHeader className="pb-3">
+                <CardTitle className="flex items-center gap-2 text-base">
+                  <CalendarClock className="size-4 text-amber-500" /> Lançamentos futuros / parcelas
+                </CardTitle>
+                <CardDescription>
+                  Saídas agendadas e compras das próximas faturas. Elas não entram como despesa
+                  efetivada; o saldo futuro comprometido já é considerado nos metadados.
+                </CardDescription>
+              </CardHeader>
+              <CardContent>
+                <div className="scroll-thin max-h-[280px] overflow-auto rounded-xl border">
+                  <table className="w-full min-w-[520px] text-left text-xs">
+                    <thead className="sticky top-0 bg-muted/90 backdrop-blur">
+                      <tr className="text-[10px] uppercase tracking-wider text-muted-foreground">
+                        <th className="px-3 py-2.5 font-medium">Data</th>
+                        <th className="px-3 py-2.5 font-medium">Descrição limpa</th>
+                        <th className="px-3 py-2.5 text-right font-medium">Valor</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {futureRows.map((row, index) => (
+                        <tr key={`future-${row.date}-${index}`} className="border-t">
+                          <td className="whitespace-nowrap px-3 py-2.5 text-muted-foreground">
+                            {row.date}
+                          </td>
+                          <td className="max-w-[300px] px-3 py-2.5">
+                            <p className="truncate font-medium">{row.description}</p>
+                            {row.installmentTotal ? (
+                              <p className="text-[10px] text-muted-foreground">
+                                parcela {row.installmentCurrent}/{row.installmentTotal}
+                              </p>
+                            ) : null}
+                          </td>
+                          <td className="whitespace-nowrap px-3 py-2.5 text-right font-semibold">
+                            {formatBRL(row.amount)}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </CardContent>
+            </Card>
+          ) : null}
 
           <div className="text-center">
             <Button asChild variant="ghost" size="sm">

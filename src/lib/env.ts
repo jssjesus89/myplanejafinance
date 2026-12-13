@@ -15,6 +15,7 @@ export const env = {
     rawUrl.includes("usuario:senha@host"),
   upstashUrl: process.env.UPSTASH_REDIS_REST_URL ?? "",
   upstashToken: process.env.UPSTASH_REDIS_REST_TOKEN ?? "",
+  geminiApiKey: process.env.GEMINI_API_KEY ?? "",
 };
 
 export function assertProductionSecrets() {

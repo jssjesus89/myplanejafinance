@@ -1,0 +1,400 @@
+/**
+ * Reconstrução espacial de PDFs (100% client-side).
+ *
+ * O `pdfjs-dist` entrega itens de texto soltos com coordenadas (x, y). Este
+ * módulo agrupa os itens em linhas visuais, detecta layouts de 1 ou 2 colunas
+ * lado a lado (faturas de cartão) e oferece utilitários de limpeza: fusão de
+ * transações quebradas em várias linhas, inferência de ano em datas DD/MM,
+ * descarte de saldo diário e de blocos legais, e separação de lançamentos
+ * futuros/agendados.
+ */
+
+export type PdfTextItem = {
+  str: string;
+  /** Coordenada X (origem do item). */
+  x: number;
+  /** Coordenada Y (base do item). */
+  y: number;
+  width?: number;
+  height?: number;
+};
+
+export type LayoutEntry = {
+  text: string;
+  y: number;
+  x: number;
+  column: 0 | 1;
+};
+
+export type DocumentLayout = {
+  columns: 1 | 2;
+  lines: string[];
+  entries: LayoutEntry[];
+};
+
+type Row = { y: number; items: PdfTextItem[] };
+
+const DEFAULT_TOLERANCE = 3;
+
+export function groupItemsIntoRows(
+  items: PdfTextItem[],
+  tolerance = DEFAULT_TOLERANCE,
+): Row[] {
+  const sorted = [...items]
+    .filter((item) => item.str && item.str.trim())
+    .sort((a, b) => b.y - a.y || a.x - b.x);
+
+  const rows: Row[] = [];
+  for (const item of sorted) {
+    const row = rows.find((candidate) => Math.abs(candidate.y - item.y) <= tolerance);
+    if (row) {
+      row.items.push(item);
+      row.y = (row.y * (row.items.length - 1) + item.y) / row.items.length;
+    } else {
+      rows.push({ y: item.y, items: [item] });
+    }
+  }
+
+  for (const row of rows) row.items.sort((a, b) => a.x - b.x);
+  return rows.sort((a, b) => b.y - a.y);
+}
+
+function joinRow(items: PdfTextItem[]) {
+  return items
+    .map((item) => item.str.trim())
+    .filter(Boolean)
+    .join(" ")
+    .replace(/\s{2,}/g, " ")
+    .trim();
+}
+
+/**
+ * Detecta a divisa entre duas colunas lado a lado. Retorna `null` quando o
+ * documento é de coluna única — inclusive tabelas com descrição à esquerda e
+ * valores alinhados à direita, que geram um vão horizontal mas compartilham a
+ * mesma linha (alta sobreposição vertical).
+ */
+export function detectColumnSplit(
+  items: PdfTextItem[],
+  pageWidth: number,
+  _tolerance = DEFAULT_TOLERANCE,
+): number | null {
+  const clean = items.filter((item) => item.str && item.str.trim());
+  if (clean.length < 8 || pageWidth <= 0) return null;
+
+  const bins = 24;
+  const occupied = new Array<boolean>(bins).fill(false);
+  for (const item of clean) {
+    const index = Math.min(bins - 1, Math.max(0, Math.floor((item.x / pageWidth) * bins)));
+    occupied[index] = true;
+  }
+
+  // Coleta todos os vãos vazios na região central e testa cada candidato.
+  const runs: Array<{ start: number; length: number }> = [];
+  let runStart = -1;
+  for (let index = 0; index < bins; index++) {
+    if (!occupied[index]) {
+      if (runStart === -1) runStart = index;
+    } else if (runStart !== -1) {
+      runs.push({ start: runStart, length: index - runStart });
+      runStart = -1;
+    }
+  }
+  if (runStart !== -1) runs.push({ start: runStart, length: bins - runStart });
+
+  const candidates = runs
+    .filter((run) => run.length >= 3)
+    .filter((run) => run.start >= bins * 0.15 && run.start + run.length <= bins * 0.92)
+    .sort((a, b) => b.length - a.length);
+
+  const hasMoney = (value: string) => /-?(?:R\$\s*)?\d{1,3}(?:\.\d{3})*,\d{2}-?/i.test(value);
+  const hasDate = (value: string) =>
+    /\b\d{1,2}[/.-]\d{1,2}(?:[/.-]\d{2,4})?\b|\b\d{4}-\d{2}-\d{2}\b/.test(value);
+
+  for (const run of candidates) {
+    const split = ((run.start + run.length / 2) / bins) * pageWidth;
+    const left = clean.filter((item) => item.x < split);
+    const right = clean.filter((item) => item.x >= split);
+    if (left.length < 4 || right.length < 4) continue;
+
+    const leftDates = left.filter((item) => hasDate(item.str)).length / left.length;
+    const rightDates = right.filter((item) => hasDate(item.str)).length / right.length;
+    const leftMoney = left.filter((item) => hasMoney(item.str)).length / left.length;
+    const rightMoney = right.filter((item) => hasMoney(item.str)).length / right.length;
+
+    // Duas listas independentes de lançamentos: ambos os lados têm datas.
+    // Uma tabela única (descrição à esquerda, valor à direita) só tem datas
+    // de um lado e valores do outro.
+    if (leftDates >= 0.15 && rightDates >= 0.15) {
+      // Evita falsos positivos quando o vão separa apenas uma coluna estreita.
+      if (leftMoney >= 0.1 && rightMoney >= 0.1) return split;
+      if (leftDates >= 0.5 && rightDates >= 0.5) return split;
+    }
+  }
+
+  return null;
+}
+
+export function reconstructLayout(
+  items: PdfTextItem[],
+  options?: { pageWidth?: number; tolerance?: number },
+): DocumentLayout {
+  const clean = items.filter((item) => item.str && item.str.trim());
+  if (!clean.length) return { columns: 1, lines: [], entries: [] };
+
+  const tolerance = options?.tolerance ?? DEFAULT_TOLERANCE;
+  const pageWidth =
+    options?.pageWidth ??
+    Math.max(...clean.map((item) => item.x + (item.width ?? 0)), 1);
+
+  const split = detectColumnSplit(clean, pageWidth, tolerance);
+
+  if (split === null) {
+    const rows = groupItemsIntoRows(clean, tolerance);
+    const entries: LayoutEntry[] = rows.map((row) => ({
+      text: joinRow(row.items),
+      y: row.y,
+      x: Math.min(...row.items.map((item) => item.x)),
+      column: 0,
+    }));
+    return { columns: 1, lines: entries.map((entry) => entry.text), entries };
+  }
+
+  const buildColumn = (list: PdfTextItem[], column: 0 | 1): LayoutEntry[] =>
+    groupItemsIntoRows(list, tolerance).map((row) => ({
+      text: joinRow(row.items),
+      y: row.y,
+      x: Math.min(...row.items.map((item) => item.x)),
+      column,
+    }));
+
+  const entries = [
+    ...buildColumn(clean.filter((item) => item.x < split), 0),
+    ...buildColumn(clean.filter((item) => item.x >= split), 1),
+  ];
+
+  return { columns: 2, lines: entries.map((entry) => entry.text), entries };
+}
+
+// ---------------------------------------------------------------------------
+// Fusão de transações quebradas em várias linhas
+// ---------------------------------------------------------------------------
+
+const DATE_AT_START = /^\s*\d{1,2}[/.-]\d{1,2}(?:[/.-]\d{2,4})?\b/;
+const ANY_DATE = /\b\d{1,2}[/.-]\d{1,2}(?:[/.-]\d{2,4})?\b|\b\d{4}-\d{2}-\d{2}\b/;
+const MONEY = /-?(?:R\$\s*)?\d{1,3}(?:\.\d{3})*,\d{2}-?(?:\s*[DC])?/i;
+
+export function hasMoney(line: string) {
+  return MONEY.test(line);
+}
+
+export function hasDate(line: string) {
+  return ANY_DATE.test(line);
+}
+
+/**
+ * Une transações divididas em 2 a 4 linhas consecutivas. Cobre dois cenários:
+ * (a) data + descrição em uma linha e valor nas linhas seguintes;
+ * (b) valor em uma linha e data/descrição na linha seguinte.
+ */
+export function mergeTransactionBlocks(lines: string[], maxLookahead = 3): string[] {
+  const output: string[] = [];
+  const consumed = new Set<number>();
+
+  for (let index = 0; index < lines.length; index++) {
+    if (consumed.has(index)) continue;
+    const line = lines[index];
+
+    // (a) Data sem valor: procura o valor nas próximas linhas (sem nova data).
+    if (DATE_AT_START.test(line) && !hasMoney(line)) {
+      const parts = [line];
+      const used: number[] = [];
+      let foundValue = false;
+      for (let offset = 1; offset <= maxLookahead && index + offset < lines.length; offset++) {
+        const next = lines[index + offset];
+        if (DATE_AT_START.test(next) || ANY_DATE.test(next)) break;
+        parts.push(next);
+        used.push(index + offset);
+        if (hasMoney(next)) {
+          foundValue = true;
+          break;
+        }
+      }
+      if (foundValue) {
+        for (const usedIndex of used) consumed.add(usedIndex);
+        output.push(parts.join(" ").replace(/\s{2,}/g, " "));
+        continue;
+      }
+    }
+
+    // (b) Valor sem data: junta com a próxima linha que inicia com data.
+    if (hasMoney(line) && !hasDate(line) && index + 1 < lines.length) {
+      const next = lines[index + 1];
+      if (DATE_AT_START.test(next) && !hasMoney(next)) {
+        output.push(`${next} ${line}`.replace(/\s{2,}/g, " "));
+        consumed.add(index + 1);
+        continue;
+      }
+    }
+
+    output.push(line);
+  }
+
+  return output;
+}
+
+// ---------------------------------------------------------------------------
+// Datas DD/MM com inferência de ano
+// ---------------------------------------------------------------------------
+
+const HEADER_DATE_LABELS =
+  /(?:emiss[aã]o|fechamento|vencimento|data\s+de\s+corte|melhor\s+dia\s+de\s+compra|per[ií]odo)/i;
+
+function toIso(year: number, month: number, day: number) {
+  if (month < 1 || month > 12 || day < 1 || day > 31) return null;
+  return `${year}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
+}
+
+/** Extrai a data de referência (emissão/fechamento/vencimento) do cabeçalho. */
+export function inferReferenceDate(text: string, fallback = new Date()): string {
+  const lines = text.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+  const header = lines.slice(0, 20);
+
+  const fullDate = /\b(\d{1,2})[/.-](\d{1,2})[/.-](\d{2,4})\b/;
+  for (const line of header) {
+    if (!HEADER_DATE_LABELS.test(line)) continue;
+    const match = line.match(fullDate);
+    if (!match) continue;
+    const year = match[3].length === 2 ? Number(`20${match[3]}`) : Number(match[3]);
+    const iso = toIso(year, Number(match[2]), Number(match[1]));
+    if (iso) return iso;
+  }
+
+  for (const line of header) {
+    const match = line.match(fullDate);
+    if (!match) continue;
+    const year = match[3].length === 2 ? Number(`20${match[3]}`) : Number(match[3]);
+    const iso = toIso(year, Number(match[2]), Number(match[1]));
+    if (iso) return iso;
+  }
+
+  return toIso(fallback.getFullYear(), fallback.getMonth() + 1, fallback.getDate())!;
+}
+
+/**
+ * Datas DD/MM sem ano: usa o ano da referência e recua um ano quando o mês do
+ * lançamento é posterior ao mês de referência (compras de dezembro em fatura de
+ * janeiro, parcelas de meses anteriores).
+ */
+export function parseDateWithReference(raw: string, referenceIso: string): string | null {
+  const value = String(raw ?? "").trim();
+  if (!value) return null;
+
+  const iso = value.match(/\b(\d{4})-(\d{2})-(\d{2})\b/);
+  if (iso) return `${iso[1]}-${iso[2]}-${iso[3]}`;
+
+  const compact = value.match(/^(\d{4})(\d{2})(\d{2})$/);
+  if (compact) return toIso(Number(compact[1]), Number(compact[2]), Number(compact[3]));
+
+  const match = value.match(/\b(\d{1,2})[/.-](\d{1,2})(?:[/.-](\d{2,4}))?\b/);
+  if (!match) return null;
+
+  const day = Number(match[1]);
+  const month = Number(match[2]);
+  const reference = referenceIso.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!reference) return null;
+  const referenceYear = Number(reference[1]);
+  const referenceMonth = Number(reference[2]);
+
+  let year: number;
+  if (match[3]) {
+    year = match[3].length === 2 ? Number(`20${match[3]}`) : Number(match[3]);
+  } else {
+    year = month > referenceMonth ? referenceYear - 1 : referenceYear;
+  }
+
+  return toIso(year, month, day);
+}
+
+// ---------------------------------------------------------------------------
+// Filtros de ruído e separação de lançamentos futuros
+// ---------------------------------------------------------------------------
+
+const BALANCE_LABELS = /\bsaldo\b/i;
+
+/** Linha com apenas data + saldo (saldo diário acumulado) não é movimentação. */
+export function isBalanceOnlyLine(line: string): boolean {
+  const normalized = line.replace(/\s+/g, " ").trim();
+  if (!normalized) return false;
+  const withoutDate = normalized.replace(ANY_DATE, " ").trim();
+  if (!withoutDate) return false;
+  const money = withoutDate.match(/-?(?:R\$\s*)?\d{1,3}(?:\.\d{3})*,\d{2}-?(?:\s*[DC])?/gi);
+  if (!money || money.length !== 1) return false;
+  const rest = withoutDate.replace(money[0], " ").replace(/\s+/g, " ").trim();
+  return rest === "" || BALANCE_LABELS.test(rest);
+}
+
+const NOISE_PHRASES = [
+  "ficha de compensacao",
+  "instrucoes de responsabilidade",
+  "central de atendimento",
+  "ouvidoria",
+  "sac 0800",
+  "simulacao de parcelamento",
+  "simulacao da fatura",
+  "parcelamento da fatura",
+  "parcelamento de fatura",
+  "pagamento minimo",
+  "juros do rotativo",
+  "rotativo e parcelado",
+  "esta fatura nao",
+  "este documento nao",
+  "documento de uso",
+  "em caso de duvidas",
+  "aviso importante",
+  "informacoes legais",
+  "tabela de tarifas",
+  "tarifas vigentes",
+  "encargos por atraso",
+];
+
+/** Blocos legais, institucionais e simulações não viram lançamentos. */
+export function isNoiseLine(line: string): boolean {
+  const normalized = line
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase();
+  if (!normalized.trim()) return true;
+  return NOISE_PHRASES.some((phrase) => normalized.includes(phrase));
+}
+
+const FUTURE_HEADING =
+  /^(?:lan[cç]amentos?\s+futuros?|sa[ií]das?\s+agendadas?|agendamentos?|pr[oó]ximas?\s+faturas?|parcelas?\s+futuras?|compras?\s+parceladas?|demais\s+lan[cç]amentos?)/i;
+
+const SECTION_END =
+  /^(?:total|totais|lan[cç]amentos?|compras?|pagamentos?|saldos?|limites?|resumo|encargos|movimenta[cç][oõ]es|legenda|aten[cç][aã]o|outras\s+informa[cç][oõ]es)\b/i;
+
+/**
+ * Separa os lançamentos efetivados das seções de lançamentos futuros,
+ * saídas agendadas e compras parceladas das próximas faturas.
+ */
+export function splitFutureLines(lines: string[]): { effective: string[]; future: string[] } {
+  const effective: string[] = [];
+  const future: string[] = [];
+  let futureMode = false;
+
+  for (const line of lines) {
+    if (FUTURE_HEADING.test(line.trim())) {
+      futureMode = true;
+      continue;
+    }
+    if (futureMode && SECTION_END.test(line.trim())) {
+      futureMode = false;
+      continue;
+    }
+    if (futureMode) future.push(line);
+    else effective.push(line);
+  }
+
+  return { effective, future };
+}

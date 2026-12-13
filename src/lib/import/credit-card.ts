@@ -1,5 +1,6 @@
 import { categorize } from "@/lib/categorizer";
 import {
+  extractConsolidated,
   extractInstallment,
   extractLabeledMoney,
   normalizeImportText,
@@ -65,8 +66,19 @@ export function parseCreditCard(context: ParserContext): ParserOutput {
     invoiceTotal = declaredInvoice;
   }
 
+  // Quadro consolidado: limite total, CET do rotativo/parcelamento e compras
+  // parceladas das próximas faturas.
+  const consolidated = extractConsolidated(context.text);
+
   if (rows.length === 0) warnings.push("Nenhum lançamento de compra encontrado na fatura.");
   if (reversed > 0) warnings.push("Estornos compensados foram ignorados e não geram despesa.");
+  if (context.futureRows?.length) {
+    warnings.push(
+      `${context.futureRows.length} lançamento(s) futuro(s)/agendado(s) separado(s) das compras efetivadas.`,
+    );
+  }
+
+  const futureInstallmentsTotal = context.futureRows?.reduce((acc, row) => acc + row.amount, 0) ?? 0;
 
   const metadata: DocumentMetadata = {
     documentType: "CREDIT_CARD",
@@ -77,6 +89,10 @@ export function parseCreditCard(context: ParserContext): ParserOutput {
       reversed: Number(reversed.toFixed(2)),
       reimbursableTotal: Number(reimbursableTotal.toFixed(2)),
       installmentCount,
+      creditLimit: consolidated.creditLimit,
+      cetMonthly: consolidated.cetMonthly,
+      cetAnnual: consolidated.cetAnnual,
+      futureInstallmentsTotal: Number(futureInstallmentsTotal.toFixed(2)),
     },
     totals: {
       total: Number(invoiceTotal.toFixed(2)),

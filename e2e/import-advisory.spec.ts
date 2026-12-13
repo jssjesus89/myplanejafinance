@@ -105,6 +105,8 @@ test.describe("importação multi-documento", () => {
 
     await expect(page.getByRole("heading", { name: "Importação privada" })).toBeVisible();
     await expect(page.getByText("zero-document upload")).toBeVisible();
+    await expect(page.getByLabel("Limite de páginas do OCR")).toBeVisible();
+    await expect(page.getByText(/Excel \(XLSX/)).toBeVisible();
 
     const selector = page.getByLabel("Tipo de documento");
     await expect(selector).toBeVisible();
@@ -113,6 +115,107 @@ test.describe("importação multi-documento", () => {
 
     await selector.selectOption("CREDIT_CARD");
     await expect(page.getByText(/saldo futuro comprometido/i)).toBeVisible();
+  });
+
+  test("smart-parse classifica texto sanitizado com fallback heurístico", async ({
+    playwright,
+    baseURL,
+  }) => {
+    const request = await playwright.request.newContext({ baseURL, storageState });
+
+    const response = await request.post("/api/import/smart-parse", {
+      headers: { Origin: baseURL! },
+      data: {
+        text: "FATURA DE CARTÃO DE CRÉDITO\nLimite disponível 5.000,00\nPagamento mínimo 150,00\nVencimento 05/01/2026",
+      },
+    });
+
+    expect(response.status()).toBe(200);
+    const body = (await response.json()) as {
+      ok?: boolean;
+      source?: string;
+      documentType?: string;
+    };
+    expect(body.ok).toBe(true);
+    expect(body.source).toBe("heuristic");
+    expect(body.documentType).toBe("CREDIT_CARD");
+    await request.dispose();
+  });
+
+  test("smart-parse rejeita campos extras (privacidade)", async ({ playwright, baseURL }) => {
+    const request = await playwright.request.newContext({ baseURL, storageState });
+
+    const response = await request.post("/api/import/smart-parse", {
+      headers: { Origin: baseURL! },
+      data: {
+        text: "EXTRATO DE CONTA CORRENTE COM PIX E SALDO",
+        arquivo: "extrato.pdf",
+      },
+    });
+
+    expect(response.status()).toBe(422);
+    await request.dispose();
+  });
+
+  test("salva contrato importado na tabela de dívidas", async ({ playwright, baseURL }) => {
+    const request = await playwright.request.newContext({ baseURL, storageState });
+
+    const response = await request.post("/api/import", {
+      headers: { Origin: baseURL! },
+      data: {
+        source: "PDF",
+        documentType: "FINANCING_REAL_ESTATE",
+        metadata: {
+          financing: {
+            system: "SAC",
+            installment: 1710,
+            monthlyRate: 0.0091,
+            annualRate: 0.1147,
+            cetMonthly: 0.0091,
+            cetAnnual: 0.1147,
+            totalInstallments: 240,
+            paidInstallments: 72,
+            payoffBalance: 180250,
+            onTimeBalance: 214800,
+            savings: 34550,
+          },
+        },
+        contracts: [
+          {
+            mode: "CREATE",
+            name: `Contrato e2e ${Date.now()}`,
+            kind: "REAL_ESTATE",
+            outstandingBalance: 180250,
+            payoffBalance: 180250,
+            onTimeBalance: 214800,
+            installmentAmount: 1710,
+            monthlyRate: 0.0091,
+            totalInstallments: 240,
+            paidInstallments: 72,
+            amortizationSystem: "SAC",
+            cetMonthly: 0.0091,
+            cetAnnual: 0.1147,
+          },
+        ],
+        rows: [
+          {
+            date: "2026-12-01",
+            description: "Parcela financiamento imobiliário",
+            amount: 1710,
+            type: "EXPENSE",
+            isReimbursable: false,
+            reconciliationKind: null,
+            source: "PDF",
+          },
+        ],
+      },
+    });
+
+    expect(response.status()).toBe(200);
+    const body = (await response.json()) as { ok?: boolean; contractsSaved?: number };
+    expect(body.ok).toBe(true);
+    expect(body.contractsSaved).toBe(1);
+    await request.dispose();
   });
 });
 

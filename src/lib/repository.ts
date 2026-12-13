@@ -132,7 +132,116 @@ function mapDebt(debt: any): Debt {
     paidInstallments: debt.paidInstallments ?? 0,
     creditLimit: debt.creditLimit == null ? null : n(debt.creditLimit),
     isActive: Boolean(debt.isActive),
+    amortizationSystem: debt.amortizationSystem ?? null,
+    cetMonthly: debt.cetMonthly == null ? null : n(debt.cetMonthly),
+    cetAnnual: debt.cetAnnual == null ? null : n(debt.cetAnnual),
   };
+}
+
+export type DebtInput = {
+  name: string;
+  kind: Debt["kind"];
+  outstandingBalance: number;
+  payoffBalance?: number | null;
+  onTimeBalance?: number | null;
+  installmentAmount?: number | null;
+  monthlyRate: number;
+  totalInstallments?: number | null;
+  paidInstallments?: number;
+  creditLimit?: number | null;
+  amortizationSystem?: "PRICE" | "SAC" | null;
+  cetMonthly?: number | null;
+  cetAnnual?: number | null;
+};
+
+export async function createDebt(userId: string, input: DebtInput): Promise<Debt> {
+  if (isDemoMode()) {
+    const state = await getDemoState();
+    const debt: Debt = {
+      id: `debt-${randomUUID()}`,
+      name: input.name,
+      kind: input.kind,
+      outstandingBalance: Number(input.outstandingBalance.toFixed(2)),
+      payoffBalance: input.payoffBalance ?? null,
+      onTimeBalance: input.onTimeBalance ?? null,
+      installmentAmount: input.installmentAmount ?? null,
+      monthlyRate: input.monthlyRate,
+      totalInstallments: input.totalInstallments ?? null,
+      paidInstallments: input.paidInstallments ?? 0,
+      creditLimit: input.creditLimit ?? null,
+      isActive: true,
+      amortizationSystem: input.amortizationSystem ?? null,
+      cetMonthly: input.cetMonthly ?? null,
+      cetAnnual: input.cetAnnual ?? null,
+    };
+    state.debts.unshift(debt);
+    return { ...debt };
+  }
+
+  const row = await db().debt.create({
+    data: {
+      userId,
+      name: input.name,
+      kind: input.kind as any,
+      outstandingBalance: input.outstandingBalance,
+      payoffBalance: input.payoffBalance ?? null,
+      onTimeBalance: input.onTimeBalance ?? null,
+      installmentAmount: input.installmentAmount ?? null,
+      monthlyRate: input.monthlyRate,
+      totalInstallments: input.totalInstallments ?? null,
+      paidInstallments: input.paidInstallments ?? 0,
+      creditLimit: input.creditLimit ?? null,
+      amortizationSystem: input.amortizationSystem ?? null,
+      cetMonthly: input.cetMonthly ?? null,
+      cetAnnual: input.cetAnnual ?? null,
+    },
+  });
+  return mapDebt(row);
+}
+
+export async function updateDebt(
+  userId: string,
+  id: string,
+  input: Partial<DebtInput>,
+): Promise<Debt | null> {
+  if (isDemoMode()) {
+    const state = await getDemoState();
+    if (!state.users.some((user) => user.id === userId)) return null;
+    const debt = state.debts.find((item) => item.id === id);
+    if (!debt) return null;
+    if (input.name !== undefined) debt.name = input.name;
+    if (input.kind !== undefined) debt.kind = input.kind;
+    if (input.outstandingBalance !== undefined) debt.outstandingBalance = input.outstandingBalance;
+    if (input.payoffBalance !== undefined) debt.payoffBalance = input.payoffBalance;
+    if (input.onTimeBalance !== undefined) debt.onTimeBalance = input.onTimeBalance;
+    if (input.installmentAmount !== undefined) debt.installmentAmount = input.installmentAmount;
+    if (input.monthlyRate !== undefined) debt.monthlyRate = input.monthlyRate;
+    if (input.totalInstallments !== undefined) debt.totalInstallments = input.totalInstallments;
+    if (input.paidInstallments !== undefined) debt.paidInstallments = input.paidInstallments;
+    if (input.creditLimit !== undefined) debt.creditLimit = input.creditLimit;
+    if (input.amortizationSystem !== undefined) debt.amortizationSystem = input.amortizationSystem;
+    if (input.cetMonthly !== undefined) debt.cetMonthly = input.cetMonthly;
+    if (input.cetAnnual !== undefined) debt.cetAnnual = input.cetAnnual;
+    return { ...debt };
+  }
+
+  const data: any = {};
+  if (input.name !== undefined) data.name = input.name;
+  if (input.kind !== undefined) data.kind = input.kind;
+  if (input.outstandingBalance !== undefined) data.outstandingBalance = input.outstandingBalance;
+  if (input.payoffBalance !== undefined) data.payoffBalance = input.payoffBalance;
+  if (input.onTimeBalance !== undefined) data.onTimeBalance = input.onTimeBalance;
+  if (input.installmentAmount !== undefined) data.installmentAmount = input.installmentAmount;
+  if (input.monthlyRate !== undefined) data.monthlyRate = input.monthlyRate;
+  if (input.totalInstallments !== undefined) data.totalInstallments = input.totalInstallments;
+  if (input.paidInstallments !== undefined) data.paidInstallments = input.paidInstallments;
+  if (input.creditLimit !== undefined) data.creditLimit = input.creditLimit;
+  if (input.amortizationSystem !== undefined) data.amortizationSystem = input.amortizationSystem;
+  if (input.cetMonthly !== undefined) data.cetMonthly = input.cetMonthly;
+  if (input.cetAnnual !== undefined) data.cetAnnual = input.cetAnnual;
+
+  const row = await db().debt.update({ where: { id, userId }, data });
+  return mapDebt(row);
 }
 
 function mapAccount(account: any): Account {

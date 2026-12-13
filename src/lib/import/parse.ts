@@ -1,4 +1,14 @@
 import Papa from "papaparse";
+import {
+  inferReferenceDate,
+  isBalanceOnlyLine,
+  isNoiseLine,
+  mergeTransactionBlocks,
+  parseDateWithReference,
+  reconstructLayout,
+  splitFutureLines,
+  type PdfTextItem,
+} from "@/lib/import/layout";
 import type { ParsedFile, RawDirection, RawRow } from "@/lib/import/types";
 
 export type { ParsedFile, RawRow };
@@ -51,7 +61,11 @@ export function parseSignedAmount(raw: string): number {
   const parenthesized = /^\(.*\)$/.test(value);
   const trailingD = /\s*d$/i.test(value);
   const trailingC = /\s*c$/i.test(value);
-  const negative = /^-/.test(value) || parenthesized || trailingD;
+  // Bancos brasileiros usam "100,00-" e também "(100,00)" para débitos.
+  const trailingMinus = /-(?:\s*[DC])?$/i.test(value);
+  const signBeforeDigits = /^[^\d]*-/.test(value) || /\s-\s*\d/.test(value);
+  const negative =
+    /^-/.test(value) || parenthesized || trailingD || trailingMinus || signBeforeDigits;
 
   value = value
     .replace(/R\$/gi, "")
@@ -103,9 +117,30 @@ export function parseInteger(raw: string): number | null {
   return Number.isFinite(value) ? value : null;
 }
 
+/**
+ * Converte datas seriais do Excel (ex.: 45000) em ISO. A faixa aceita cobre
+ * 1954–2119 e evita confundir valores monetários com datas.
+ */
+export function parseExcelSerial(raw: string): string | null {
+  const value = Number(String(raw).trim());
+  if (!Number.isFinite(value) || value < 20_000 || value > 80_000) return null;
+  const ms = Math.round(value * 86_400_000);
+  const date = new Date(Date.UTC(1899, 11, 30) + ms);
+  if (Number.isNaN(date.getTime())) return null;
+  const year = date.getUTCFullYear();
+  const month = String(date.getUTCMonth() + 1).padStart(2, "0");
+  const day = String(date.getUTCDate()).padStart(2, "0");
+  return `${year}-${month}-${day}`;
+}
+
 export function parseDate(raw: string, fallbackYear = new Date().getFullYear()): string | null {
   const value = String(raw).trim();
   if (!value) return null;
+
+  // Data serial do Excel (dias desde 30/12/1899), inclusive quando o formato
+  // de data se perdeu na planilha.
+  const serial = parseExcelSerial(value);
+  if (serial) return serial;
 
   const iso = value.match(/(\d{4})-(\d{2})-(\d{2})/);
   if (iso) return `${iso[1]}-${iso[2]}-${iso[3]}`;
@@ -244,46 +279,88 @@ export function parseCsv(text: string): ParsedFile {
     delimiter: "",
   });
 
-  const data = (result.data as unknown as string[][]).filter(
-    (row) => Array.isArray(row) && row.some((cell) => String(cell ?? "").trim()),
+  const matrix = (result.data as unknown as unknown[][]).map((row) =>
+    Array.isArray(row) ? row.map((cell) => String(cell ?? "")) : [],
   );
+  return parseTabular(matrix, "CSV", text);
+}
+
+/**
+ * Parser universal de matrizes tabulares (CSV, TSV, Excel, ODS). Encontra o
+ * cabeçalho mesmo abaixo de linhas de resumo, aceita colunas separadas de
+ * débito/crédito e valores com sinal à direita (`100,00-`, `D`, `C`).
+ */
+export function parseTabular(
+  matrix: unknown[][],
+  source: "CSV" | "OFX" | "PDF" | "IMAGE" = "CSV",
+  text?: string,
+): ParsedFile {
+  const data = matrix
+    .map((row) => (Array.isArray(row) ? row.map((cell) => String(cell ?? "")) : []))
+    .filter((row) => row.some((cell) => cell.trim()));
 
   if (!data.length) {
-    return { rows: [], source: "CSV", warnings: ["Nenhuma linha encontrada no CSV."], meta: { lines: 0 } };
+    return { rows: [], source, warnings: ["Nenhuma linha encontrada na planilha."], meta: { lines: 0 } };
   }
 
-  const header = data[0].map((cell) => normalize(String(cell ?? "")));
-  const hasHeader =
-    header.some((cell) => cell.includes("data") || cell.includes("date")) &&
-    header.some(
-      (cell) =>
-        cell.includes("valor") ||
-        cell.includes("amount") ||
-        cell.includes("debito") ||
-        cell.includes("credito"),
-    );
+  const hasDateFragment = (cell: string) =>
+    /data|date|dia|vencimento|competencia/i.test(cell);
+  const hasValueFragment = (cell: string) =>
+    /valor|amount|montante|value|debito|credito|saida|entrada|debit|credit/i.test(cell);
+  const hasDescriptionFragment = (cell: string) =>
+    /descricao|historico|lancamento|memo|titulo|estabelecimento|name|detalhe|comercio/i.test(cell);
 
+  // Procura o cabeçalho nas primeiras 20 linhas (algumas planilhas começam
+  // com blocos de resumo/título antes da tabela real).
+  let headerIndex = -1;
+  let header: string[] = [];
+  for (let index = 0; index < Math.min(data.length, 20); index++) {
+    const normalized = data[index].map((cell) => normalize(cell));
+    if (
+      normalized.some(hasDateFragment) &&
+      normalized.some(hasValueFragment)
+    ) {
+      headerIndex = index;
+      header = normalized;
+      break;
+    }
+  }
+
+  const hasHeader = headerIndex >= 0;
   const findIndex = (fragments: string[]) =>
     header.findIndex((cell) => fragments.some((fragment) => cell.includes(fragment)));
 
-  let dateIndex = hasHeader ? findIndex(["data", "date"]) : -1;
+  let dateIndex = hasHeader ? findIndex(["data", "date", "dia", "vencimento"]) : -1;
   let descriptionIndex = hasHeader
-    ? findIndex(["descricao", "historico", "lancamento", "memo", "titulo", "estabelecimento", "name"])
+    ? findIndex([
+        "descricao",
+        "historico",
+        "lancamento",
+        "memo",
+        "titulo",
+        "estabelecimento",
+        "name",
+        "detalhe",
+      ])
     : -1;
   let amountIndex = hasHeader ? findIndex(["valor", "amount", "montante", "value"]) : -1;
   let debitIndex = hasHeader ? findIndex(["debito", "saida", "debit"]) : -1;
   let creditIndex = hasHeader ? findIndex(["credito", "entrada", "credit"]) : -1;
+  let directionIndex = hasHeader
+    ? findIndex(["tipo", "natureza", "d/c", "dc", "debito/credito"])
+    : -1;
+  if (directionIndex === dateIndex || directionIndex === descriptionIndex) directionIndex = -1;
 
-  const body = hasHeader ? data.slice(1) : data;
+  const body = hasHeader ? data.slice(headerIndex + 1) : data;
 
   if (!hasHeader) {
-    const sample = body[0] ?? [];
+    const sample = body.find((row) => row.some((cell) => parseDate(cell))) ?? body[0] ?? [];
     sample.forEach((cell, index) => {
       const value = String(cell ?? "");
       if (dateIndex === -1 && parseDate(value)) dateIndex = index;
       else if (
         amountIndex === -1 &&
-        /^-?R?\$?\s?[\d.,]+-?$/.test(value.trim()) &&
+        /^-?R?\$?\s?[\d.,]+-?(?:\s*[DC])?$/.test(value.trim()) &&
         /\d/.test(value)
       ) {
         amountIndex = index;
@@ -291,7 +368,11 @@ export function parseCsv(text: string): ParsedFile {
     });
     descriptionIndex = sample.findIndex(
       (cell, index) =>
-        index !== dateIndex && index !== amountIndex && String(cell ?? "").trim().length > 2,
+        index !== dateIndex &&
+        index !== amountIndex &&
+        index !== debitIndex &&
+        index !== creditIndex &&
+        String(cell ?? "").trim().length > 2,
     );
   }
 
@@ -301,11 +382,12 @@ export function parseCsv(text: string): ParsedFile {
   if (dateIndex === -1 || descriptionIndex === -1 || (amountIndex === -1 && !hasSeparateColumns)) {
     return {
       rows: [],
-      source: "CSV",
+      source,
       warnings: [
         "Não foi possível identificar as colunas de data, descrição e valor. Exporte com cabeçalho (Data, Descrição, Valor ou Débito/Crédito).",
       ],
       meta: { lines: data.length },
+      ...(text ? { text } : {}),
     };
   }
 
@@ -339,10 +421,30 @@ export function parseCsv(text: string): ParsedFile {
     const amountRaw = String(row[amountIndex] ?? "");
     const amount = parseAmount(amountRaw);
     if (amount <= 0) continue;
-    rows.push({ date, description, amount, direction: detectDirection(amountRaw) });
+
+    // Coluna "Tipo/Natureza" com D/C separa débito e crédito.
+    const directionRaw = directionIndex >= 0 ? String(row[directionIndex] ?? "").trim() : "";
+    const directionFromColumn = /^d/i.test(directionRaw)
+      ? "debit"
+      : /^c/i.test(directionRaw)
+        ? "credit"
+        : undefined;
+
+    rows.push({
+      date,
+      description,
+      amount,
+      direction: directionFromColumn ?? detectDirection(amountRaw),
+    });
   }
 
-  return { rows, source: "CSV", warnings, meta: { lines: data.length }, text };
+  return {
+    rows,
+    source,
+    warnings,
+    meta: { lines: data.length },
+    ...(text ? { text } : {}),
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -389,48 +491,75 @@ export function parseOfx(text: string): ParsedFile {
 // PDF (pdf.js no navegador, sem upload) e texto de OCR
 // ---------------------------------------------------------------------------
 
-export function parsePdfText(text: string, source: "PDF" | "IMAGE" = "PDF"): ParsedFile {
-  const rows: RawRow[] = [];
-  const lines = text
+export function parsePdfText(
+  text: string,
+  source: "PDF" | "IMAGE" = "PDF",
+  options?: { referenceDate?: string; extractFuture?: boolean },
+): ParsedFile {
+  const referenceDate = options?.referenceDate ?? inferReferenceDate(text);
+  const rawLines = text
     .split(/\r?\n/)
     .map((line) => line.replace(/\s+/g, " ").trim())
     .filter(Boolean);
 
-  for (const line of lines) {
-    if (rows.length >= MAX_ROWS) break;
+  const { effective, future } = splitFutureLines(rawLines);
+  const rows = extractRowsFromLines(effective, referenceDate);
+  const futureRows =
+    options?.extractFuture === false ? [] : extractRowsFromLines(future, referenceDate);
 
-    const patterns = [
-      /^(\d{1,2}[/.-]\d{1,2}(?:[/.-]\d{2,4})?)\s+(.+?)\s+(-?R?\$?\s?[\d.]+,\d{2})(?:\s*[DC])?\s*$/i,
-      /^(.+?)\s+(\d{1,2}[/.-]\d{1,2}(?:[/.-]\d{2,4})?)\s+(-?R?\$?\s?[\d.]+,\d{2})(?:\s*[DC])?\s*$/i,
-      /^(\d{1,2}[/.-]\d{1,2}(?:[/.-]\d{2,4})?)\s+(.+?)\s+(-?[\d.]+,\d{2})(?:\s*[DC])?\s+.*$/i,
-    ];
-
-    for (const pattern of patterns) {
-      const match = line.match(pattern);
-      if (!match) continue;
-
-      const dateFirst = parseDate(match[1]) !== null;
-      const dateRaw = dateFirst ? match[1] : match[2];
-      const descriptionRaw = dateFirst ? match[2] : match[1];
-      const amountRaw = match[3];
-
-      const date = parseDate(dateRaw);
-      const description = cleanDescription(descriptionRaw);
-      const amount = parseAmount(amountRaw);
-
-      if (!date || !description || amount <= 0) continue;
-      if (isIgnored(description)) continue;
-      if (description.length < 3) continue;
-
-      rows.push({ date, description, amount, direction: detectDirection(amountRaw) });
-      break;
-    }
-  }
-
-  return { rows, source, warnings: [], meta: { lines: rows.length }, text };
+  return {
+    rows,
+    futureRows,
+    source,
+    warnings: [],
+    meta: { lines: rows.length },
+    text,
+  };
 }
 
-export async function extractPdfText(file: File): Promise<{ text: string; pages: number }> {
+function extractRowsFromLines(lines: string[], referenceDate: string): RawRow[] {
+  const rows: RawRow[] = [];
+
+  for (const line of mergeTransactionBlocks(lines)) {
+    if (rows.length >= MAX_ROWS) break;
+    if (isNoiseLine(line) || isBalanceOnlyLine(line)) continue;
+
+    // Data com ano em qualquer posição; DD/MM apenas no início da linha para
+    // não confundir parcelas ("3/10") com datas.
+    const fullDate =
+      line.match(/\b(\d{1,2})[/.-](\d{1,2})[/.-](\d{2,4})\b/) ??
+      line.match(/\b(\d{4})-(\d{2})-(\d{2})\b/);
+    const shortDate = line.match(/^(\d{1,2})[/.-](\d{1,2})(?=\s)/);
+    const dateToken = fullDate?.[0] ?? shortDate?.[0];
+
+    const moneyTokens = splitMoneyTokens(line);
+    const amountRaw = moneyTokens[moneyTokens.length - 1];
+    if (!dateToken || !amountRaw) continue;
+
+    const date = parseDateWithReference(dateToken, referenceDate);
+    const description = cleanDescription(
+      line
+        .replace(dateToken, " ")
+        .replace(amountRaw, " ")
+        .replace(/\s*[DC]\s*$/i, " ")
+        .replace(/\s{2,}/g, " "),
+    );
+    const amount = parseAmount(amountRaw);
+
+    if (!date || !description || amount <= 0) continue;
+    if (description.length < 3) continue;
+    if (isIgnored(description) || isNoiseLine(description)) continue;
+
+    rows.push({ date, description, amount, direction: detectDirection(amountRaw) });
+  }
+
+  return rows;
+}
+
+export async function extractPdfText(
+  file: File,
+  options?: { maxPages?: number },
+): Promise<{ text: string; pages: number; columns: 1 | 2 }> {
   const pdfjs = await import("pdfjs-dist");
   pdfjs.GlobalWorkerOptions.workerSrc = new URL(
     "pdfjs-dist/build/pdf.worker.min.mjs",
@@ -440,27 +569,84 @@ export async function extractPdfText(file: File): Promise<{ text: string; pages:
   const data = new Uint8Array(await file.arrayBuffer());
   const document = await pdfjs.getDocument({ data }).promise;
   const pages: string[] = [];
+  let columns: 1 | 2 = 1;
+  const limit = Math.min(document.numPages, options?.maxPages ?? 60);
 
-  for (let pageNumber = 1; pageNumber <= Math.min(document.numPages, 40); pageNumber++) {
+  for (let pageNumber = 1; pageNumber <= limit; pageNumber++) {
     const page = await document.getPage(pageNumber);
+    const viewport = page.getViewport({ scale: 1 });
     const content = await page.getTextContent();
-    const text = content.items.map((item) => ("str" in item ? item.str : "")).join("\n");
-    pages.push(text);
+    const items: PdfTextItem[] = [];
+    for (const item of content.items) {
+      if (!("str" in item) || !item.str) continue;
+      const transform = (item as { transform?: number[] }).transform;
+      items.push({
+        str: item.str,
+        x: transform?.[4] ?? 0,
+        y: transform?.[5] ?? 0,
+        width: "width" in item ? Number(item.width) : undefined,
+        height: "height" in item ? Number(item.height) : undefined,
+      });
+    }
+
+    // Reconstrução espacial: agrupa por coordenadas e detecta 2 colunas.
+    const layout = reconstructLayout(items, { pageWidth: viewport.width });
+    if (layout.columns === 2) columns = 2;
+    pages.push(layout.lines.join("\n"));
   }
 
-  return { text: pages.join("\n"), pages: document.numPages };
+  return { text: pages.join("\n"), pages: document.numPages, columns };
+}
+
+export type ConsolidatedValues = {
+  closingBalance: number | null;
+  creditLimit: number | null;
+  overdraftLimit: number | null;
+  invoiceTotal: number | null;
+  cetMonthly: number | null;
+  cetAnnual: number | null;
+};
+
+/**
+ * Quadros consolidados de saldos, limites e taxas/CET. Varre o texto completo
+ * (inclusive cabeçalhos) para enriquecer os metadados numéricos do documento.
+ */
+export function extractConsolidated(text: string): ConsolidatedValues {
+  return {
+    closingBalance: extractLabeledMoney(text, [
+      /saldo atual/,
+      /saldo final/,
+      /saldo disponivel/,
+      /saldo do dia/,
+      /saldo em conta/,
+    ]),
+    creditLimit: extractLabeledMoney(text, [
+      /limite total/,
+      /limite do cartao/,
+      /limite de credito/,
+      /limite disponivel/,
+    ]),
+    overdraftLimit: extractLabeledMoney(text, [/limite de cheque especial/, /cheque especial/]),
+    invoiceTotal: extractLabeledMoney(text, [
+      /total da fatura/,
+      /valor total da fatura/,
+      /total a pagar/,
+    ]),
+    cetMonthly: extractLabeledRate(text, [/cet mensal/, /custo efetivo total mensal/]),
+    cetAnnual: extractLabeledRate(text, [/cet anual/, /custo efetivo total anual/]),
+  };
 }
 
 export async function parsePdf(file: File): Promise<ParsedFile> {
-  const { text, pages } = await extractPdfText(file);
-  const parsed = parsePdfText(text);
+  const { text, pages, columns } = await extractPdfText(file);
+  const parsed = parsePdfText(text, "PDF", { referenceDate: inferReferenceDate(text) });
   const warnings = [...parsed.warnings];
   if (parsed.rows.length === 0) {
     warnings.push(
       "Não encontramos linhas no padrão data + descrição + valor. Se o PDF for escaneado, use o OCR local.",
     );
   }
-  return { ...parsed, warnings, meta: { lines: parsed.rows.length, pages } };
+  return { ...parsed, warnings, meta: { ...parsed.meta, pages, columns } };
 }
 
 export async function parseFile(file: File): Promise<ParsedFile> {

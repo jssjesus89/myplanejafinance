@@ -111,7 +111,7 @@ export async function POST(request: Request) {
   }
 
   for (const [index, row] of parsed.data.rows.entries()) {
-    const sanitized = sanitizeDescription(row.description);
+    const sanitized = sanitizeDescription(row.description, { transactionContext: true });
     if (!sanitized.text) {
       skipped += 1;
       errors.push(`Linha ${index + 1}: descrição vazia após sanitização.`);
@@ -240,6 +240,7 @@ export async function POST(request: Request) {
       debtsCreated: sync.debtsCreated,
       debtsUpdated: sync.debtsUpdated,
       recurringUpserted: sync.recurringUpserted,
+      cardPaymentsReconciled: sync.cardPaymentsReconciled,
       source: parsed.data.source,
       documentType: parsed.data.documentType ?? null,
       rulesLearned: learned.size,

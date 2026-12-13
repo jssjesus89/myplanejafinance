@@ -1,6 +1,8 @@
 import {
   extractLabeledMoney,
   normalizeImportText,
+  parseAmount,
+  splitMoneyTokens,
 } from "@/lib/import/parse";
 import type { DocumentMetadata, ParserContext, ParserOutput, RawDirection, RawRow } from "@/lib/import/types";
 
@@ -54,6 +56,34 @@ function directionFor(row: RawRow): RawDirection {
   return "debit";
 }
 
+/**
+ * Itaú imprime "Limite da Conta utilizado / disponível / total" em uma linha
+ * e os três valores na linha seguinte. Extrai o total contratado (não o
+ * disponível) para o cheque especial.
+ */
+function extractAccountLimits(text: string) {
+  const lines = text.split(/\r?\n/);
+  const normalized = lines.map((line) => normalizeImportText(line));
+  for (let index = 0; index < normalized.length; index++) {
+    const label = normalized[index];
+    if (!label.includes("limite da conta") && !label.includes("limite total da conta")) continue;
+    for (let offset = 0; offset <= 1 && index + offset < lines.length; offset++) {
+      const tokens = splitMoneyTokens(lines[index + offset]);
+      if (tokens.length >= 3) {
+        return {
+          used: parseAmount(tokens[0]),
+          available: parseAmount(tokens[1]),
+          total: parseAmount(tokens[tokens.length - 1]),
+        };
+      }
+      if (tokens.length === 1 && offset === 1) {
+        return { used: null, available: null, total: parseAmount(tokens[0]) };
+      }
+    }
+  }
+  return null;
+}
+
 export function parseBankStatement(context: ParserContext): ParserOutput {
   const rows = context.rows.map((row) => ({ ...row, direction: directionFor(row) }));
   const text = context.text;
@@ -101,20 +131,29 @@ export function parseBankStatement(context: ParserContext): ParserOutput {
     /saldo em conta/,
     /saldo final/,
   ]);
-  const overdraftLimit = extractLabeledMoney(text, [
-    /limite de cheque especial/,
-    /limite cheque especial/,
-    /limite contratado/,
-    /limite disponivel/,
-    /limite total/,
-  ]);
+  const accountLimits = extractAccountLimits(text);
+  const overdraftLimit =
+    accountLimits?.total ??
+    extractLabeledMoney(text, [
+      /limite da conta total/,
+      /limite total da conta/,
+      /limite total contratado/,
+      /limite contratado/,
+      /limite de cheque especial/,
+      /limite cheque especial/,
+      /limite da conta disponivel/,
+      /limite disponivel/,
+      /limite total/,
+    ]);
   const overdraftUsedLabel = extractLabeledMoney(text, [
     /cheque especial utilizado/,
+    /limite da conta utilizado/,
     /saldo devedor/,
     /valor utilizado/,
   ]);
 
   const overdraftUsed =
+    accountLimits?.used ??
     overdraftUsedLabel ??
     (closingBalance !== null && closingBalance < 0 ? Math.abs(closingBalance) : null);
 

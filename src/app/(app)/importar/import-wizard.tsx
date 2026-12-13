@@ -74,6 +74,7 @@ type ImportResult = {
     recurringUpserted: number;
     debtsCreated: number;
     debtsUpdated: number;
+    cardPaymentsReconciled?: number;
   };
 };
 
@@ -582,6 +583,12 @@ export function ImportWizard({
                       {result.sync.recurringUpserted > 0
                         ? ` · ${result.sync.recurringUpserted} recorrência(s)`
                         : ""}
+                    </li>
+                  ) : null}
+                  {(result.sync?.cardPaymentsReconciled ?? 0) > 0 ? (
+                    <li>
+                      {result.sync?.cardPaymentsReconciled} pagamento(s) de fatura convertido(s) em
+                      transferência (sem duplicar despesa)
                     </li>
                   ) : null}
                   <li>

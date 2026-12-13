@@ -448,9 +448,14 @@ arquivo → parseDocument
 - `src/lib/import/document.ts` orquestra extração + adaptador por `documentType`.
 - `src/lib/import/adapters.ts` define o contrato `DocumentAdapter` (id, tipo, pistas e parser) e o
   registro extensível. Novos bancos/layouts entram como um novo adaptador.
-- `src/lib/import/layout.ts` reconstrói PDFs por coordenadas (X/Y), detecta 1 ou 2 colunas, une
-  transações quebradas em até 4 linhas, infere o ano de datas DD/MM pelo cabeçalho e separa
-  lançamentos futuros/agendados.
+- `src/lib/import/layout.ts` reconstrói PDFs por coordenadas (X/Y), detecta 1 ou 2 colunas —
+  inclusive duas listas de lançamentos em faturas Itaú —, une transações quebradas em até 4 linhas,
+  infere o ano de datas DD/MM pelo cabeçalho e separa lançamentos futuros/agendados.
+- O extrator ignora resumo de fatura, vencimento, boleto/ficha de compensação, encargos, limites e
+  linhas contendo apenas valores; lê o **limite total contratado** (não o disponível) em extratos e o
+  **total desta fatura** (não o anterior) em cartões, incluindo CET mensal/anual.
+- `syncEntitiesFromImport` também converte pagamentos de fatura já lançados no extrato em `TRANSFER`
+  quando o valor coincide com a fatura importada, evitando duplicar a despesa.
 - `src/lib/import/spreadsheet.ts` lê `.xlsx`, `.xls`, `.xlsm`, `.xlsb` e `.ods` via SheetJS, com
   múltiplas abas, datas seriais, valores `(100,00)`/`100,00-`/`D`/`C` e cabeçalho abaixo de resumos.
 - `src/lib/import/reconcile.ts` detecta pagamento de fatura/parcela já cadastrada; o lançamento vira
@@ -725,7 +730,7 @@ Playwright). Eles não são necessários para o deploy automático e podem ser a
 npm test
 ```
 
-A suíte cobre 130 casos em `tests/` (18 arquivos): remoção de
+A suíte cobre 135 casos em `tests/` (19 arquivos): remoção de
 CPF/CNPJ/cartão/conta/endereço/PIS/matrícula/contrato/chave Pix aleatória, cartão mascarado, linha
 digitável de boleto, raiz de CNPJ de MEI, homoglyphs, titular dinâmico sem rótulo e terceiros em
 Pix/TED, preservação de descrições comerciais, parsers de extrato/holerite/fatura/financiamento/outras
@@ -735,8 +740,9 @@ seriais), classificação heurística multi-instituição, reconciliação anti-
 N1-N4 com spread vs. CDI e Avalanche, geração do parecer com e sem metadados importados, persistência
 e atualização de contratos em `Debt`, evolução mensal (série, deltas, status, exclusão de
 TRANSFER/REFUND/futuros e dicas), patrimônio com investimentos, proteção contra divisão por zero, reset
-financeiro (escopo, idempotência e preservação de categorias/conta), sincronização de conta/dívidas/
-recorrências após importação, CRUD de investimentos, categorização por
+financeiro (escopo, idempotência e preservação de categorias/conta), layouts reais de fatura em duas
+colunas e ruído de boleto/resumo, sincronização de conta/dívidas/recorrências após importação,
+reconciliação de pagamento de fatura, CRUD de investimentos, categorização por
 palavra-chave/regra/fallback, reembolso fora da RMSP, métricas do dashboard, parsing de valores, hash
 de códigos de recuperação, schemas Zod de cadastro, login, transações, contratos, investimentos, reset
 e importação, bloqueio de login com fake timers, geração de 10 códigos, uso único, TOTP com anti-replay

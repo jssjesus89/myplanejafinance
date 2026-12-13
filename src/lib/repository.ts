@@ -1441,6 +1441,7 @@ export type ImportSyncResult = {
   recurringUpserted: number;
   debtsCreated: number;
   debtsUpdated: number;
+  cardPaymentsReconciled: number;
 };
 
 type SyncPlan = {
@@ -1452,12 +1453,23 @@ type SyncPlan = {
     alertLevel: "review" | "cut" | "keep";
   }>;
   debts: DebtInput[];
+  reconcileCardPayment: number | null;
 };
 
 const round2 = (value: number) => Number(value.toFixed(2));
 
+function isCardPaymentDescription(description: string) {
+  const normalized = normalizeText(description);
+  return normalized.includes("pagamento") && (normalized.includes("fatura") || normalized.includes("cartao"));
+}
+
+function matchesInvoicePayment(amount: number, invoiceTotal: number) {
+  if (!Number.isFinite(invoiceTotal) || invoiceTotal <= 0) return false;
+  return Math.abs(amount - invoiceTotal) <= Math.max(0.05, invoiceTotal * 0.02);
+}
+
 function buildImportSyncPlan(input: ImportSyncInput): SyncPlan {
-  const plan: SyncPlan = { account: null, recurring: [], debts: [] };
+  const plan: SyncPlan = { account: null, recurring: [], debts: [], reconcileCardPayment: null };
   const documentType = input.documentType;
   const metadata = input.metadata;
   if (!documentType || !metadata) return plan;
@@ -1516,6 +1528,7 @@ function buildImportSyncPlan(input: ImportSyncInput): SyncPlan {
     const total = round2((card.invoiceTotal ?? 0) + (card.futureCommitted ?? 0));
     if (total > 0) {
       const monthlyRate = card.cetMonthly ?? 0.08;
+      plan.reconcileCardPayment = card.invoiceTotal > 0 ? card.invoiceTotal : total;
       plan.debts.push({
         name: "Fatura de cartão de crédito",
         kind: "CREDIT_CARD",
@@ -1676,6 +1689,28 @@ async function applySyncPlanPrisma(client: any, userId: string, plan: SyncPlan):
     }
   }
 
+  let cardPaymentsReconciled = 0;
+  if (plan.reconcileCardPayment) {
+    const candidates = await client.transaction.findMany({
+      where: { userId, type: "EXPENSE" },
+      select: { id: true, description: true, amount: true },
+    });
+    const ids = candidates
+      .filter(
+        (row: any) =>
+          isCardPaymentDescription(row.description) &&
+          matchesInvoicePayment(Number(row.amount), plan.reconcileCardPayment!),
+      )
+      .map((row: any) => row.id);
+    if (ids.length > 0) {
+      await client.transaction.updateMany({
+        where: { id: { in: ids } },
+        data: { type: "TRANSFER", isReimbursable: false, reimbursementStatus: "NONE" },
+      });
+      cardPaymentsReconciled = ids.length;
+    }
+  }
+
   return {
     accountUpdated,
     accountBalance,
@@ -1683,6 +1718,7 @@ async function applySyncPlanPrisma(client: any, userId: string, plan: SyncPlan):
     recurringUpserted: plan.recurring.length,
     debtsCreated,
     debtsUpdated,
+    cardPaymentsReconciled,
   };
 }
 
@@ -1777,6 +1813,22 @@ export async function syncEntitiesFromImport(
       }
     }
 
+    let cardPaymentsReconciled = 0;
+    if (plan.reconcileCardPayment) {
+      for (const transaction of state.transactions) {
+        if (
+          transaction.type === "EXPENSE" &&
+          isCardPaymentDescription(transaction.description) &&
+          matchesInvoicePayment(transaction.amount, plan.reconcileCardPayment)
+        ) {
+          transaction.type = "TRANSFER";
+          transaction.isReimbursable = false;
+          transaction.reimbursementStatus = "NONE";
+          cardPaymentsReconciled += 1;
+        }
+      }
+    }
+
     return {
       accountUpdated: Boolean(plan.account),
       accountBalance,
@@ -1784,6 +1836,7 @@ export async function syncEntitiesFromImport(
       recurringUpserted: plan.recurring.length,
       debtsCreated,
       debtsUpdated,
+      cardPaymentsReconciled,
     };
   }
 

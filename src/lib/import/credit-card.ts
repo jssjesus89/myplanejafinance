@@ -4,11 +4,41 @@ import {
   extractInstallment,
   extractLabeledMoney,
   normalizeImportText,
+  parseRate,
 } from "@/lib/import/parse";
 import type { DocumentMetadata, ParserContext, ParserOutput, RawRow } from "@/lib/import/types";
 
 const PAYMENT_HINTS = ["pagamento", "pgto", "pagto", "pagamento de fatura", "liquidacao"];
 const REVERSAL_HINTS = ["estorno", "devolucao", "cancelamento", "credito de compra"];
+
+/** Extrai CET mensal/anual de linhas como "CET: 16,12% am - 515,92% aa". */
+function extractCet(text: string) {
+  const line = text
+    .split(/\r?\n/)
+    .find((candidate) => /\bcet\b/i.test(candidate));
+  if (!line) return { monthly: null as number | null, annual: null as number | null };
+  const cetIndex = line.search(/\bcet\b/i);
+  const cetPart = cetIndex >= 0 ? line.slice(cetIndex) : line;
+  const percents = cetPart.match(/-?\d+(?:[.,]\d+)?\s*%/g) ?? [];
+  const values = percents
+    .map((value) => parseRate(value))
+    .filter((value): value is number => value !== null);
+  if (values.length === 0) return { monthly: null, annual: null };
+  const annualLabel = /\ba\.?\s*a\b|ao ano/i.test(cetPart);
+  const monthly = annualLabel && values.length === 1 ? null : values[0];
+  const annual =
+    values.length >= 2
+      ? values[1]
+      : monthly !== null
+        ? Number((Math.pow(1 + monthly, 12) - 1).toFixed(6))
+        : values[0];
+  return {
+    monthly:
+      monthly ??
+      (annual !== null ? Number((Math.pow(1 + annual, 1 / 12) - 1).toFixed(6)) : null),
+    annual,
+  };
+}
 
 export function parseCreditCard(context: ParserContext): ParserOutput {
   const warnings: string[] = [];
@@ -56,10 +86,11 @@ export function parseCreditCard(context: ParserContext): ParserOutput {
   }
 
   const declaredInvoice = extractLabeledMoney(context.text, [
-    /total da fatura/,
     /total desta fatura/,
+    /total da fatura atual/,
     /valor total da fatura/,
     /total a pagar/,
+    /\btotal da fatura\b(?! anterior)/,
   ]);
 
   if (declaredInvoice !== null && declaredInvoice > 0) {
@@ -69,6 +100,7 @@ export function parseCreditCard(context: ParserContext): ParserOutput {
   // Quadro consolidado: limite total, CET do rotativo/parcelamento e compras
   // parceladas das próximas faturas.
   const consolidated = extractConsolidated(context.text);
+  const cet = extractCet(context.text);
 
   if (rows.length === 0) warnings.push("Nenhum lançamento de compra encontrado na fatura.");
   if (reversed > 0) warnings.push("Estornos compensados foram ignorados e não geram despesa.");
@@ -90,8 +122,8 @@ export function parseCreditCard(context: ParserContext): ParserOutput {
       reimbursableTotal: Number(reimbursableTotal.toFixed(2)),
       installmentCount,
       creditLimit: consolidated.creditLimit,
-      cetMonthly: consolidated.cetMonthly,
-      cetAnnual: consolidated.cetAnnual,
+      cetMonthly: cet.monthly ?? consolidated.cetMonthly,
+      cetAnnual: cet.annual ?? consolidated.cetAnnual,
       futureInstallmentsTotal: Number(futureInstallmentsTotal.toFixed(2)),
     },
     totals: {

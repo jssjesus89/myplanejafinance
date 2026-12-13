@@ -6,6 +6,7 @@ import {
   getDebts,
   getMonthlySnapshots,
   getRecurring,
+  getTransactions,
   isDemoMode,
   resetFinancialData,
   syncEntitiesFromImport,
@@ -182,5 +183,42 @@ describe("sincronização de entidades pós-importação", () => {
     expect(current?.expenses).toBe(1_000);
     expect(current?.debtBalance).toBeCloseTo(dashboard.metrics.totalDebt, 2);
     expect(current?.netWorth).toBeCloseTo(dashboard.metrics.netWorth, 2);
+  });
+
+  it("converte pagamento de fatura já lançado em transferência", async () => {
+    if (!isDemoMode()) return;
+    const id = await userId();
+    await resetFinancialData(id);
+
+    await createTransaction(id, {
+      type: "EXPENSE",
+      description: "PAGAMENTO DE FATURA CARTAO ITAU",
+      amount: 777,
+      occurredAt: now.toISOString(),
+      source: "OFX",
+    });
+
+    const sync = await syncEntitiesFromImport(id, {
+      documentType: "CREDIT_CARD",
+      metadata: metadata({
+        documentType: "CREDIT_CARD",
+        creditCard: {
+          invoiceTotal: 777,
+          installmentTotal: 0,
+          futureCommitted: 500,
+          reversed: 0,
+          reimbursableTotal: 0,
+          installmentCount: 0,
+          creditLimit: 5_000,
+          cetMonthly: 0.08,
+          cetAnnual: 1.518,
+        },
+      }),
+    });
+
+    expect(sync.cardPaymentsReconciled).toBe(1);
+    const transactions = await getTransactions(id);
+    expect(transactions[0].type).toBe("TRANSFER");
+    expect(transactions[0].reimbursementStatus).toBe("NONE");
   });
 });

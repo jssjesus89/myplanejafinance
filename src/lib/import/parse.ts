@@ -548,6 +548,10 @@ function extractRowsFromLines(lines: string[], referenceDate: string): RawRow[] 
 
     if (!date || !description || amount <= 0) continue;
     if (description.length < 3) continue;
+    // Linhas de resumo (apenas valores/datas) e boletos longos não são
+    // lançamentos.
+    if (!/[A-Za-zÀ-ÿ]{2,}/.test(description.replace(/R\$/gi, ""))) continue;
+    if (/\d{20,}/.test(description)) continue;
     if (isIgnored(description) || isNoiseLine(description)) continue;
 
     rows.push({ date, description, amount, direction: detectDirection(amountRaw) });

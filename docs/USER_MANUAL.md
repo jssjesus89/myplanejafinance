@@ -371,9 +371,12 @@ Ao confirmar a importação, o app atualiza automaticamente o que alimenta o Das
 - **Extrato:** saldo e limite da conta, além de seguros, assinaturas, débitos automáticos e doações
   recorrentes.
 - **Holerite:** receitas na categoria Salário e contrato de consignado, quando houver desconto.
-- **Fatura:** dívida consolidada do cartão com fatura, parcelas futuras, limite e CET.
+- **Fatura:** dívida consolidada do cartão com fatura, parcelas futuras, limite e CET. Compras em
+  duas colunas (como faturas Itaú) são separadas corretamente.
 - **Financiamento:** contrato com saldo presente, saldo a prazo, parcelas, PRICE/SAC e CET.
 - **Outras despesas:** lançamentos nas datas originais e recálculo dos snapshots mensais.
+- **Pagamento de fatura:** se o extrato já contém o pagamento no valor da fatura importada, ele é
+  convertido em transferência para não duplicar a despesa.
 
 Ao final, você vê um resumo com receitas, despesas, saldo atualizado, contratos e recorrências
 sincronizados, além do botão **Ver no Dashboard**.

@@ -35,6 +35,48 @@ export type DocumentLayout = {
 type Row = { y: number; items: PdfTextItem[] };
 
 const DEFAULT_TOLERANCE = 3;
+const DATE_START = /^\s*\d{1,2}[/.-]\d{1,2}(?:[/.-]\d{2,4})?\b/;
+
+function hasLetter(value: string) {
+  return /[A-Za-zÀ-ÿ]{2,}/.test(value.replace(/R\$/gi, ""));
+}
+
+/**
+ * Detecta duas colunas de transações pelas datas repetidas em faixas de X
+ * distintas (faturas Itaú com pagamentos à esquerda e compras à direita).
+ */
+function detectDateColumnSplit(items: PdfTextItem[], tolerance = 30): number | null {
+  const dates = items.filter((item) => DATE_START.test(item.str));
+  if (dates.length < 8) return null;
+
+  const clusters: Array<{ x: number; total: number; count: number }> = [];
+  for (const item of [...dates].sort((a, b) => a.x - b.x)) {
+    const last = clusters[clusters.length - 1];
+    if (last && Math.abs(item.x - last.x) <= tolerance) {
+      last.total += item.x;
+      last.count += 1;
+      last.x = last.total / last.count;
+    } else {
+      clusters.push({ x: item.x, total: item.x, count: 1 });
+    }
+  }
+
+  const eligible = clusters.filter((cluster) => cluster.count >= 4).sort((a, b) => a.x - b.x);
+  if (eligible.length < 2) return null;
+
+  const left = eligible[0];
+  const right = eligible[eligible.length - 1];
+  if (right.x - left.x < 80) return null;
+
+  // A divisa fica imediatamente antes da coluna da direita, preservando
+  // descrições longas da coluna da esquerda.
+  const split = right.x - 8;
+  const leftItems = items.filter((item) => item.x < split).length;
+  const rightItems = items.filter((item) => item.x >= split).length;
+  if (leftItems < 6 || rightItems < 6) return null;
+  return split;
+}
+
 
 export function groupItemsIntoRows(
   items: PdfTextItem[],
@@ -82,6 +124,9 @@ export function detectColumnSplit(
   const clean = items.filter((item) => item.str && item.str.trim());
   if (clean.length < 8 || pageWidth <= 0) return null;
 
+  const dateSplit = detectDateColumnSplit(clean);
+  if (dateSplit !== null) return dateSplit;
+
   const bins = 24;
   const occupied = new Array<boolean>(bins).fill(false);
   for (const item of clean) {
@@ -107,12 +152,28 @@ export function detectColumnSplit(
     .filter((run) => run.start >= bins * 0.15 && run.start + run.length <= bins * 0.92)
     .sort((a, b) => b.length - a.length);
 
+  const candidateSplits = new Set<number>();
+  for (const run of candidates) {
+    candidateSplits.add(((run.start + run.length / 2) / bins) * pageWidth);
+  }
+
+  // Vãos reais entre posições X (funciona quando a coluna da direita começa
+  // logo após descrições longas, como nas faturas Itaú).
+  const xs = Array.from(new Set(clean.map((item) => item.x))).sort((a, b) => a - b);
+  for (let index = 1; index < xs.length; index++) {
+    const previous = xs[index - 1];
+    const next = xs[index];
+    const gap = next - previous;
+    if (gap < 18) continue;
+    if (previous < pageWidth * 0.15 || next > pageWidth * 0.9) continue;
+    candidateSplits.add((previous + next) / 2);
+  }
+
   const hasMoney = (value: string) => /-?(?:R\$\s*)?\d{1,3}(?:\.\d{3})*,\d{2}-?/i.test(value);
   const hasDate = (value: string) =>
     /\b\d{1,2}[/.-]\d{1,2}(?:[/.-]\d{2,4})?\b|\b\d{4}-\d{2}-\d{2}\b/.test(value);
 
-  for (const run of candidates) {
-    const split = ((run.start + run.length / 2) / bins) * pageWidth;
+  for (const split of candidateSplits) {
     const left = clean.filter((item) => item.x < split);
     const right = clean.filter((item) => item.x >= split);
     if (left.length < 4 || right.length < 4) continue;
@@ -121,6 +182,11 @@ export function detectColumnSplit(
     const rightDates = right.filter((item) => hasDate(item.str)).length / right.length;
     const leftMoney = left.filter((item) => hasMoney(item.str)).length / left.length;
     const rightMoney = right.filter((item) => hasMoney(item.str)).length / right.length;
+    const rightWords = right.filter((item) => hasLetter(item.str)).length / right.length;
+    const leftDateCount = left.filter((item) => hasDate(item.str)).length;
+    const rightDateCount = right.filter((item) => hasDate(item.str)).length;
+    const leftMoneyCount = left.filter((item) => hasMoney(item.str)).length;
+    const rightWordCount = right.filter((item) => hasLetter(item.str)).length;
 
     // Duas listas independentes de lançamentos: ambos os lados têm datas.
     // Uma tabela única (descrição à esquerda, valor à direita) só tem datas
@@ -129,6 +195,19 @@ export function detectColumnSplit(
       // Evita falsos positivos quando o vão separa apenas uma coluna estreita.
       if (leftMoney >= 0.1 && rightMoney >= 0.1) return split;
       if (leftDates >= 0.5 && rightDates >= 0.5) return split;
+    }
+
+    // Coluna de transações à esquerda e texto explicativo à direita (faturas
+    // Itaú): separa para não concatenar encargos/limites na descrição.
+    // Usa contagens absolutas porque o texto é fragmentado em muitas palavras.
+    if (
+      leftDateCount >= 6 &&
+      rightDateCount <= 2 &&
+      rightWordCount >= 20 &&
+      leftMoneyCount >= 10 &&
+      rightWords >= 0.3
+    ) {
+      return split;
     }
   }
 
@@ -342,11 +421,21 @@ const NOISE_PHRASES = [
   "sac 0800",
   "simulacao de parcelamento",
   "simulacao da fatura",
+  "simulacao de compras",
   "parcelamento da fatura",
   "parcelamento de fatura",
   "pagamento minimo",
   "juros do rotativo",
   "rotativo e parcelado",
+  "juros de mora",
+  "multa por atraso",
+  "juros maximos",
+  "juros e encargos",
+  "encargos cobrados",
+  "total de encargos",
+  "valor original da divida",
+  "novo teto",
+  "credito rotativo",
   "esta fatura nao",
   "este documento nao",
   "documento de uso",
@@ -356,6 +445,43 @@ const NOISE_PHRASES = [
   "tabela de tarifas",
   "tarifas vigentes",
   "encargos por atraso",
+  "pagamento efetuado",
+  "pagamento obrigatorio",
+  "previsao",
+  "fechamento",
+  "vencimento:",
+  "emissao:",
+  "postagem:",
+  "total da fatura",
+  "total desta fatura",
+  "total dos pagamentos",
+  "total dos lancamentos",
+  "saldo financiado",
+  "lancamentos atuais",
+  "limite total de credito",
+  "limite disponivel",
+  "limites de credito",
+  "valor total financiado",
+  "total a pagar",
+  "recibo do pagador",
+  "nosso numero",
+  "nome do pagador",
+  "nome do beneficiario",
+  "autenticacao mecanica",
+  "uso do banco",
+  "local de pagamento",
+  "data de vencimento",
+  "agencia/codigo",
+  "endereco do beneficiario",
+  "sacador avalista",
+  "banco itau",
+  "resumo da fatura",
+  "preparamos outra opcao",
+  "saldo restante",
+  "rotativo e respectivos",
+  "valor do documento",
+  "esses sao os seus limites",
+  "encargos (financiamento",
 ];
 
 /** Blocos legais, institucionais e simulações não viram lançamentos. */

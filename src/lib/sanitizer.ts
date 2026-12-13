@@ -360,23 +360,23 @@ function applyRedaction(
   return { text, findings, hadPII: findings.length > 0 };
 }
 
-const TRANSFER_OR_COMPANY_WORDS =
-  /\b(?:PIX|TED|DOC|TRANSFER[EÊ]NCIA|ENVIADO|ENVIADA|RECEBIDO|RECEBIDA|AGENDADO|AGENDADA|PARA|LTDA|ME|EPP|EIRELI|S\.?\s?A\.?|MERCADO|LOJA|HOTEL|POSTO|RESTAURANTE|FARMACIA|FARM[AÁ]CIA|SUPERMERCADO|COMERCIO|COM[EÉ]RCIO)\b/i;
+const NON_NAME_WORDS =
+  /\b(?:PAGAMENTO|PAGO|FATURA|BOLETO|PIX|TED|DOC|TRANSFER[EÊ]NCIA|COMPRA|D[EÉ]BITO|CR[EÉ]DITO|SAQUE|DEP[OÓ]SITO|ENVIADO|ENVIADA|RECEBIDO|RECEBIDA|TRANSA[CÇ][AÃ]O|SEGURO|IMPOSTO|TARIFA|JUROS|IOF|CONTA|AG[EÊ]NCIA|BANCO|CART[AÃ]O|LIMITE|SALDO|VALOR|TOTAL|PARCELA|EMPR[EÉ]STIMO|FINANCIAMENTO|RENDIMENTO|APLICA[CÇ][AÃ]O|RESGATE|ESTORNO|DEVOLU[CÇ][AÃ]O|PAGADOR|BENEFICI[AÁ]RIO)\b/i;
 
 export function redactParticipantFields(text: string) {
-  // Nomes completos em caixa alta com partícula (ex.: "FULANO DE TAL") ou
-  // sequências muito longas (5+ palavras), preservando descrições comerciais
-  // e transferências para empresas.
-  return mapOutsideMarkers(text, (segment) =>
-    segment
-      .replace(
-        /\b[A-ZÀ-Ú]{2,}(?:\s+(?:DE|DA|DO|DOS|DAS)\s+[A-ZÀ-Ú]{2,})+(?:\s+[A-ZÀ-Ú]{2,}){0,2}\b/g,
-        "[NOME REMOVIDO]",
-      )
-      .replace(/\b(?:[A-ZÀ-Ú]{2,}\s+){4,}[A-ZÀ-Ú]{2,}\b/g, (match) =>
-        TRANSFER_OR_COMPANY_WORDS.test(match) ? match : "[NOME REMOVIDO]",
-      ),
-  );
+  // Nomes completos em caixa alta com partícula (ex.: "FULANO DE TAL").
+  // Descrições comerciais/bancárias longas são preservadas para categorização
+  // e reconciliação (ex.: "PAGAMENTO DE FATURA ...").
+  return mapOutsideMarkers(text, (segment) => {
+    const transfer = redactTransferCounterparty(segment);
+    if (transfer.count > 0) {
+      return transfer.text.replaceAll("[PESSOA REMOVIDA]", "[NOME REMOVIDO]");
+    }
+    return segment.replace(
+      /\b[A-ZÀ-Ú]{2,}(?:\s+(?:DE|DA|DO|DOS|DAS)\s+[A-ZÀ-Ú]{2,})+(?:\s+[A-ZÀ-Ú]{2,}){0,2}\b/g,
+      (match) => (NON_NAME_WORDS.test(match) ? match : "[NOME REMOVIDO]"),
+    );
+  });
 }
 
 export function isProbablySafe(text: string) {

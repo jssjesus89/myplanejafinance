@@ -91,6 +91,8 @@ model User {
   recoveryCodes   RecoveryCode[]
   merchantRules   MerchantRule[]
   importBatches   ImportBatch[]
+  investments     Investment[]
+  monthlySnapshots MonthlySnapshot[]
   auditLogs       AuditLog[]
 
   @@index([email])
@@ -269,6 +271,55 @@ model ImportBatch {
   user         User                @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@index([userId, createdAt])
+}
+
+enum InvestmentKind {
+  CDB
+  TESOURO
+  FUNDO
+  ACOES
+  FII
+  POUPANCA
+  CRIPTO
+  OUTRO
+}
+
+model Investment {
+  id                  String         @id @default(cuid())
+  userId              String
+  name                String
+  kind                InvestmentKind
+  principal           Decimal        @db.Decimal(14, 2)
+  currentValue        Decimal        @db.Decimal(14, 2)
+  monthlyContribution Decimal        @default(0) @db.Decimal(14, 2)
+  startedAt           DateTime       @default(now())
+  isActive            Boolean        @default(true)
+  createdAt           DateTime       @default(now())
+  updatedAt           DateTime       @updatedAt
+  user                User           @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, isActive])
+}
+
+model MonthlySnapshot {
+  id                String   @id @default(cuid())
+  userId            String
+  month             String // YYYY-MM
+  income            Decimal  @db.Decimal(14, 2)
+  expenses          Decimal  @db.Decimal(14, 2)
+  freeCashFlow      Decimal  @db.Decimal(14, 2)
+  savingsRate       Decimal  @db.Decimal(7, 6)
+  debtBalance       Decimal? @db.Decimal(14, 2)
+  debtPayments      Decimal? @db.Decimal(14, 2)
+  investmentBalance Decimal? @db.Decimal(14, 2)
+  netWorth          Decimal? @db.Decimal(14, 2)
+  reserveMonths     Decimal? @db.Decimal(7, 2)
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+  user              User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, month])
+  @@index([userId, month])
 }
 
 model AuditLog {

@@ -4,6 +4,8 @@ import type {
   Account,
   Category,
   Debt,
+  Investment,
+  MonthlySnapshot,
   RecurringExpense,
   Transaction,
 } from "@/lib/types";
@@ -87,6 +89,8 @@ export type DemoState = {
   refundPockets: Map<string, number>;
   merchantRules: DemoMerchantRule[];
   importBatches: DemoImportBatch[];
+  investments: Investment[];
+  monthlySnapshots: MonthlySnapshot[];
   auditLogs: DemoAuditLog[];
   tokens: DemoToken[];
   passwordHistory: DemoPasswordHistory[];
@@ -404,6 +408,29 @@ export async function buildDemoSeed(): Promise<DemoState> {
     refundPockets: new Map([["user-demo", 0]]),
     merchantRules,
     importBatches: [],
+    investments: [
+      {
+        id: "inv-tesouro",
+        name: "Tesouro Selic 2029",
+        kind: "TESOURO",
+        principal: 10_000,
+        currentValue: 11_250,
+        monthlyContribution: 500,
+        startedAt: iso(new Date(now.getTime() - 180 * 86_400_000)),
+        isActive: true,
+      },
+      {
+        id: "inv-cdb",
+        name: "CDB liquidez diária",
+        kind: "CDB",
+        principal: 7_000,
+        currentValue: 7_420,
+        monthlyContribution: 300,
+        startedAt: iso(new Date(now.getTime() - 120 * 86_400_000)),
+        isActive: true,
+      },
+    ],
+    monthlySnapshots: [],
     auditLogs: [],
     tokens: [],
     passwordHistory: [

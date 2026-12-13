@@ -26,6 +26,9 @@ import type {
   Debt,
   ImportDocumentType,
   ImportSource,
+  Investment,
+  InvestmentKind,
+  MonthlySnapshot,
   RecurringExpense,
   ReimbursementStatus,
   Transaction,
@@ -1025,6 +1028,248 @@ export async function updateTransaction(
   return mapTransaction(row);
 }
 
+export type InvestmentInput = {
+  name: string;
+  kind: InvestmentKind;
+  principal: number;
+  currentValue: number;
+  monthlyContribution?: number;
+  startedAt?: string;
+  isActive?: boolean;
+};
+
+export async function getInvestments(userId: string): Promise<Investment[]> {
+  if (isDemoMode()) {
+    const state = await getDemoState();
+    return state.investments.filter((investment) => investment.isActive).map((investment) => ({ ...investment }));
+  }
+  const rows = await db().investment.findMany({
+    where: { userId, isActive: true },
+    orderBy: { createdAt: "asc" },
+  });
+  return rows.map(mapInvestment);
+}
+
+export async function createInvestment(userId: string, input: InvestmentInput): Promise<Investment> {
+  if (isDemoMode()) {
+    const state = await getDemoState();
+    const investment: Investment = {
+      id: `inv-${randomUUID()}`,
+      name: input.name,
+      kind: input.kind,
+      principal: Number(input.principal.toFixed(2)),
+      currentValue: Number(input.currentValue.toFixed(2)),
+      monthlyContribution: Number((input.monthlyContribution ?? 0).toFixed(2)),
+      startedAt: input.startedAt ? new Date(input.startedAt).toISOString() : new Date().toISOString(),
+      isActive: input.isActive ?? true,
+    };
+    state.investments.push(investment);
+    return { ...investment };
+  }
+  const row = await db().investment.create({
+    data: {
+      userId,
+      name: input.name,
+      kind: input.kind as any,
+      principal: input.principal,
+      currentValue: input.currentValue,
+      monthlyContribution: input.monthlyContribution ?? 0,
+      startedAt: input.startedAt ? new Date(input.startedAt) : new Date(),
+      isActive: input.isActive ?? true,
+    },
+  });
+  return mapInvestment(row);
+}
+
+export async function updateInvestment(
+  userId: string,
+  id: string,
+  input: Partial<Omit<InvestmentInput, "kind">> & { kind?: InvestmentKind },
+): Promise<Investment | null> {
+  if (isDemoMode()) {
+    const state = await getDemoState();
+    const investment = state.investments.find((item) => item.id === id);
+    if (!investment) return null;
+    if (input.name !== undefined) investment.name = input.name;
+    if (input.kind !== undefined) investment.kind = input.kind;
+    if (input.principal !== undefined) investment.principal = input.principal;
+    if (input.currentValue !== undefined) investment.currentValue = input.currentValue;
+    if (input.monthlyContribution !== undefined) investment.monthlyContribution = input.monthlyContribution;
+    if (input.startedAt !== undefined) investment.startedAt = new Date(input.startedAt).toISOString();
+    if (input.isActive !== undefined) investment.isActive = input.isActive;
+    return { ...investment };
+  }
+  const data: any = {};
+  if (input.name !== undefined) data.name = input.name;
+  if (input.kind !== undefined) data.kind = input.kind;
+  if (input.principal !== undefined) data.principal = input.principal;
+  if (input.currentValue !== undefined) data.currentValue = input.currentValue;
+  if (input.monthlyContribution !== undefined) data.monthlyContribution = input.monthlyContribution;
+  if (input.startedAt !== undefined) data.startedAt = new Date(input.startedAt);
+  if (input.isActive !== undefined) data.isActive = input.isActive;
+  const row = await db().investment.update({ where: { id, userId }, data });
+  return mapInvestment(row);
+}
+
+export async function deleteInvestment(userId: string, id: string) {
+  if (isDemoMode()) {
+    const state = await getDemoState();
+    const index = state.investments.findIndex((item) => item.id === id);
+    if (index >= 0) state.investments.splice(index, 1);
+    return index >= 0;
+  }
+  await db().investment.delete({ where: { id, userId } });
+  return true;
+}
+
+export async function getMonthlySnapshots(userId: string, months = 24): Promise<MonthlySnapshot[]> {
+  if (isDemoMode()) {
+    const state = await getDemoState();
+    return state.monthlySnapshots
+      .slice()
+      .sort((a, b) => a.month.localeCompare(b.month))
+      .slice(-months)
+      .map((snapshot) => ({ ...snapshot }));
+  }
+  const rows = await db().monthlySnapshot.findMany({
+    where: { userId },
+    orderBy: { month: "desc" },
+    take: months,
+  });
+  return rows.map(mapSnapshot).reverse();
+}
+
+export async function upsertMonthlySnapshot(userId: string, snapshot: MonthlySnapshot) {
+  if (isDemoMode()) {
+    const state = await getDemoState();
+    const index = state.monthlySnapshots.findIndex((item) => item.month === snapshot.month);
+    if (index >= 0) state.monthlySnapshots[index] = { ...snapshot };
+    else state.monthlySnapshots.push({ ...snapshot });
+    return;
+  }
+  await db().monthlySnapshot.upsert({
+    where: { userId_month: { userId, month: snapshot.month } },
+    create: {
+      userId,
+      month: snapshot.month,
+      income: snapshot.income,
+      expenses: snapshot.expenses,
+      freeCashFlow: snapshot.freeCashFlow,
+      savingsRate: snapshot.savingsRate,
+      debtBalance: snapshot.debtBalance,
+      debtPayments: snapshot.debtPayments,
+      investmentBalance: snapshot.investmentBalance,
+      netWorth: snapshot.netWorth,
+      reserveMonths: snapshot.reserveMonths,
+    },
+    update: {
+      income: snapshot.income,
+      expenses: snapshot.expenses,
+      freeCashFlow: snapshot.freeCashFlow,
+      savingsRate: snapshot.savingsRate,
+      debtBalance: snapshot.debtBalance,
+      debtPayments: snapshot.debtPayments,
+      investmentBalance: snapshot.investmentBalance,
+      netWorth: snapshot.netWorth,
+      reserveMonths: snapshot.reserveMonths,
+    },
+  });
+}
+
+export async function deleteMonthlySnapshots(userId: string) {
+  if (isDemoMode()) {
+    const state = await getDemoState();
+    state.monthlySnapshots = [];
+    return;
+  }
+  await db().monthlySnapshot.deleteMany({ where: { userId } });
+}
+
+export type ResetFinancialCounts = {
+  transactions: number;
+  debts: number;
+  recurring: number;
+  importBatches: number;
+  merchantRules: number;
+  investments: number;
+  snapshots: number;
+  refundPocket: number;
+  accounts: number;
+};
+
+/**
+ * Zera somente os dados financeiros do usuário. Preserva conta, segurança,
+ * categorias, sessões e auditoria. Executado em transação no Prisma.
+ */
+export async function resetFinancialData(
+  userId: string,
+  options?: { includeMerchantRules?: boolean },
+): Promise<ResetFinancialCounts> {
+  const includeMerchantRules = options?.includeMerchantRules ?? true;
+
+  if (isDemoMode()) {
+    const state = await getDemoState();
+    if (!state.users.some((user) => user.id === userId)) {
+      throw new Error("Conta não encontrada.");
+    }
+    const counts: ResetFinancialCounts = {
+      transactions: state.transactions.length,
+      debts: state.debts.length,
+      recurring: state.recurring.length,
+      importBatches: state.importBatches.length,
+      merchantRules: includeMerchantRules ? state.merchantRules.length : 0,
+      investments: state.investments.length,
+      snapshots: state.monthlySnapshots.length,
+      refundPocket: state.refundPockets.get(userId) ?? 0,
+      accounts: state.accounts.filter((account) => account.balance !== 0).length,
+    };
+    state.transactions = [];
+    state.debts = [];
+    state.recurring = [];
+    state.importBatches = [];
+    if (includeMerchantRules) state.merchantRules = [];
+    state.investments = [];
+    state.monthlySnapshots = [];
+    state.refundPockets.set(userId, 0);
+    for (const account of state.accounts) account.balance = 0;
+    return counts;
+  }
+
+  return db().$transaction(async (tx) => {
+    const pocketBefore = await tx.refundPocket.findUnique({ where: { userId } });
+    const accountsWithBalance = await tx.account.count({
+      where: { userId, NOT: { balance: 0 } },
+    });
+    const transactions = await tx.transaction.deleteMany({ where: { userId } });
+    const debts = await tx.debt.deleteMany({ where: { userId } });
+    const recurring = await tx.recurringExpense.deleteMany({ where: { userId } });
+    const importBatches = await tx.importBatch.deleteMany({ where: { userId } });
+    const merchantRules = includeMerchantRules
+      ? await tx.merchantRule.deleteMany({ where: { userId } })
+      : { count: 0 };
+    const investments = await tx.investment.deleteMany({ where: { userId } });
+    const snapshots = await tx.monthlySnapshot.deleteMany({ where: { userId } });
+    await tx.refundPocket.upsert({
+      where: { userId },
+      create: { userId, balance: 0 },
+      update: { balance: 0 },
+    });
+    await tx.account.updateMany({ where: { userId }, data: { balance: 0 } });
+
+    return {
+      transactions: transactions.count,
+      debts: debts.count,
+      recurring: recurring.count,
+      importBatches: importBatches.count,
+      merchantRules: merchantRules.count,
+      investments: investments.count,
+      snapshots: snapshots.count,
+      refundPocket: n(pocketBefore?.balance),
+      accounts: accountsWithBalance,
+    };
+  });
+}
+
 export async function deleteTransaction(userId: string, id: string) {
   if (isDemoMode()) {
     const state = await getDemoState();
@@ -1034,6 +1279,34 @@ export async function deleteTransaction(userId: string, id: string) {
   }
   await db().transaction.delete({ where: { id, userId } });
   return true;
+}
+
+function mapInvestment(row: any): Investment {
+  return {
+    id: row.id,
+    name: row.name,
+    kind: row.kind,
+    principal: n(row.principal),
+    currentValue: n(row.currentValue),
+    monthlyContribution: n(row.monthlyContribution),
+    startedAt: iso(row.startedAt) ?? new Date().toISOString(),
+    isActive: Boolean(row.isActive),
+  };
+}
+
+function mapSnapshot(row: any): MonthlySnapshot {
+  return {
+    month: row.month,
+    income: n(row.income),
+    expenses: n(row.expenses),
+    freeCashFlow: n(row.freeCashFlow),
+    savingsRate: n(row.savingsRate),
+    debtBalance: row.debtBalance == null ? null : n(row.debtBalance),
+    debtPayments: row.debtPayments == null ? null : n(row.debtPayments),
+    investmentBalance: row.investmentBalance == null ? null : n(row.investmentBalance),
+    netWorth: row.netWorth == null ? null : n(row.netWorth),
+    reserveMonths: row.reserveMonths == null ? null : n(row.reserveMonths),
+  };
 }
 
 export async function getAccounts(userId: string): Promise<Account[]> {
@@ -1328,23 +1601,35 @@ export async function getDashboardData(userId: string): Promise<DashboardData> {
 }
 
 export async function exportUserData(userId: string) {
-  const [user, categories, transactions, accounts, debts, recurring, refundPocket, merchantRules] =
-    await Promise.all([
-      findUserById(userId),
-      getCategories(userId),
-      getTransactions(userId, { limit: 5000 }),
-      getAccounts(userId),
-      getDebts(userId),
-      getRecurring(userId),
-      getRefundPocket(userId),
-      getMerchantRules(userId),
-    ]);
+  const [
+    user,
+    categories,
+    transactions,
+    accounts,
+    debts,
+    recurring,
+    refundPocket,
+    merchantRules,
+    investments,
+    monthlySnapshots,
+  ] = await Promise.all([
+    findUserById(userId),
+    getCategories(userId),
+    getTransactions(userId, { limit: 5000 }),
+    getAccounts(userId),
+    getDebts(userId),
+    getRecurring(userId),
+    getRefundPocket(userId),
+    getMerchantRules(userId),
+    getInvestments(userId),
+    getMonthlySnapshots(userId, 120),
+  ]);
 
   if (!user) throw new Error("Conta não encontrada.");
 
   return {
     exportedAt: new Date().toISOString(),
-    formatVersion: 1,
+    formatVersion: 2,
     user: {
       id: user.id,
       firstName: user.firstName,
@@ -1360,6 +1645,8 @@ export async function exportUserData(userId: string) {
     debts,
     recurring,
     merchantRules,
+    investments,
+    monthlySnapshots,
   };
 }
 

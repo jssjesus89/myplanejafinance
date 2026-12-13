@@ -95,6 +95,11 @@ export function SecurityPanel({
   const [deletePassword, setDeletePassword] = React.useState("");
   const [deleteConfirmation, setDeleteConfirmation] = React.useState("");
   const [deleting, setDeleting] = React.useState(false);
+  const [resetPassword, setResetPassword] = React.useState("");
+  const [resetConfirmation, setResetConfirmation] = React.useState("");
+  const [resetting, setResetting] = React.useState(false);
+  const [resetError, setResetError] = React.useState<string | null>(null);
+  const [resetNotice, setResetNotice] = React.useState<string | null>(null);
   const [loggingOutAll, setLoggingOutAll] = React.useState(false);
 
   const strength = evaluatePassword(newPassword);
@@ -291,6 +296,35 @@ export function SecurityPanel({
       setPrivacyError(err instanceof ApiError ? err.message : "Não foi possível encerrar as sessões.");
     } finally {
       setLoggingOutAll(false);
+    }
+  };
+
+  const resetFinancialData = async (event: React.FormEvent) => {
+    event.preventDefault();
+    setResetting(true);
+    setResetError(null);
+    setResetNotice(null);
+    try {
+      const data = await postJson<{
+        message: string;
+        counts: Record<string, number>;
+      }>("/api/account/reset-financial", {
+        password: resetPassword,
+        confirmation: resetConfirmation,
+      });
+      const total = Object.entries(data.counts)
+        .filter(([key]) => key !== "refundPocket")
+        .reduce((acc, [, value]) => acc + value, 0);
+      setResetNotice(`${data.message} ${total} registro(s) removido(s) ou zerado(s).`);
+      setResetPassword("");
+      setResetConfirmation("");
+      router.refresh();
+    } catch (err) {
+      setResetError(
+        err instanceof ApiError ? err.message : "Não foi possível zerar os dados financeiros.",
+      );
+    } finally {
+      setResetting(false);
     }
   };
 
@@ -708,6 +742,54 @@ export function SecurityPanel({
               </Button>
             </div>
           </div>
+
+          <details className="rounded-xl border border-amber-500/30 bg-amber-500/5 p-4">
+            <summary className="cursor-pointer text-xs font-semibold text-amber-800 dark:text-amber-200">
+              Zerar dados financeiros (começar do zero)
+            </summary>
+            <form onSubmit={resetFinancialData} className="mt-4 space-y-3">
+              <p className="text-[11px] leading-relaxed text-muted-foreground">
+                Apaga lançamentos, dívidas, cofre, recorrências, lotes de importação, regras de
+                comerciante, investimentos e snapshots mensais. <strong>Conta, categorias, senha,
+                2FA e auditoria são preservados.</strong> Exporte seus dados antes: a ação é
+                irreversível. Digite <strong>ZERAR</strong> para confirmar.
+              </p>
+              {resetError ? <Alert variant="destructive">{resetError}</Alert> : null}
+              {resetNotice ? <Alert variant="success">{resetNotice}</Alert> : null}
+              <div className="grid gap-3 sm:grid-cols-2">
+                <div className="space-y-2">
+                  <Label htmlFor="reset-password">Senha atual</Label>
+                  <Input
+                    id="reset-password"
+                    type="password"
+                    autoComplete="current-password"
+                    value={resetPassword}
+                    onChange={(event) => setResetPassword(event.target.value)}
+                    required
+                  />
+                </div>
+                <div className="space-y-2">
+                  <Label htmlFor="reset-confirmation">Confirmação</Label>
+                  <Input
+                    id="reset-confirmation"
+                    placeholder="ZERAR"
+                    value={resetConfirmation}
+                    onChange={(event) => setResetConfirmation(event.target.value.toUpperCase())}
+                    required
+                  />
+                </div>
+              </div>
+              <Button
+                type="submit"
+                variant="destructive"
+                size="sm"
+                disabled={resetting || resetConfirmation !== "ZERAR"}
+              >
+                {resetting ? <Loader2 className="size-3.5 animate-spin" /> : <Trash2 className="size-3.5" />}
+                Zerar dados financeiros
+              </Button>
+            </form>
+          </details>
 
           <details className="rounded-xl border border-red-500/25 bg-red-500/5 p-4">
             <summary className="cursor-pointer text-xs font-semibold text-red-700 dark:text-red-300">

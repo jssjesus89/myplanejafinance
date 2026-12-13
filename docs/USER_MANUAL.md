@@ -21,6 +21,7 @@
 12. [Perguntas frequentes](#12-perguntas-frequentes)
 13. [Solução de problemas](#13-solução-de-problemas)
 14. [Parecer do consultor](#14-parecer-do-consultor)
+15. [Evolução mensal](#15-evolução-mensal)
 
 ---
 
@@ -43,6 +44,7 @@ dívidas, patrimônio, câmbio e investimentos. O diferencial é a **privacidade
 | Lançamentos | Cadastro, edição e exclusão manual de receitas e despesas. |
 | Importar extrato | Leitura local de extratos, holerites, faturas, financiamentos, boletos e imagens (OCR) com pré-visualização e selo de privacidade. |
 | Parecer do consultor | Diagnóstico executivo, mapa de vazamentos, plano de dívidas por CET e investimentos em 3 fases. |
+| Evolução mensal | Comparação mês a mês de salários, despesas, dívidas e investimentos, com status e dicas. |
 | Reembolsos | Controle do dinheiro corporativo e do cofre blindado de reembolsos. |
 | Câmbio | Cotação USD/BRL e EUR/BRL atualizada a cada 30 segundos + calculadora. |
 | Investimentos | Sugestões em três fases, comparação de produtos e taxa Selic/CDI. |
@@ -160,6 +162,20 @@ Reiniciar o servidor restaura os dados de exemplo; nenhuma informação é persi
 - Evite usar redes públicas para importar extratos.
 - Revise os lançamentos marcados como reembolsáveis antes de confirmar.
 
+### 3.4 Zerar dados financeiros
+
+Em **Segurança → Privacidade e dados (LGPD)** existe a opção **Zerar dados financeiros**.
+
+- Apaga lançamentos, dívidas, cofre, despesas recorrentes, lotes de importação, regras de
+  comerciante, investimentos e snapshots mensais.
+- Zera o saldo das contas e o cofre.
+- **Preserva** sua conta, senha, 2FA, códigos de recuperação, categorias e auditoria.
+- Exige a senha atual e a confirmação digitada `ZERAR`.
+- Exporte seus dados antes: a ação é irreversível.
+
+Use essa opção quando quiser começar do zero e gravar as informações apenas a partir dos documentos
+que serão importados.
+
 ---
 
 ## 4. Dashboard
@@ -174,7 +190,7 @@ O dashboard reúne cinco indicadores principais:
 
 ### Gráficos
 
-- **Despesas por categoria:** distribuição do mês nas 9 categorias principais.
+- **Despesas por categoria:** distribuição do mês nas 11 categorias principais.
 - **Fluxo de caixa:** receitas, despesas e despesas de trabalho nos últimos meses.
 - **Curva da dívida:** projeção do saldo devedor com e sem amortização extra.
 
@@ -208,7 +224,7 @@ O dashboard reúne cinco indicadores principais:
 
 ### 5.3 Categorias
 
-As 9 categorias padrão são:
+As 11 categorias padrão são:
 
 1. Salário e Proventos
 2. Reembolsos Corporativos
@@ -417,6 +433,26 @@ O motor de sugestões trabalha em **três fases**, sempre priorizando segurança
 Cada produto exibe liquidez, risco, retorno mensal/anual esperado e observação tributária. As
 estimativas são educativas e não constituem recomendação de investimento.
 
+### Minhas posições
+
+Na seção **Minhas posições** você registra onde o dinheiro está investido:
+
+1. Informe nome, tipo (CDB, Tesouro, fundo, ações, FII, poupança, cripto ou outro), valor aportado,
+   valor atual e aporte mensal.
+2. O total da carteira e o valor aportado aparecem no topo.
+3. Atualize o valor atual sempre que quiser; a Evolução mensal passa a considerar o saldo.
+4. Remova posições encerradas.
+
+As posições alimentam o `investmentBalance` dos snapshots mensais e aparecem nos gráficos de
+patrimônio da página **Evolução mensal**.
+
+### Boas práticas e dicas
+
+A página também reúne uma biblioteca de boas práticas: reserva de 3 a 6 meses, quitação de dívidas
+caras antes de investir, aportes automáticos, diversificação, custos e tributação, evitar o rotativo,
+revisão mensal, rebalanceamento e metas com prazo. As dicas contextuais do seu momento aparecem em
+**Evolução mensal**.
+
 ---
 
 ## 10. Simulador de amortização
@@ -531,6 +567,7 @@ Solicite a exclusão em **Segurança** ou pelo canal de suporte. Os dados vincul
 | PDF sem texto | Documento escaneado (imagem) | O app tenta OCR local automaticamente; se demorar, aguarde ou use CSV/OFX. |
 | OCR lento ou impreciso | Imagem de baixa qualidade | Use uma foto nítida, sem sombras, ou prefira o PDF com texto selecionável. |
 | Pagamento de fatura duplicado | Conciliação não aplicada | Marque o lançamento como pagamento de fatura para virar transferência. |
+| Quero começar do zero | Dados antigos de demonstração ou importações anteriores | Segurança → Privacidade e dados → **Zerar dados financeiros** (senha + `ZERAR`). |
 | Erro de CSRF | Origem diferente do domínio da aplicação | Acesse pelo domínio oficial e recarregue. |
 
 ---
@@ -578,6 +615,44 @@ são ocultados automaticamente, deixando apenas o relatório para salvar em PDF.
 
 > O parecer é conteúdo educacional e informativo gerado a partir dos seus próprios dados. Não
 > constitui recomendação individual de investimento (CVM).
+
+---
+
+## 15. Evolução mensal
+
+A página **Evolução mensal** (menu **Inteligência → Evolução mensal**) compara os últimos 12 meses e
+responde: o seu resultado financeiro está bom ou ruim?
+
+### 15.1 O que é comparado
+
+- **Receitas:** salários e outras entradas do mês.
+- **Despesas:** gastos totais e variação em relação ao mês anterior.
+- **Fluxo livre e taxa de poupança:** quanto sobrou e qual percentual da renda foi preservado.
+- **Dívidas:** saldo devedor, parcelas e comprometimento da renda.
+- **Investimentos:** saldo da carteira e evolução.
+- **Patrimônio e reserva:** patrimônio líquido e meses de despesas cobertos pelo cofre.
+
+### 15.2 Status
+
+| Status | Critério resumido |
+| --- | --- |
+| **Saudável** | Poupança ≥ 20%, fluxo positivo, dívida controlada e investimentos crescendo. |
+| **Atenção** | Resultado misto, poupança entre 10% e 20% ou comprometimento entre 30% e 50%. |
+| **Crítico** | Fluxo negativo, poupança < 10%, comprometimento > 50% ou dívida crescendo. |
+
+Cada mês mostra os motivos objetivos do status e a média de 3 meses. As comparações de 3 e 12 meses
+indicam se renda, despesas e fluxo estão melhorando ou piorando.
+
+### 15.3 Gráficos e tabela
+
+- Receitas × despesas com linha de fluxo livre.
+- Dívidas, investimentos e patrimônio (meses sem snapshot aparecem como lacunas, sem valores
+  inventados).
+- Tabela mês a mês com variação e status colorido.
+- Dicas contextuais para o seu momento e biblioteca de boas práticas.
+
+> A Evolução mensal é educativa e usa apenas os seus dados. Não é recomendação individual de
+> investimento (CVM).
 
 ---
 

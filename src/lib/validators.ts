@@ -270,6 +270,43 @@ export const merchantRuleSchema = z
 
 export const refundPocketSchema = z.object({ balance: z.coerce.number().min(0).max(1_000_000) }).strict();
 
+export const investmentKindSchema = z.enum([
+  "CDB",
+  "TESOURO",
+  "FUNDO",
+  "ACOES",
+  "FII",
+  "POUPANCA",
+  "CRIPTO",
+  "OUTRO",
+]);
+
+export const investmentSchema = z
+  .object({
+    name: z.string().trim().min(2, "Informe o nome da posição.").max(60),
+    kind: investmentKindSchema,
+    principal: z.coerce.number().min(0).max(1_000_000_000),
+    currentValue: z.coerce.number().min(0).max(1_000_000_000),
+    monthlyContribution: z.coerce.number().min(0).max(1_000_000).optional(),
+    startedAt: z
+      .string()
+      .datetime()
+      .or(z.string().regex(/^\d{4}-\d{2}-\d{2}$/))
+      .optional(),
+    isActive: z.boolean().optional(),
+  })
+  .strict();
+
+export const investmentUpdateSchema = investmentSchema.partial();
+
+export const resetFinancialSchema = z
+  .object({
+    password: z.string().min(1, "Informe a senha atual.").max(128),
+    confirmation: z.literal("ZERAR", { message: "Digite ZERAR para confirmar." }),
+    includeMerchantRules: z.boolean().optional(),
+  })
+  .strict();
+
 export function firstError(error: z.ZodError) {
   return error.issues[0]?.message ?? "Dados inválidos.";
 }

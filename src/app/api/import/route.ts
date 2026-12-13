@@ -17,6 +17,7 @@ import {
   upsertMerchantRule,
 } from "@/lib/repository";
 import { firstError, importBatchSchema } from "@/lib/validators";
+import { syncCurrentSnapshot } from "@/lib/monthly-snapshots";
 import type { SanitizedRow, TransactionType } from "@/lib/types";
 
 export const dynamic = "force-dynamic";
@@ -188,6 +189,9 @@ export async function POST(request: Request) {
       source: parsed.data.source,
       documentType: parsed.data.documentType ?? null,
       metadata: (parsed.data.metadata as Record<string, unknown> | undefined) ?? null,
+    });
+    await syncCurrentSnapshot(auth.user.id).catch((error) => {
+      console.warn("[import] snapshot", error);
     });
   }
 

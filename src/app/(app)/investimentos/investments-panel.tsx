@@ -21,16 +21,23 @@ import { Alert } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import { Input } from "@/components/ui/input";
+import { Input, Select } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import type { Indicators, InvestmentSuggestion } from "@/lib/types";
-import { getJson } from "@/lib/client";
+import type { Indicators, Investment, InvestmentKind, InvestmentSuggestion } from "@/lib/types";
+import { FINANCIAL_BEST_PRACTICES } from "@/lib/finance/evolution";
+import { deleteJson, getJson, patchJson, postJson } from "@/lib/client";
 import { cn, formatBRL, formatDateTime, formatRate } from "@/lib/utils";
 
 type InvestmentsResponse = {
   ok: boolean;
   indicators: Indicators;
   suggestion: InvestmentSuggestion;
+  investments: Investment[];
+  portfolio: {
+    total: number;
+    contributed: number;
+    monthlyContribution: number;
+  };
   context: {
     totalDebt: number;
     freeCashFlow: number;
@@ -43,6 +50,22 @@ type InvestmentsResponse = {
     isDemo: boolean;
   };
 };
+
+const INVESTMENT_KIND_LABELS: Record<InvestmentKind, string> = {
+  CDB: "CDB",
+  TESOURO: "Tesouro Direto",
+  FUNDO: "Fundo",
+  ACOES: "Ações",
+  FII: "FII",
+  POUPANCA: "Poupança",
+  CRIPTO: "Cripto",
+  OUTRO: "Outro",
+};
+
+function inputToNumber(value: string) {
+  const parsed = Number(value.replace(/\./g, "").replace(",", "."));
+  return Number.isFinite(parsed) && parsed >= 0 ? parsed : 0;
+}
 
 const fetcher = (url: string) => getJson<InvestmentsResponse>(url);
 
@@ -60,12 +83,87 @@ export function InvestmentsPanel() {
   );
 
   const [contribution, setContribution] = React.useState("500");
+  const [positionName, setPositionName] = React.useState("");
+  const [positionKind, setPositionKind] = React.useState<InvestmentKind>("CDB");
+  const [positionPrincipal, setPositionPrincipal] = React.useState("");
+  const [positionCurrent, setPositionCurrent] = React.useState("");
+  const [positionContribution, setPositionContribution] = React.useState("");
+  const [savingPosition, setSavingPosition] = React.useState(false);
+  const [positionError, setPositionError] = React.useState<string | null>(null);
+  const [updatingId, setUpdatingId] = React.useState<string | null>(null);
+  const [editValues, setEditValues] = React.useState<Record<string, string>>({});
 
   const suggestion = data?.suggestion;
   const context = data?.context;
   const baseContribution = context?.monthlyContribution && context.monthlyContribution > 0 ? context.monthlyContribution : 1;
   const simulated = Math.max(0, Number(contribution.replace(/\./g, "").replace(",", ".")) || 0);
   const factor = baseContribution > 0 ? simulated / baseContribution : 0;
+
+  const savePosition = async (event: React.FormEvent) => {
+    event.preventDefault();
+    setPositionError(null);
+    if (positionName.trim().length < 2) {
+      setPositionError("Informe o nome da posição.");
+      return;
+    }
+    const principal = inputToNumber(positionPrincipal);
+    const currentValue = inputToNumber(positionCurrent);
+    if (currentValue <= 0) {
+      setPositionError("Informe o valor atual da posição.");
+      return;
+    }
+    setSavingPosition(true);
+    try {
+      await postJson("/api/investments", {
+        name: positionName.trim(),
+        kind: positionKind,
+        principal: principal || currentValue,
+        currentValue,
+        monthlyContribution: inputToNumber(positionContribution),
+      });
+      setPositionName("");
+      setPositionPrincipal("");
+      setPositionCurrent("");
+      setPositionContribution("");
+      await mutate();
+    } catch {
+      setPositionError("Não foi possível salvar a posição.");
+    } finally {
+      setSavingPosition(false);
+    }
+  };
+
+  const updatePositionValue = async (id: string) => {
+    const raw = editValues[id];
+    if (raw === undefined) return;
+    setUpdatingId(id);
+    try {
+      await patchJson(`/api/investments/${id}`, { currentValue: inputToNumber(raw) });
+      setEditValues((current) => {
+        const next = { ...current };
+        delete next[id];
+        return next;
+      });
+      await mutate();
+    } catch {
+      setPositionError("Não foi possível atualizar o valor.");
+    } finally {
+      setUpdatingId(null);
+    }
+  };
+
+  const removePosition = async (id: string, name: string) => {
+    if (!window.confirm(`Remover a posição "${name}"?`)) return;
+    setUpdatingId(id);
+    try {
+      await deleteJson(`/api/investments/${id}`);
+      await mutate();
+    } catch {
+      setPositionError("Não foi possível remover a posição.");
+    } finally {
+      setUpdatingId(null);
+    }
+  };
 
   if (isLoading) {
     return (
@@ -169,6 +267,175 @@ export function InvestmentsPanel() {
           );
         })}
       </div>
+
+      <Card>
+        <CardHeader>
+          <CardTitle className="flex items-center gap-2">
+            <Wallet className="size-4 text-primary" /> Minhas posições
+          </CardTitle>
+          <CardDescription>
+            Registre onde o dinheiro está investido para acompanhar a evolução do patrimônio.
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-4">
+          <div className="grid gap-3 sm:grid-cols-3">
+            <div className="rounded-xl border bg-muted/20 p-3">
+              <p className="text-[10px] uppercase tracking-wider text-muted-foreground">Valor atual</p>
+              <p className="mt-1 text-lg font-semibold">{formatBRL(data.portfolio.total)}</p>
+            </div>
+            <div className="rounded-xl border bg-muted/20 p-3">
+              <p className="text-[10px] uppercase tracking-wider text-muted-foreground">Aportado</p>
+              <p className="mt-1 text-lg font-semibold">{formatBRL(data.portfolio.contributed)}</p>
+            </div>
+            <div className="rounded-xl border bg-muted/20 p-3">
+              <p className="text-[10px] uppercase tracking-wider text-muted-foreground">Aporte mensal</p>
+              <p className="mt-1 text-lg font-semibold">{formatBRL(data.portfolio.monthlyContribution)}</p>
+            </div>
+          </div>
+
+          {positionError ? <Alert variant="destructive">{positionError}</Alert> : null}
+
+          <form onSubmit={savePosition} className="grid gap-3 md:grid-cols-6">
+            <div className="space-y-1.5 md:col-span-2">
+              <Label htmlFor="position-name">Nome</Label>
+              <Input
+                id="position-name"
+                value={positionName}
+                onChange={(event) => setPositionName(event.target.value)}
+                placeholder="Tesouro Selic 2029"
+                maxLength={60}
+              />
+            </div>
+            <div className="space-y-1.5">
+              <Label htmlFor="position-kind">Tipo</Label>
+              <Select
+                id="position-kind"
+                value={positionKind}
+                onChange={(event) => setPositionKind(event.target.value as InvestmentKind)}
+              >
+                {Object.entries(INVESTMENT_KIND_LABELS).map(([value, label]) => (
+                  <option key={value} value={value}>
+                    {label}
+                  </option>
+                ))}
+              </Select>
+            </div>
+            <div className="space-y-1.5">
+              <Label htmlFor="position-principal">Aportado</Label>
+              <Input
+                id="position-principal"
+                inputMode="decimal"
+                value={positionPrincipal}
+                onChange={(event) => setPositionPrincipal(event.target.value)}
+                placeholder="10.000,00"
+              />
+            </div>
+            <div className="space-y-1.5">
+              <Label htmlFor="position-current">Valor atual</Label>
+              <Input
+                id="position-current"
+                inputMode="decimal"
+                value={positionCurrent}
+                onChange={(event) => setPositionCurrent(event.target.value)}
+                placeholder="11.250,00"
+              />
+            </div>
+            <div className="space-y-1.5">
+              <Label htmlFor="position-contribution">Aporte/mês</Label>
+              <Input
+                id="position-contribution"
+                inputMode="decimal"
+                value={positionContribution}
+                onChange={(event) => setPositionContribution(event.target.value)}
+                placeholder="500,00"
+              />
+            </div>
+            <div className="md:col-span-6">
+              <Button type="submit" size="sm" disabled={savingPosition}>
+                {savingPosition ? <Loader2 className="size-3.5 animate-spin" /> : <CircleDollarSign className="size-3.5" />}
+                Adicionar posição
+              </Button>
+            </div>
+          </form>
+
+          {data.investments.length > 0 ? (
+            <div className="scroll-thin overflow-x-auto rounded-xl border">
+              <table className="w-full min-w-[720px] text-left text-xs">
+                <thead className="bg-muted/60">
+                  <tr className="text-[10px] uppercase tracking-wider text-muted-foreground">
+                    <th className="px-3 py-2.5 font-medium">Posição</th>
+                    <th className="px-3 py-2.5 font-medium">Tipo</th>
+                    <th className="px-3 py-2.5 text-right font-medium">Aportado</th>
+                    <th className="px-3 py-2.5 text-right font-medium">Valor atual</th>
+                    <th className="px-3 py-2.5 text-right font-medium">Aporte/mês</th>
+                    <th className="px-3 py-2.5 text-right font-medium">Ações</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {data.investments.map((investment) => (
+                    <tr key={investment.id} className="border-t">
+                      <td className="px-3 py-2.5 font-medium">{investment.name}</td>
+                      <td className="px-3 py-2.5">
+                        <Badge variant="outline">{INVESTMENT_KIND_LABELS[investment.kind]}</Badge>
+                      </td>
+                      <td className="px-3 py-2.5 text-right">{formatBRL(investment.principal)}</td>
+                      <td className="px-3 py-2.5 text-right">
+                        <div className="flex items-center justify-end gap-1.5">
+                          <Input
+                            aria-label={`Valor atual de ${investment.name}`}
+                            className="h-8 w-28 text-right text-[11px]"
+                            inputMode="decimal"
+                            value={editValues[investment.id] ?? investment.currentValue.toFixed(2).replace(".", ",")}
+                            onChange={(event) =>
+                              setEditValues((current) => ({
+                                ...current,
+                                [investment.id]: event.target.value,
+                              }))
+                            }
+                          />
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            className="h-8 px-2 text-[10px]"
+                            disabled={updatingId === investment.id || editValues[investment.id] === undefined}
+                            onClick={() => updatePositionValue(investment.id)}
+                          >
+                            {updatingId === investment.id ? (
+                              <Loader2 className="size-3 animate-spin" />
+                            ) : (
+                              "Salvar"
+                            )}
+                          </Button>
+                        </div>
+                      </td>
+                      <td className="px-3 py-2.5 text-right">
+                        {formatBRL(investment.monthlyContribution)}
+                      </td>
+                      <td className="px-3 py-2.5 text-right">
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="sm"
+                          className="h-8 px-2 text-[10px] text-red-600 dark:text-red-400"
+                          disabled={updatingId === investment.id}
+                          onClick={() => removePosition(investment.id, investment.name)}
+                        >
+                          Remover
+                        </Button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          ) : (
+            <p className="text-[11px] text-muted-foreground">
+              Nenhuma posição registrada. Adicione a primeira acima para aparecer na Evolução mensal.
+            </p>
+          )}
+        </CardContent>
+      </Card>
 
       <Card className="border-primary/25 bg-gradient-to-br from-primary/8 via-card to-card">
         <CardContent className="p-6">
@@ -305,6 +572,38 @@ export function InvestmentsPanel() {
           </CardContent>
         </Card>
       </div>
+
+      <Card>
+        <CardHeader className="pb-3">
+          <CardTitle className="flex items-center gap-2">
+            <ShieldCheck className="size-4 text-emerald-500" /> Boas práticas e dicas
+          </CardTitle>
+          <CardDescription>
+            Hábitos que fortalecem a reserva, reduzem dívidas caras e melhoram o retorno no longo prazo.
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="grid gap-3 md:grid-cols-2">
+          {FINANCIAL_BEST_PRACTICES.map((tip) => (
+            <div key={tip.id} className="rounded-xl border bg-muted/20 p-3.5">
+              <div className="flex items-center justify-between gap-2">
+                <p className="text-sm font-semibold">{tip.title}</p>
+                <Badge
+                  variant={
+                    tip.priority === "ALTA"
+                      ? "destructive"
+                      : tip.priority === "MEDIA"
+                        ? "warning"
+                        : "outline"
+                  }
+                >
+                  {tip.priority}
+                </Badge>
+              </div>
+              <p className="mt-1 text-[11px] leading-relaxed text-muted-foreground">{tip.description}</p>
+            </div>
+          ))}
+        </CardContent>
+      </Card>
 
       <Alert variant="info" className="text-[11px]">
         <span className="inline-flex items-start gap-1.5">

@@ -6,6 +6,7 @@ import { usePathname, useRouter } from "next/navigation";
 import {
   BookOpen,
   Calculator,
+  CalendarRange,
   ChevronRight,
   ClipboardList,
   HandCoins,
@@ -44,6 +45,7 @@ const navigation = [
     label: "Inteligência",
     items: [
       { href: "/parecer", label: "Parecer do consultor", icon: ClipboardList },
+      { href: "/evolucao", label: "Evolução mensal", icon: CalendarRange },
       { href: "/cambio", label: "Câmbio", icon: RefreshCw },
       { href: "/investimentos", label: "Investimentos", icon: TrendingUp },
       { href: "/simulador", label: "Simulador", icon: Calculator },

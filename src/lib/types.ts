@@ -176,6 +176,102 @@ export type InvestmentSuggestion = {
   }[];
 };
 
+export const INVESTMENT_KINDS = [
+  "CDB",
+  "TESOURO",
+  "FUNDO",
+  "ACOES",
+  "FII",
+  "POUPANCA",
+  "CRIPTO",
+  "OUTRO",
+] as const;
+
+export type InvestmentKind = (typeof INVESTMENT_KINDS)[number];
+
+export type Investment = {
+  id: string;
+  name: string;
+  kind: InvestmentKind;
+  principal: number;
+  currentValue: number;
+  monthlyContribution: number;
+  startedAt: string;
+  isActive: boolean;
+};
+
+export type MonthlySnapshot = {
+  month: string;
+  income: number;
+  expenses: number;
+  freeCashFlow: number;
+  savingsRate: number;
+  debtBalance: number | null;
+  debtPayments: number | null;
+  investmentBalance: number | null;
+  netWorth: number | null;
+  reserveMonths: number | null;
+};
+
+export type EvolutionStatus = "SAUDAVEL" | "ATENCAO" | "CRITICO";
+
+export type EvolutionDelta = {
+  absolute: number | null;
+  percent: number | null;
+  direction: "up" | "down" | "flat" | "none";
+};
+
+export type EvolutionMonth = {
+  month: string;
+  label: string;
+  income: number;
+  expenses: number;
+  freeCashFlow: number;
+  savingsRate: number;
+  debtBalance: number | null;
+  debtPayments: number | null;
+  investmentBalance: number | null;
+  netWorth: number | null;
+  reserveMonths: number | null;
+  hasData: boolean;
+  hasSnapshot: boolean;
+  score: number;
+  status: EvolutionStatus;
+  reasons: string[];
+  deltas: {
+    income: EvolutionDelta;
+    expenses: EvolutionDelta;
+    freeCashFlow: EvolutionDelta;
+    debtBalance: EvolutionDelta;
+    investmentBalance: EvolutionDelta;
+  };
+  averages3m: { income: number; expenses: number; freeCashFlow: number } | null;
+};
+
+export type FinancialTip = {
+  id: string;
+  priority: "ALTA" | "MEDIA" | "BAIXA";
+  category: "RESERVA" | "DIVIDA" | "FLUXO" | "INVESTIMENTO" | "HABITO";
+  title: string;
+  description: string;
+};
+
+export type EvolutionReport = {
+  months: EvolutionMonth[];
+  current: EvolutionMonth | null;
+  overall: {
+    status: EvolutionStatus;
+    score: number;
+    reasons: string[];
+  };
+  comparisons: {
+    last3: { income: EvolutionDelta; expenses: EvolutionDelta; freeCashFlow: EvolutionDelta };
+    last12: { income: EvolutionDelta; expenses: EvolutionDelta; freeCashFlow: EvolutionDelta };
+  };
+  tips: FinancialTip[];
+  generatedAt: string;
+};
+
 export type SanitizedRow = {
   date: string;
   description: string;

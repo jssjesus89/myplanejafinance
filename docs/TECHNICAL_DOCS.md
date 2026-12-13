@@ -60,9 +60,9 @@
 
 ### Modelos do banco
 
-Modelos: `User`, `EmailToken`, `PasswordHistory`, `RecoveryCode`, `Category`, `Transaction`, `Account`, `Debt`, `RecurringExpense`, `RefundPocket`, `MerchantRule`, `ImportBatch`, `AuditLog`.
+Modelos: `User`, `EmailToken`, `PasswordHistory`, `RecoveryCode`, `Category`, `Transaction`, `Account`, `Debt`, `RecurringExpense`, `RefundPocket`, `MerchantRule`, `ImportBatch`, `Investment`, `MonthlySnapshot`, `AuditLog`.
 
-Enums: `EmailTokenPurpose`, `CategoryKind`, `TransactionType`, `ReimbursementStatus`, `ImportSource`, `ImportDocumentType`, `DebtKind`.
+Enums: `EmailTokenPurpose`, `CategoryKind`, `TransactionType`, `ReimbursementStatus`, `ImportSource`, `ImportDocumentType`, `DebtKind`, `InvestmentKind`.
 
 <!-- END GENERATED -->`. Não edite esses blocos manualmente.
 
@@ -152,14 +152,21 @@ scripts/
 - **RecoveryCode** — 10 códigos de uso único gerados no cadastro. Apenas o hash SHA-256 com escopo
   do usuário é persistido; `usedAt` marca o consumo atômico.
 - **PasswordHistory** — hashes das últimas senhas.
-- **Category** — categorias por usuário (9 padrão + customizadas).
+- **Category** — categorias por usuário (11 padrão + customizadas).
 - **Transaction** — lançamentos com dedupe por fingerprint e tipo `INCOME | EXPENSE | REFUND | TRANSFER`.
 - **Account** — conta corrente e limite de cheque especial.
 - **Debt** — dívidas com taxa, parcelas e saldos de quitação. `DebtKind` inclui `REAL_ESTATE`.
+  Campos `amortizationSystem` (`PRICE | SAC`), `cetMonthly` e `cetAnnual` alimentam o classificador
+  N1–N4 e são persistidos na importação de contratos.
 - **RecurringExpense** — despesas recorrentes com nível de alerta.
 - **RefundPocket** — cofre blindado de reembolsos.
 - **MerchantRule** — aprendizado de categorização por comerciante.
 - **ImportBatch** — auditoria de importações com `documentType` e `metadata` (JSONB agregado).
+- **Investment** — posições da carteira (`CDB`, `TESOURO`, `FUNDO`, `ACOES`, `FII`, `POUPANCA`,
+  `CRIPTO`, `OUTRO`) com valor aportado, valor atual e aporte mensal.
+- **MonthlySnapshot** — consolidado mensal (`YYYY-MM`) com receitas, despesas, fluxo, poupança,
+  dívida, investimentos, patrimônio e meses de reserva; saldos históricos são `null` quando não há
+  snapshot, nunca inventados.
 - **AuditLog** — eventos sensíveis com IP em hash.
 
 ### Importação multi-documentos
@@ -480,6 +487,7 @@ arquivo → parseDocument
 | POST | `/api/auth/change-password` | Troca autenticada. |
 | GET/POST | `/api/auth/2fa` | Status/contagem e `start`, `enable`, `disable`. |
 | GET/DELETE | `/api/account` | Exportação (LGPD) e exclusão definitiva. |
+| POST | `/api/account/reset-financial` | Zera os dados financeiros do usuário (senha + `ZERAR`) preservando conta, categorias e segurança. |
 | GET/POST | `/api/transactions` | Lista e cria lançamentos. |
 | PATCH/DELETE | `/api/transactions/[id]` | Atualiza e exclui. |
 | GET/POST | `/api/categories` | Lista e cria categorias. |
@@ -489,7 +497,9 @@ arquivo → parseDocument
 | GET/POST | `/api/merchant-rules` | Regras de categorização. |
 | GET | `/api/rates` | Câmbio USD/EUR. |
 | GET | `/api/indicators` | Selic/CDI. |
-| GET | `/api/investments` | Motor de três fases. |
+| GET/POST | `/api/investments` | Motor de três fases + carteira de posições (lista e cadastro). |
+| PATCH/DELETE | `/api/investments/[id]` | Atualiza ou remove uma posição da carteira. |
+| GET | `/api/evolution` | Evolução mensal: série, comparações MoM/3m/12m, status e dicas. |
 | GET | `/api/advisory` | Parecer do consultor: diagnóstico, vazamentos, plano de dívidas e investimentos. |
 | GET | `/api/health` | Saúde e modo de operação. |
 
@@ -561,6 +571,39 @@ O parecer usa Selic/CDI reais (fallback quando a API falha) e expõe um bloco `p
 nenhum documento foi enviado e que o payload é sanitizado. A página `/parecer` inclui exportação limpa
 para impressão/PDF via CSS `@media print`.
 
+### Evolução mensal
+
+`src/lib/finance/evolution.ts` calcula a série de até 24 meses consumida por `GET /api/evolution`:
+
+- Receitas, despesas, fluxo livre e taxa de poupança são derivados das transações do mês.
+- Dívida, investimentos, patrimônio e meses de reserva vêm do `MonthlySnapshot` do mês; o mês
+  corrente é calculado ao vivo. Meses sem snapshot permanecem `null` (sem invenção de valores).
+- Cada mês recebe um score objetivo e um status `SAUDAVEL`, `ATENCAO` ou `CRITICO`, com motivos
+  (poupança, fluxo, variação de renda/despesas, comprometimento e evolução da dívida/investimentos).
+- Comparações agregadas de 3 e 12 meses mostram a variação de renda, despesas e fluxo livre.
+- `buildFinancialTips` gera dicas contextuais (poupança baixa, comprometimento, dívida tóxica,
+  reserva insuficiente, investimentos estagnados) e complementa com a biblioteca de boas práticas.
+- A página `/evolucao` exibe cards, gráficos Recharts, tabela comparativa, dicas e estado vazio com
+  CTA para importação.
+
+### Snapshots mensais
+
+`src/lib/monthly-snapshots.ts`:
+
+- `syncCurrentSnapshot(userId)` é executado após cada importação bem-sucedida e após o reset.
+- `rebuildMonthlySnapshots(userId)` reconstrói meses sem snapshot a partir das transações, mantendo
+  snapshots históricos já existentes.
+- Saldos históricos nunca são sobrescritos por aproximações.
+
+### Reset financeiro
+
+`resetFinancialData(userId)` remove transações, dívidas, recorrências, lotes, regras (opcional),
+investimentos e snapshots; zera o cofre e o saldo das contas. Preserva usuário, senha/2FA, códigos de
+recuperação, categorias, sessões e auditoria. A API `POST /api/account/reset-financial` exige senha e
+`ZERAR`, aplica rate limit e registra `privacy.financial_data_reset` com apenas contagens. O script
+`scripts/reset-financial-data.ts` oferece `--dry-run` e `--confirm ZERAR` para execução única em
+produção.
+
 ## 11. Integrações externas
 
 | Serviço | Uso | Fallback |
@@ -621,33 +664,32 @@ endereço oficial: a Vercel já emite e renova o certificado TLS automaticamente
 
 ### CI/CD
 
-Os workflows prontos estão em `docs/ci/`. Para ativá-los, copie para `.github/workflows/` e faça
-push com um token que tenha o escopo `workflow` (`gh auth refresh -s workflow`).
+O projeto está conectado ao **GitHub App da Vercel**:
 
-`docs/ci/ci.yml`:
+- Push em `main` → deploy automático em produção (`https://myplanejafinance.vercel.app`).
+- Pull requests e branches → **preview deployments** com URL própria.
+- Não é necessário rodar `vercel deploy` manualmente no fluxo normal.
+- Fallback manual: `npx vercel deploy --prod`.
+- Antes de qualquer deploy que inclua migração, aplique no banco de produção:
+  `npx prisma migrate deploy` (com `DATABASE_URL` de produção).
 
-- `npm ci`
-- `npm run typecheck`
-- `npm test`
-- `npm run build`
-- `npm audit --omit=dev` (não bloqueante)
-- Playwright: instala Chromium e roda `npm run test:e2e`
-
-`docs/ci/sync-docs.yml`:
-
-- Executa `npm run docs:generate`.
-- Se houver diff em `docs/`, faz commit automático.
+Os workflows em `docs/ci/` permanecem como **checks opcionais** (typecheck, testes, build, audit e
+Playwright). Eles não são necessários para o deploy automático e podem ser ativados copiando para
+`.github/workflows/` com um token que tenha o escopo `workflow`.
 
 ## 14. Testes e qualidade
 
 - `npm run typecheck` — TypeScript estrito.
 - `npm test` — testes unitários com Vitest (sanitizador, importadores, reconciliação, classificador,
-  parecer, categorizador, motor financeiro, bloqueio de login e recuperação de senha).
+  parecer, evolução mensal, reset financeiro, investimentos, categorizador, motor financeiro,
+  bloqueio de login e recuperação de senha).
 - `npm run test:watch` — Vitest em modo watch.
 - `npm run build` — build de produção.
-- `npm run lint` — regras do Next.
 - `npm run test:e2e` — Playwright E2E (login, proteção de rotas, importação multi-documento, parecer,
-  CSRF, cadastro com códigos de recuperação, reset por código/TOTP, ciclo 2FA e páginas legais).
+  evolução mensal, investimentos, reset financeiro, CSRF, cadastro com códigos de recuperação, reset
+  por código/TOTP, ciclo 2FA e páginas legais).
+- `npm run lint` — **pendente**: `next lint` está depreciado e exige configuração interativa. A
+  migração para ESLint CLI (`eslint.config.mjs`) está no roadmap; até lá, não é gate obrigatório.
 
 ### Vitest
 
@@ -655,7 +697,7 @@ push com um token que tenha o escopo `workflow` (`gh auth refresh -s workflow`).
 npm test
 ```
 
-A suíte cobre 116 casos em `tests/` (15 arquivos): remoção de
+A suíte cobre 126 casos em `tests/` (17 arquivos): remoção de
 CPF/CNPJ/cartão/conta/endereço/PIS/matrícula/contrato/chave Pix aleatória, cartão mascarado, linha
 digitável de boleto, raiz de CNPJ de MEI, homoglyphs, titular dinâmico sem rótulo e terceiros em
 Pix/TED, preservação de descrições comerciais, parsers de extrato/holerite/fatura/financiamento/outras
@@ -663,10 +705,12 @@ despesas, reconstrução espacial de PDFs (1 e 2 colunas, linhas quebradas, sald
 com inferência de ano, lançamentos futuros), leitura de Excel multi-abas (`.xlsx`/`.xls`, datas
 seriais), classificação heurística multi-instituição, reconciliação anti-duplicidade, classificador
 N1-N4 com spread vs. CDI e Avalanche, geração do parecer com e sem metadados importados, persistência
-e atualização de contratos em `Debt`, categorização por palavra-chave/regra/fallback, reembolso fora
-da RMSP, métricas do dashboard, parsing de valores, hash de códigos de recuperação, schemas Zod de
-cadastro, login, transações, contratos e importação, bloqueio de login com fake timers, geração de
-10 códigos, uso único, TOTP com anti-replay e bloqueio das 3 últimas senhas.
+e atualização de contratos em `Debt`, evolução mensal (série, deltas, status e dicas), reset financeiro
+(escopo, idempotência e preservação de categorias/conta), CRUD de investimentos, categorização por
+palavra-chave/regra/fallback, reembolso fora da RMSP, métricas do dashboard, parsing de valores, hash
+de códigos de recuperação, schemas Zod de cadastro, login, transações, contratos, investimentos, reset
+e importação, bloqueio de login com fake timers, geração de 10 códigos, uso único, TOTP com anti-replay
+e bloqueio das 3 últimas senhas.
 
 ### Playwright
 
@@ -679,8 +723,10 @@ A suíte sobe o app em modo demo na porta `3100` (`DEMO_MODE=true`). Em CI, o wo
 Chromium e publica o relatório em caso de falha. Os testes cobrem o cadastro com confirmação dos 10
 códigos, a recuperação de senha por código e por TOTP, o ciclo completo de 2FA (start, enable, TOTP,
 código de recuperação, reutilização e disable), a importação multi-documento (lote com metadata, rejeição
-de texto livre, wizard e seleção de tipo), o parecer (quatro seções, exportação e API) e o acesso às
-páginas `/termos` e `/privacidade`.
+de texto livre, wizard e seleção de tipo), o parecer (quatro seções, exportação e API), a evolução
+mensal (página, API e estado vazio), a carteira de investimentos (criar/atualizar/remover), o reset
+financeiro (senha + `ZERAR`, preservação da conta e estado vazio) e o acesso às páginas `/termos` e
+`/privacidade`.
 
 ### Cenários críticos a testar
 

@@ -35,6 +35,7 @@ export default defineConfig({
       NEXT_PUBLIC_APP_URL: baseURL,
       AUTH_SECRET: "test-secret-with-at-least-32-bytes-length!!",
       ENCRYPTION_KEY: "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=",
+      E2E_DISABLE_RATE_LIMIT: "true",
     },
   },
 });

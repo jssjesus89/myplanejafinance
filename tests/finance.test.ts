@@ -106,6 +106,63 @@ describe("motor financeiro", () => {
     expect(parseAmount("1234,56")).toBe(1234.56);
   });
 
+  it("inclui investimentos no patrimônio e protege divisão por zero", () => {
+    const metrics = computeMetrics({
+      transactions: [transaction({ amount: 500 })],
+      debts: [debt({})],
+      accounts: [
+        { id: "a1", name: "Conta", kind: "checking", balance: 5_000, overdraftLimit: null, monthlyRate: 0 },
+      ],
+      recurring: [],
+      refundPocket: 300,
+      investments: [
+        {
+          id: "inv-1",
+          name: "Tesouro",
+          kind: "TESOURO",
+          principal: 1_000,
+          currentValue: 1_100,
+          monthlyContribution: 100,
+          startedAt: "2026-01-01T12:00:00.000Z",
+          isActive: true,
+        },
+      ],
+      now,
+    });
+
+    expect(metrics.netWorth).toBe(-3_100);
+    expect(metrics.incomeCommitment).toBe(0);
+    expect(metrics.savingsRate).toBe(0);
+    expect(Number.isFinite(metrics.netWorth)).toBe(true);
+  });
+
+  it("ignora TRANSFER, REFUND e lançamentos futuros nas métricas", () => {
+    const metrics = computeMetrics({
+      transactions: [
+        transaction({ id: "i1", type: "INCOME", amount: 1_000 }),
+        transaction({ id: "e1", amount: 200 }),
+        transaction({ id: "tr", type: "TRANSFER", amount: 5_000 }),
+        transaction({ id: "rf", type: "REFUND", amount: 300 }),
+        transaction({
+          id: "future",
+          amount: 9_000,
+          occurredAt: "2026-01-20T12:00:00.000Z",
+        }),
+      ],
+      debts: [],
+      accounts: [
+        { id: "a1", name: "Conta", kind: "checking", balance: 0, overdraftLimit: null, monthlyRate: 0 },
+      ],
+      recurring: [],
+      refundPocket: 0,
+      now,
+    });
+
+    expect(metrics.monthlyIncome).toBe(1_000);
+    expect(metrics.monthlyExpenses).toBe(200);
+    expect(metrics.freeCashFlow).toBe(800);
+  });
+
   it("calcula idade da senha em dias", () => {
     expect(passwordAgeDays("2026-01-01T12:00:00.000Z", now)).toBe(14);
     expect(passwordAgeDays(new Date("2026-01-15T12:00:00.000Z"), now)).toBe(0);

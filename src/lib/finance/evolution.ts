@@ -282,11 +282,17 @@ export function buildMonthlySeries(input: EvolutionInput): EvolutionMonth[] {
   const dataByMonth = new Map<string, boolean>();
 
   for (const transaction of input.transactions) {
+    // Apenas INCOME/EXPENSE entram no fluxo; TRANSFER e REFUND são excluídos
+    // para não duplicar pagamentos de fatura, parcelas reconciliadas ou estornos.
+    if (transaction.type !== "INCOME" && transaction.type !== "EXPENSE") continue;
+    // Lançamentos futuros/agendados não entram em snapshots históricos.
+    if (new Date(transaction.occurredAt).getTime() > now.getTime()) continue;
+
     const key = monthKey(transaction.occurredAt);
     dataByMonth.set(key, true);
     if (transaction.type === "INCOME") {
       incomeByMonth.set(key, (incomeByMonth.get(key) ?? 0) + transaction.amount);
-    } else if (transaction.type === "EXPENSE") {
+    } else {
       expensesByMonth.set(key, (expensesByMonth.get(key) ?? 0) + transaction.amount);
     }
   }

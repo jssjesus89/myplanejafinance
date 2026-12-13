@@ -144,6 +144,32 @@ describe("evolução mensal", () => {
     expect(february.status).toBe("ATENCAO");
   });
 
+  it("exclui TRANSFER, REFUND e lançamentos futuros do fluxo", () => {
+    const series = buildMonthlySeries({
+      transactions: [
+        transaction({ type: "INCOME", amount: 5_000, occurredAt: "2026-03-05T12:00:00.000Z" }),
+        transaction({ type: "EXPENSE", amount: 1_000, occurredAt: "2026-03-06T12:00:00.000Z" }),
+        transaction({ type: "TRANSFER", amount: 2_000, occurredAt: "2026-03-07T12:00:00.000Z" }),
+        transaction({ type: "REFUND", amount: 300, occurredAt: "2026-03-08T12:00:00.000Z" }),
+        transaction({ type: "EXPENSE", amount: 4_000, occurredAt: "2026-03-20T12:00:00.000Z" }),
+      ],
+      debts: [debt({ payoffBalance: 10_000 })],
+      accounts: [account],
+      refundPocket: 9_000,
+      investments: [investment({ currentValue: 11_000 })],
+      snapshots: [],
+      now,
+    });
+
+    const current = series.at(-1)!;
+    expect(current.income).toBe(5_000);
+    expect(current.expenses).toBe(1_000);
+    expect(current.freeCashFlow).toBe(4_000);
+    expect(current.savingsRate).toBeCloseTo(0.8, 4);
+    // conta + cofre + investimentos - dívidas
+    expect(current.netWorth).toBe(2_000 + 9_000 + 11_000 - 10_000);
+  });
+
   it("classifica mês saudável e mês crítico", () => {
     const healthy = buildMonthlySeries({
       transactions: [

@@ -6,6 +6,7 @@
  *   npx tsx scripts/reset-financial-data.ts --email voce@exemplo.com --confirm ZERAR
  *
  * Exige DATABASE_URL de produção. Exporte os dados antes (GET /api/account).
+ * O output nunca exibe e-mail completo, DATABASE_URL ou valores financeiros.
  */
 import { getPrisma } from "@/lib/prisma";
 import { isDemoMode, findUserByEmail, resetFinancialData, addAuditLog } from "@/lib/repository";
@@ -14,6 +15,23 @@ function arg(name: string) {
   const index = process.argv.indexOf(name);
   if (index === -1) return null;
   return process.argv[index + 1] ?? null;
+}
+
+/** Mascara o e-mail para não expor PII no output. */
+function maskEmail(email: string) {
+  const [local, domain] = email.split("@");
+  const [name, ...rest] = (domain ?? "").split(".");
+  return `${local?.slice(0, 1) ?? "?"}***@${name?.slice(0, 1) ?? "?"}***.${rest.join(".") || "?"}`;
+}
+
+/** Remove qualquer credencial/conexão de mensagens de erro. */
+function safeError(error: unknown) {
+  const raw = error instanceof Error ? error.message : "erro desconhecido";
+  const databaseUrl = process.env.DATABASE_URL;
+  let message = raw;
+  if (databaseUrl) message = message.split(databaseUrl).join("[DATABASE_URL]");
+  message = message.replace(/postgres(?:ql)?:\/\/\S+/gi, "[DATABASE_URL]");
+  return `${error instanceof Error ? error.name : "Error"}: ${message}`;
 }
 
 async function main() {
@@ -46,6 +64,9 @@ async function main() {
     process.exit(1);
   }
 
+  const maskedEmail = maskEmail(user.email);
+
+  // Apenas contagens: nenhum saldo, dívida ou valor financeiro no output.
   const counts = {
     transactions: await prisma.transaction.count({ where: { userId: user.id } }),
     debts: await prisma.debt.count({ where: { userId: user.id } }),
@@ -54,12 +75,14 @@ async function main() {
     merchantRules: await prisma.merchantRule.count({ where: { userId: user.id } }),
     investments: await prisma.investment.count({ where: { userId: user.id } }),
     snapshots: await prisma.monthlySnapshot.count({ where: { userId: user.id } }),
+    accounts: await prisma.account.count({ where: { userId: user.id } }),
+    refundPocketPresent: Boolean(await prisma.refundPocket.findUnique({ where: { userId: user.id } })),
   };
 
   if (dryRun) {
     console.log(
       JSON.stringify(
-        { dryRun: true, email: user.email, counts, note: "Nada foi apagado." },
+        { dryRun: true, email: maskedEmail, counts, note: "Nada foi apagado." },
         null,
         2,
       ),
@@ -78,8 +101,20 @@ async function main() {
     JSON.stringify(
       {
         ok: true,
-        email: user.email,
-        counts: result,
+        email: maskedEmail,
+        removed: {
+          transactions: result.transactions,
+          debts: result.debts,
+          recurring: result.recurring,
+          importBatches: result.importBatches,
+          merchantRules: result.merchantRules,
+          investments: result.investments,
+          snapshots: result.snapshots,
+        },
+        zeroed: {
+          accounts: result.accounts,
+          refundPocket: result.refundPocket > 0,
+        },
         message: "Dados financeiros zerados. Conta, categorias e segurança preservadas.",
       },
       null,
@@ -90,7 +125,7 @@ async function main() {
 
 main()
   .catch((error) => {
-    console.error(error);
+    console.error(`Falha ao executar o reset. ${safeError(error)}`);
     process.exit(1);
   })
   .finally(async () => {

@@ -1220,7 +1220,7 @@ export async function resetFinancialData(
       merchantRules: includeMerchantRules ? state.merchantRules.length : 0,
       investments: state.investments.length,
       snapshots: state.monthlySnapshots.length,
-      refundPocket: state.refundPockets.get(userId) ?? 0,
+      refundPocket: state.refundPockets.has(userId) ? 1 : 0,
       accounts: state.accounts.filter((account) => account.balance !== 0).length,
     };
     state.transactions = [];
@@ -1264,7 +1264,7 @@ export async function resetFinancialData(
       merchantRules: merchantRules.count,
       investments: investments.count,
       snapshots: snapshots.count,
-      refundPocket: n(pocketBefore?.balance),
+      refundPocket: pocketBefore ? 1 : 0,
       accounts: accountsWithBalance,
     };
   });
@@ -1524,12 +1524,14 @@ export async function getDashboardData(userId: string): Promise<DashboardData> {
     const user = state.users.find((u) => u.id === userId) ?? state.users[0];
     const transactions = state.transactions.slice().sort((a, b) => b.occurredAt.localeCompare(a.occurredAt));
     const refundPocket = state.refundPockets.get(user?.id ?? userId) ?? 0;
+    const investments = state.investments.filter((investment) => investment.isActive);
     const metrics = computeMetrics({
       transactions,
       debts: state.debts,
       accounts: state.accounts,
       recurring: state.recurring,
       refundPocket,
+      investments,
     });
     return {
       user: toAppUser(user),
@@ -1550,20 +1552,22 @@ export async function getDashboardData(userId: string): Promise<DashboardData> {
   }
 
   const client = db();
-  const [user, transactions, categories, accounts, debts, recurring, pocket] = await Promise.all([
-    client.user.findUnique({ where: { id: userId } }),
-    client.transaction.findMany({
-      where: { userId },
-      include: { category: true },
-      orderBy: { occurredAt: "desc" },
-      take: 500,
-    }),
-    client.category.findMany({ where: { userId }, orderBy: { name: "asc" } }),
-    client.account.findMany({ where: { userId } }),
-    client.debt.findMany({ where: { userId, isActive: true } }),
-    client.recurringExpense.findMany({ where: { userId, isActive: true } }),
-    client.refundPocket.findUnique({ where: { userId } }),
-  ]);
+  const [user, transactions, categories, accounts, debts, recurring, pocket, investments] =
+    await Promise.all([
+      client.user.findUnique({ where: { id: userId } }),
+      client.transaction.findMany({
+        where: { userId },
+        include: { category: true },
+        orderBy: { occurredAt: "desc" },
+        take: 500,
+      }),
+      client.category.findMany({ where: { userId }, orderBy: { name: "asc" } }),
+      client.account.findMany({ where: { userId } }),
+      client.debt.findMany({ where: { userId, isActive: true } }),
+      client.recurringExpense.findMany({ where: { userId, isActive: true } }),
+      client.refundPocket.findUnique({ where: { userId } }),
+      client.investment.findMany({ where: { userId, isActive: true } }),
+    ]);
 
   if (!user) throw new Error("Usuário não encontrado.");
 
@@ -1580,6 +1584,7 @@ export async function getDashboardData(userId: string): Promise<DashboardData> {
     accounts: mappedAccounts,
     recurring: mappedRecurring,
     refundPocket,
+    investments: investments.map(mapInvestment),
   });
 
   return {

@@ -100,6 +100,12 @@ export async function rateLimit(
   limit: number,
   windowMs: number,
 ): Promise<RateLimitResult> {
+  // Bypass exclusivo de E2E: evita que a suíte Playwright esgote o limite de
+  // login por e-mail. Nunca deve ser definido em produção.
+  if (process.env.E2E_DISABLE_RATE_LIMIT === "true") {
+    return { success: true, remaining: limit, retryAfterSeconds: 0, limit, backend: "memory" };
+  }
+
   if (env.upstashUrl && env.upstashToken) {
     try {
       return await redisRateLimit(key, limit, windowMs);

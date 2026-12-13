@@ -4,7 +4,7 @@
  * Consolida o mês corrente após importações/reset e reconstrói o histórico
  * apenas para meses sem snapshot, sem inventar saldos de dívida/investimento.
  */
-import { computeMetrics, debtInstallments, sum } from "@/lib/finance";
+import { computeMetrics, debtInstallments, isFutureTransaction, sum } from "@/lib/finance";
 import { monthKey } from "@/lib/utils";
 import {
   getAccounts,
@@ -18,8 +18,12 @@ import {
 } from "@/lib/repository";
 import type { MonthlySnapshot, Transaction } from "@/lib/types";
 
-function cashFlowForMonth(transactions: Transaction[], month: string) {
-  const rows = transactions.filter((transaction) => monthKey(transaction.occurredAt) === month);
+function cashFlowForMonth(transactions: Transaction[], month: string, now: Date) {
+  const rows = transactions.filter(
+    (transaction) =>
+      monthKey(transaction.occurredAt) === month &&
+      !isFutureTransaction(transaction.occurredAt, now),
+  );
   const income = sum(rows.filter((row) => row.type === "INCOME").map((row) => row.amount));
   const expenses = sum(rows.filter((row) => row.type === "EXPENSE").map((row) => row.amount));
   const freeCashFlow = income - expenses;
@@ -42,8 +46,16 @@ export async function syncCurrentSnapshot(userId: string, now = new Date()): Pro
   ]);
 
   const month = monthKey(now);
-  const flow = cashFlowForMonth(transactions, month);
-  const metrics = computeMetrics({ transactions, debts, accounts, recurring, refundPocket, now });
+  const flow = cashFlowForMonth(transactions, month, now);
+  const metrics = computeMetrics({
+    transactions,
+    debts,
+    accounts,
+    recurring,
+    refundPocket,
+    investments,
+    now,
+  });
   const investmentBalance = Number(
     sum(investments.filter((investment) => investment.isActive).map((investment) => investment.currentValue)).toFixed(2),
   );
@@ -54,7 +66,7 @@ export async function syncCurrentSnapshot(userId: string, now = new Date()): Pro
     debtBalance: Number(metrics.totalDebt.toFixed(2)),
     debtPayments: Number(debtInstallments(debts).toFixed(2)),
     investmentBalance,
-    netWorth: Number((metrics.netWorth + investmentBalance).toFixed(2)),
+    netWorth: Number(metrics.netWorth.toFixed(2)),
     reserveMonths:
       flow.expenses > 0 ? Number((refundPocket / flow.expenses).toFixed(2)) : null,
   };
@@ -77,17 +89,28 @@ export async function rebuildMonthlySnapshots(userId: string, now = new Date()) 
 
   const existingByMonth = new Map(existing.map((snapshot) => [snapshot.month, snapshot]));
   const months = new Set<string>([monthKey(now)]);
-  for (const transaction of transactions) months.add(monthKey(transaction.occurredAt));
+  for (const transaction of transactions) {
+    if (isFutureTransaction(transaction.occurredAt, now)) continue;
+    months.add(monthKey(transaction.occurredAt));
+  }
 
   const ordered = Array.from(months).sort().slice(-36);
   const currentMonth = monthKey(now);
-  const metrics = computeMetrics({ transactions, debts, accounts, recurring, refundPocket, now });
+  const metrics = computeMetrics({
+    transactions,
+    debts,
+    accounts,
+    recurring,
+    refundPocket,
+    investments,
+    now,
+  });
   const investmentBalance = Number(
     sum(investments.filter((investment) => investment.isActive).map((investment) => investment.currentValue)).toFixed(2),
   );
 
   for (const month of ordered) {
-    const flow = cashFlowForMonth(transactions, month);
+    const flow = cashFlowForMonth(transactions, month, now);
     const isCurrent = month === currentMonth;
     const previous = existingByMonth.get(month);
 
@@ -101,7 +124,7 @@ export async function rebuildMonthlySnapshots(userId: string, now = new Date()) 
       debtBalance: isCurrent ? Number(metrics.totalDebt.toFixed(2)) : null,
       debtPayments: isCurrent ? Number(debtInstallments(debts).toFixed(2)) : null,
       investmentBalance: isCurrent ? investmentBalance : null,
-      netWorth: isCurrent ? Number((metrics.netWorth + investmentBalance).toFixed(2)) : null,
+      netWorth: isCurrent ? Number(metrics.netWorth.toFixed(2)) : null,
       reserveMonths:
         isCurrent && flow.expenses > 0
           ? Number((refundPocket / flow.expenses).toFixed(2))

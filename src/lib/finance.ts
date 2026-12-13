@@ -7,6 +7,7 @@ import type {
   Category,
   DashboardMetrics,
   Debt,
+  Investment,
   InvestmentSuggestion,
   RecurringExpense,
   Transaction,
@@ -19,6 +20,12 @@ export function sum(values: number[]) {
 
 export function isCurrentMonth(date: Date, ref = new Date()) {
   return date.getMonth() === ref.getMonth() && date.getFullYear() === ref.getFullYear();
+}
+
+/** Lançamento agendado para depois de agora (não entra em métricas/snapshots). */
+export function isFutureTransaction(date: string | Date, now = new Date()) {
+  const value = typeof date === "string" ? new Date(date) : date;
+  return value.getTime() > now.getTime();
 }
 
 export function totalOutstanding(debts: Debt[]) {
@@ -43,11 +50,14 @@ export function computeMetrics(input: {
   accounts: Account[];
   recurring: RecurringExpense[];
   refundPocket: number;
+  investments?: Investment[];
   now?: Date;
 }): DashboardMetrics {
   const { transactions, debts, accounts, recurring, refundPocket } = input;
   const now = input.now ?? new Date();
-  const current = transactions.filter((t) => isCurrentMonth(new Date(t.occurredAt), now));
+  const current = transactions.filter(
+    (t) => isCurrentMonth(new Date(t.occurredAt), now) && !isFutureTransaction(t.occurredAt, now),
+  );
 
   const income = sum(current.filter((t) => t.type === "INCOME").map((t) => t.amount));
   const expense = sum(current.filter((t) => t.type === "EXPENSE").map((t) => t.amount));
@@ -59,13 +69,16 @@ export function computeMetrics(input: {
   );
 
   const checking = accounts.find((a) => a.kind === "checking") ?? accounts[0];
-  const checkingBalance = checking?.balance ?? MONTHLY_REFERENCE.overdraftBalance;
+  const checkingBalance = checking?.balance ?? 0;
   const overdraft = Math.max(0, -checkingBalance);
   const debtsOther = sum(
     debts.filter((d) => d.isActive && d.kind !== "OVERDRAFT").map((d) => d.payoffBalance ?? d.outstandingBalance),
   );
+  const investmentsTotal = sum(
+    (input.investments ?? []).filter((investment) => investment.isActive).map((investment) => investment.currentValue),
+  );
   const totalDebt = debtsOther + overdraft;
-  const netWorth = checkingBalance + refundPocket - debtsOther;
+  const netWorth = checkingBalance + refundPocket + investmentsTotal - debtsOther;
 
   const freeCashFlow = income - expense;
   const commitmentBase =
@@ -91,7 +104,10 @@ export function computeMetrics(input: {
 
 export function buildCategoryBreakdown(transactions: Transaction[], categories: Category[], now = new Date()) {
   const current = transactions.filter(
-    (t) => t.type === "EXPENSE" && isCurrentMonth(new Date(t.occurredAt), now),
+    (t) =>
+      t.type === "EXPENSE" &&
+      isCurrentMonth(new Date(t.occurredAt), now) &&
+      !isFutureTransaction(t.occurredAt, now),
   );
   const bySlug = new Map<string, number>();
   for (const t of current) {
@@ -117,6 +133,7 @@ export function buildCashflowSeries(transactions: Transaction[], months = 6) {
     buckets.set(monthKey(addMonths(now, -i)), { receitas: 0, despesas: 0, trabalho: 0 });
   }
   for (const t of transactions) {
+    if (isFutureTransaction(t.occurredAt, now)) continue;
     const key = monthKey(new Date(t.occurredAt));
     const bucket = buckets.get(key);
     if (!bucket) continue;

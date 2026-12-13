@@ -509,7 +509,7 @@ Todas as rotas mutantes usam `guardRequest` (CSRF) e `requireApiUser` (autentica
 
 ### Métricas
 
-- Patrimônio líquido = conta + cofre − dívidas ativas.
+- Patrimônio líquido = conta + cofre + investimentos ativos (`Investment.currentValue`) − dívidas ativas.
 - Comprometimento = parcelas mensais / renda mensal.
 - Fluxo livre = receitas − despesas.
 - Taxa de poupança = fluxo livre / receitas.
@@ -576,6 +576,9 @@ para impressão/PDF via CSS `@media print`.
 `src/lib/finance/evolution.ts` calcula a série de até 24 meses consumida por `GET /api/evolution`:
 
 - Receitas, despesas, fluxo livre e taxa de poupança são derivados das transações do mês.
+  Somente `INCOME` entra como receita e somente `EXPENSE` como despesa; `TRANSFER` (pagamentos de
+  fatura/parcelas reconciliados) e `REFUND` são excluídos para não duplicar valores. Lançamentos
+  futuros (`occurredAt > agora`) não entram em snapshots históricos.
 - Dívida, investimentos, patrimônio e meses de reserva vêm do `MonthlySnapshot` do mês; o mês
   corrente é calculado ao vivo. Meses sem snapshot permanecem `null` (sem invenção de valores).
 - Cada mês recebe um score objetivo e um status `SAUDAVEL`, `ATENCAO` ou `CRITICO`, com motivos
@@ -602,7 +605,7 @@ investimentos e snapshots; zera o cofre e o saldo das contas. Preserva usuário,
 recuperação, categorias, sessões e auditoria. A API `POST /api/account/reset-financial` exige senha e
 `ZERAR`, aplica rate limit e registra `privacy.financial_data_reset` com apenas contagens. O script
 `scripts/reset-financial-data.ts` oferece `--dry-run` e `--confirm ZERAR` para execução única em
-produção.
+produção, mascara o e-mail no output e nunca registra `DATABASE_URL` nem valores financeiros.
 
 ## 11. Integrações externas
 
@@ -697,7 +700,7 @@ Playwright). Eles não são necessários para o deploy automático e podem ser a
 npm test
 ```
 
-A suíte cobre 126 casos em `tests/` (17 arquivos): remoção de
+A suíte cobre 129 casos em `tests/` (17 arquivos): remoção de
 CPF/CNPJ/cartão/conta/endereço/PIS/matrícula/contrato/chave Pix aleatória, cartão mascarado, linha
 digitável de boleto, raiz de CNPJ de MEI, homoglyphs, titular dinâmico sem rótulo e terceiros em
 Pix/TED, preservação de descrições comerciais, parsers de extrato/holerite/fatura/financiamento/outras
@@ -705,8 +708,9 @@ despesas, reconstrução espacial de PDFs (1 e 2 colunas, linhas quebradas, sald
 com inferência de ano, lançamentos futuros), leitura de Excel multi-abas (`.xlsx`/`.xls`, datas
 seriais), classificação heurística multi-instituição, reconciliação anti-duplicidade, classificador
 N1-N4 com spread vs. CDI e Avalanche, geração do parecer com e sem metadados importados, persistência
-e atualização de contratos em `Debt`, evolução mensal (série, deltas, status e dicas), reset financeiro
-(escopo, idempotência e preservação de categorias/conta), CRUD de investimentos, categorização por
+e atualização de contratos em `Debt`, evolução mensal (série, deltas, status, exclusão de
+TRANSFER/REFUND/futuros e dicas), patrimônio com investimentos, proteção contra divisão por zero, reset
+financeiro (escopo, idempotência e preservação de categorias/conta), CRUD de investimentos, categorização por
 palavra-chave/regra/fallback, reembolso fora da RMSP, métricas do dashboard, parsing de valores, hash
 de códigos de recuperação, schemas Zod de cadastro, login, transações, contratos, investimentos, reset
 e importação, bloqueio de login com fake timers, geração de 10 códigos, uso único, TOTP com anti-replay

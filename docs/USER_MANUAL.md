@@ -182,7 +182,7 @@ que serão importados.
 
 O dashboard reúne cinco indicadores principais:
 
-1. **Patrimônio líquido** — ativos (conta + cofre) menos dívidas ativas.
+1. **Patrimônio líquido** — ativos (conta + cofre + investimentos) menos dívidas ativas.
 2. **Dívida total** — soma dos saldos devedores.
 3. **Reembolsos pendentes** — valores corporativos ainda não recebidos.
 4. **Fluxo de caixa livre** — receitas menos despesas do mês.

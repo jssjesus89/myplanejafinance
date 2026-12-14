@@ -9,6 +9,7 @@ import {
   CalendarRange,
   ChevronRight,
   ClipboardList,
+  CreditCard,
   HandCoins,
   LayoutDashboard,
   LogOut,
@@ -31,7 +32,10 @@ import type { AppUser } from "@/lib/types";
 const navigation = [
   {
     label: "Visão geral",
-    items: [{ href: "/dashboard", label: "Dashboard", icon: LayoutDashboard }],
+    items: [
+      { href: "/dashboard", label: "Dashboard", icon: LayoutDashboard },
+      { href: "/cartao", label: "Cartão de crédito", icon: CreditCard },
+    ],
   },
   {
     label: "Operação",

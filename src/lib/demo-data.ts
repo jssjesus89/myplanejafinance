@@ -3,6 +3,7 @@ import { DEFAULT_CATEGORIES, MONTHLY_REFERENCE } from "@/lib/constants";
 import type {
   Account,
   Category,
+  CreditCardStatement,
   Debt,
   Investment,
   MonthlySnapshot,
@@ -91,6 +92,7 @@ export type DemoState = {
   importBatches: DemoImportBatch[];
   investments: Investment[];
   monthlySnapshots: MonthlySnapshot[];
+  creditCardStatements: CreditCardStatement[];
   auditLogs: DemoAuditLog[];
   tokens: DemoToken[];
   passwordHistory: DemoPasswordHistory[];
@@ -431,6 +433,7 @@ export async function buildDemoSeed(): Promise<DemoState> {
       },
     ],
     monthlySnapshots: [],
+    creditCardStatements: [],
     auditLogs: [],
     tokens: [],
     passwordHistory: [

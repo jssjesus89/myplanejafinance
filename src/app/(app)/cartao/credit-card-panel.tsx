@@ -1,0 +1,352 @@
+"use client";
+
+import Link from "next/link";
+import { useRouter } from "next/navigation";
+import {
+  ArrowLeft,
+  CalendarRange,
+  CreditCard,
+  ReceiptText,
+  ShieldCheck,
+  Wallet,
+} from "lucide-react";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Progress } from "@/components/ui/progress";
+import { CategoryChart } from "@/components/charts/category-chart";
+import { CardStatementsChart } from "@/components/charts/card-statements-chart";
+import type { CreditCardStatement, Transaction } from "@/lib/types";
+import { cn, formatBRL, formatDate, formatPercent } from "@/lib/utils";
+
+function statementLabel(statement: CreditCardStatement) {
+  const [year, month] = statement.referenceMonth.split("-").map(Number);
+  return new Intl.DateTimeFormat("pt-BR", { month: "short", year: "2-digit" }).format(
+    new Date(year, month - 1, 1, 12),
+  );
+}
+
+export function CreditCardPanel({
+  statements,
+  selected,
+  transactions,
+}: {
+  statements: CreditCardStatement[];
+  selected: CreditCardStatement | null;
+  transactions: Transaction[];
+}) {
+  const router = useRouter();
+
+  if (!selected) {
+    return (
+      <div className="space-y-6">
+        <Header />
+        <Card>
+          <CardContent className="flex flex-col items-center gap-3 p-10 text-center">
+            <span className="flex size-12 items-center justify-center rounded-2xl bg-primary/10 text-primary">
+              <CreditCard className="size-6" />
+            </span>
+            <div>
+              <p className="font-semibold">Nenhuma fatura importada</p>
+              <p className="mt-1 text-sm text-muted-foreground">
+                Importe uma fatura de cartão de crédito para ver ciclo, limites, categorias e compras.
+              </p>
+            </div>
+            <Button asChild>
+              <Link href="/importar">
+                Importar fatura <ReceiptText className="size-4" />
+              </Link>
+            </Button>
+          </CardContent>
+        </Card>
+      </div>
+    );
+  }
+
+  const categoryMap = new Map<string, { name: string; value: number; color: string }>();
+  for (const transaction of transactions) {
+    const name = transaction.category?.name ?? "Sem categoria";
+    const current = categoryMap.get(name) ?? {
+      name,
+      value: 0,
+      color: transaction.category?.color ?? "#94a3b8",
+    };
+    current.value += transaction.amount;
+    categoryMap.set(name, current);
+  }
+  const categories = Array.from(categoryMap.values()).sort((a, b) => b.value - a.value);
+  const purchasesTotal = transactions.reduce((acc, transaction) => acc + transaction.amount, 0);
+  const categoryBase = purchasesTotal > 0 ? purchasesTotal : selected.totalPurchasesAmount;
+  const limitTotal = selected.creditLimitTotal ?? 0;
+  const limitUsed = selected.creditLimitUsed ?? selected.totalInvoiceAmount;
+  const limitAvailable =
+    selected.creditLimitAvailable ?? Math.max(0, limitTotal - limitUsed);
+  const limitUsage = limitTotal > 0 ? Math.min(100, (limitUsed / limitTotal) * 100) : 0;
+
+  const history = [...statements].reverse().map((statement) => ({
+    label: statementLabel(statement),
+    totalInvoiceAmount: statement.totalInvoiceAmount,
+    totalPurchasesAmount: statement.totalPurchasesAmount,
+  }));
+
+  return (
+    <div className="space-y-6">
+      <Header />
+
+      <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
+            Faturas
+          </span>
+          {statements.map((statement) => (
+            <button
+              key={statement.id}
+              type="button"
+              onClick={() => router.push(`/cartao?statement=${statement.id}`)}
+              className={cn(
+                "rounded-full border px-3 py-1.5 text-[11px] transition",
+                statement.id === selected.id
+                  ? "border-primary bg-primary/10 font-medium text-primary"
+                  : "border-border text-muted-foreground hover:border-primary/40",
+              )}
+            >
+              {statementLabel(statement)}
+            </button>
+          ))}
+        </div>
+        <div className="flex gap-2">
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={!statements[0] || statements[0].id === selected.id}
+            onClick={() => statements[0] && router.push(`/cartao?statement=${statements[0].id}`)}
+          >
+            Fatura atual
+          </Button>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={!statements[1]}
+            onClick={() => statements[1] && router.push(`/cartao?statement=${statements[1].id}`)}
+          >
+            Fatura anterior
+          </Button>
+        </div>
+      </div>
+
+      <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+        <Card className="p-4">
+          <div className="flex items-center gap-2 text-[10px] uppercase tracking-wider text-muted-foreground">
+            <ReceiptText className="size-3.5 text-primary" /> Valor total da fatura
+          </div>
+          <p className="mt-1.5 text-lg font-semibold">{formatBRL(selected.totalInvoiceAmount)}</p>
+          <p className="text-[10px] text-muted-foreground">
+            compras {formatBRL(selected.totalPurchasesAmount)} · encargos{" "}
+            {formatBRL(selected.chargesAmount)}
+          </p>
+        </Card>
+        <Card className="p-4">
+          <div className="flex items-center gap-2 text-[10px] uppercase tracking-wider text-muted-foreground">
+            <Wallet className="size-3.5 text-amber-500" /> Limite usado
+          </div>
+          <p className="mt-1.5 text-lg font-semibold">{formatBRL(limitUsed)}</p>
+          <Progress value={limitUsage} className="mt-2 h-1.5" indicatorClassName="bg-amber-500" />
+          <p className="mt-1 text-[10px] text-muted-foreground">{formatPercent(limitUsage / 100)} do limite</p>
+        </Card>
+        <Card className="p-4">
+          <div className="flex items-center gap-2 text-[10px] uppercase tracking-wider text-muted-foreground">
+            <ShieldCheck className="size-3.5 text-emerald-500" /> Limite disponível
+          </div>
+          <p className="mt-1.5 text-lg font-semibold text-emerald-600 dark:text-emerald-400">
+            {formatBRL(limitAvailable)}
+          </p>
+          <p className="text-[10px] text-muted-foreground">de {formatBRL(limitTotal)} totais</p>
+        </Card>
+        <Card className="p-4">
+          <div className="flex items-center gap-2 text-[10px] uppercase tracking-wider text-muted-foreground">
+            <CalendarRange className="size-3.5 text-sky-500" /> Datas do ciclo
+          </div>
+          <p className="mt-1 text-[11px] text-muted-foreground">
+            Abertura <strong className="text-foreground">{formatDate(selected.openingDate)}</strong>
+          </p>
+          <p className="text-[11px] text-muted-foreground">
+            Fechamento <strong className="text-foreground">{formatDate(selected.closingDate)}</strong>
+          </p>
+          <p className="text-[11px] text-muted-foreground">
+            Vencimento <strong className="text-foreground">{formatDate(selected.dueDate)}</strong>
+          </p>
+        </Card>
+      </div>
+
+      <div className="grid gap-4 lg:grid-cols-[1fr_1fr]">
+        <Card>
+          <CardHeader className="pb-2">
+            <CardTitle className="text-base">Totais por categoria</CardTitle>
+            <CardDescription>Compras do ciclo {statementLabel(selected)}</CardDescription>
+          </CardHeader>
+          <CardContent>
+            <CategoryChart data={categories} />
+            {categories.length > 0 ? (
+              <div className="mt-3 space-y-1.5">
+                {categories.map((category) => (
+                  <div
+                    key={category.name}
+                    className="flex items-center justify-between gap-2 text-[11px]"
+                  >
+                    <span className="inline-flex items-center gap-1.5 text-muted-foreground">
+                      <span
+                        className="size-2 rounded-full"
+                        style={{ backgroundColor: category.color }}
+                      />
+                      {category.name}
+                    </span>
+                    <span className="font-medium">
+                      {formatBRL(category.value)}{" "}
+                      <span className="text-muted-foreground">
+                        ({categoryBase > 0 ? formatPercent(category.value / categoryBase, 0) : "0%"})
+                      </span>
+                    </span>
+                  </div>
+                ))}
+              </div>
+            ) : null}
+          </CardContent>
+        </Card>
+
+        <Card>
+          <CardHeader className="pb-2">
+            <CardTitle className="text-base">Evolução das últimas faturas</CardTitle>
+            <CardDescription>Total da fatura x compras (até 6 ciclos)</CardDescription>
+          </CardHeader>
+          <CardContent>
+            <CardStatementsChart data={history} />
+          </CardContent>
+        </Card>
+      </div>
+
+      <Card>
+        <CardHeader className="flex-row items-start justify-between space-y-0">
+          <div>
+            <CardTitle>Compras detalhadas</CardTitle>
+            <CardDescription>
+              {formatDate(selected.openingDate)} a {formatDate(selected.closingDate)} ·{" "}
+              {transactions.length} compra(s)
+            </CardDescription>
+          </div>
+          <Badge variant="outline">{statementLabel(selected)}</Badge>
+        </CardHeader>
+        <CardContent>
+          <div className="scroll-thin max-h-[560px] overflow-auto rounded-xl border">
+            <table className="w-full min-w-[900px] text-left text-xs">
+              <thead className="sticky top-0 bg-muted/90 backdrop-blur">
+                <tr className="text-[10px] uppercase tracking-wider text-muted-foreground">
+                  <th className="px-3 py-2.5 font-medium">Data</th>
+                  <th className="px-3 py-2.5 font-medium">Estabelecimento</th>
+                  <th className="px-3 py-2.5 font-medium">Cidade</th>
+                  <th className="px-3 py-2.5 font-medium">Parcela</th>
+                  <th className="px-3 py-2.5 font-medium">Categoria</th>
+                  <th className="px-3 py-2.5 font-medium">Reembolso</th>
+                  <th className="px-3 py-2.5 text-right font-medium">Valor</th>
+                </tr>
+              </thead>
+              <tbody>
+                {transactions.map((transaction) => (
+                  <tr key={transaction.id} className="border-t">
+                    <td className="whitespace-nowrap px-3 py-2.5 text-muted-foreground">
+                      {formatDate(transaction.occurredAt)}
+                    </td>
+                    <td className="max-w-[260px] px-3 py-2.5">
+                      <p className="truncate font-medium">{transaction.description}</p>
+                    </td>
+                    <td className="whitespace-nowrap px-3 py-2.5 text-muted-foreground">
+                      {transaction.city ?? "—"}
+                    </td>
+                    <td className="whitespace-nowrap px-3 py-2.5 text-muted-foreground">
+                      {transaction.installmentTotal
+                        ? `${transaction.installmentCurrent ?? 1}/${transaction.installmentTotal}`
+                        : "À vista"}
+                    </td>
+                    <td className="whitespace-nowrap px-3 py-2.5 text-muted-foreground">
+                      <span className="inline-flex items-center gap-1.5">
+                        <span
+                          className="size-2 rounded-full"
+                          style={{ backgroundColor: transaction.category?.color ?? "#94a3b8" }}
+                        />
+                        {transaction.category?.name ?? "Sem categoria"}
+                      </span>
+                    </td>
+                    <td className="px-3 py-2.5">
+                      {transaction.isReimbursable ? (
+                        <Badge variant="warning" className="text-[9px]">
+                          {transaction.reimbursementStatus === "PENDING" ? "pendente" : "recebido"}
+                        </Badge>
+                      ) : (
+                        <span className="text-[10px] text-muted-foreground">—</span>
+                      )}
+                    </td>
+                    <td className="whitespace-nowrap px-3 py-2.5 text-right font-semibold">
+                      {formatBRL(transaction.amount)}
+                    </td>
+                  </tr>
+                ))}
+                {transactions.length === 0 ? (
+                  <tr>
+                    <td colSpan={7} className="px-3 py-10 text-center text-muted-foreground">
+                      Nenhuma compra vinculada a esta fatura.
+                    </td>
+                  </tr>
+                ) : null}
+              </tbody>
+              <tfoot className="sticky bottom-0 bg-muted/95 backdrop-blur">
+                <tr className="border-t text-[11px]">
+                  <td colSpan={6} className="px-3 py-2.5 font-medium">
+                    Total das compras da fatura
+                  </td>
+                  <td className="px-3 py-2.5 text-right font-semibold">
+                    {formatBRL(purchasesTotal || selected.totalPurchasesAmount)}
+                  </td>
+                </tr>
+              </tfoot>
+            </table>
+          </div>
+          <p className="mt-2 text-[10px] text-muted-foreground">
+            Encargos de {formatBRL(selected.chargesAmount)} completam o total de{" "}
+            {formatBRL(selected.totalInvoiceAmount)}.
+          </p>
+        </CardContent>
+      </Card>
+    </div>
+  );
+}
+
+function Header() {
+  return (
+    <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
+      <div>
+        <div className="flex flex-wrap items-center gap-2">
+          <h1 className="text-2xl font-semibold tracking-tight sm:text-3xl">Cartão de crédito</h1>
+          <Badge variant="success" className="gap-1">
+            <CreditCard className="size-3" /> ciclo da fatura
+          </Badge>
+        </div>
+        <p className="mt-1 max-w-2xl text-sm text-muted-foreground">
+          Fatura, limites, ciclo, categorias e compras detalhadas do cartão.
+        </p>
+      </div>
+      <div className="flex gap-2">
+        <Button asChild variant="outline">
+          <Link href="/dashboard">
+            <ArrowLeft className="size-4" /> Dashboard da conta
+          </Link>
+        </Button>
+        <Button asChild>
+          <Link href="/importar">
+            <ReceiptText className="size-4" /> Importar fatura
+          </Link>
+        </Button>
+      </div>
+    </div>
+  );
+}

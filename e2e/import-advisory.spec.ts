@@ -168,6 +168,10 @@ test.describe("importação multi-documento", () => {
     const currentMonth = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`;
     const previous = new Date(now.getFullYear(), now.getMonth() - 1, 15);
     const previousMonth = `${previous.getFullYear()}-${String(previous.getMonth() + 1).padStart(2, "0")}`;
+    const next = new Date(now.getFullYear(), now.getMonth() + 1, 1);
+    const nextMonth = `${next.getFullYear()}-${String(next.getMonth() + 1).padStart(2, "0")}`;
+    const closingDay = new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate();
+    const closingDate = `${currentMonth}-${String(Math.min(closingDay, 28)).padStart(2, "0")}`;
 
     const bank = await request.post("/api/import", {
       headers: { Origin: origin },
@@ -239,12 +243,22 @@ test.describe("importação multi-documento", () => {
         metadata: {
           creditCard: {
             invoiceTotal: 1500,
+            totalPurchasesAmount: 1500,
+            chargesAmount: 0,
             installmentTotal: 500,
             futureCommitted: 1000,
+            futureInstallmentsTotal: 1000,
             reversed: 0,
             reimbursableTotal: 200,
             installmentCount: 1,
+            openingDate: `${currentMonth}-01`,
+            closingDate,
+            nextClosingDate: `${nextMonth}-27`,
+            dueDate: `${nextMonth}-05`,
             creditLimit: 8000,
+            creditLimitTotal: 8000,
+            creditLimitUsed: 1500,
+            creditLimitAvailable: 6500,
             cetMonthly: 0.08,
             cetAnnual: 1.518,
           },
@@ -305,19 +319,28 @@ test.describe("importação multi-documento", () => {
     await page.context().addCookies(storageState.cookies);
     await page.goto("/dashboard");
 
-    await expect(page.getByTestId("metric-total-debt")).not.toContainText("R$ 0,00");
-    await expect(page.getByTestId("metric-free-cash-flow")).not.toContainText("R$ 0,00");
-    await expect(page.getByTestId("metric-reimbursements")).not.toContainText("R$ 0,00");
-    await expect(page.getByTestId("metric-commitment")).not.toHaveText("0,0%");
+    await expect(page.getByTestId("metric-account-balance")).not.toContainText("R$ 0,00");
+    await expect(page.getByTestId("metric-overdraft-used")).not.toContainText("R$ 0,00");
+    await expect(page.getByTestId("metric-overdraft-available")).not.toContainText("R$ 0,00");
+    await expect(page.getByTestId("metric-period-income")).not.toContainText("R$ 0,00");
+    await expect(page.getByTestId("metric-period-expenses")).not.toContainText("R$ 0,00");
     await expect(page.getByText("Nenhuma despesa neste mês.")).toHaveCount(0);
 
     const selector = page.getByLabel("Mês de referência");
     await expect(selector).toBeVisible();
-    const flowCard = page.getByTestId("metric-free-cash-flow");
-    const currentFlow = await flowCard.innerText();
+    const expensesCard = page.getByTestId("metric-period-expenses");
+    const currentExpenses = await expensesCard.innerText();
     await selector.selectOption(previousMonth);
     await expect(page).toHaveURL(new RegExp(`month=${previousMonth}`));
-    await expect(flowCard).not.toHaveText(currentFlow);
+    await expect(expensesCard).not.toHaveText(currentExpenses);
+
+    await page.goto("/cartao");
+    await expect(page.getByRole("heading", { name: "Cartão de crédito" }).first()).toBeVisible();
+    await expect(page.getByText(/valor total da fatura/i)).toBeVisible();
+    await expect(page.getByText(/datas do ciclo/i)).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Compras detalhadas" })).toBeVisible();
+    await expect(page.getByText("PASSAGEM AEREA").first()).toBeVisible();
+    await expect(page.getByText("Total das compras da fatura")).toBeVisible();
   });
 
   test("salva contrato importado na tabela de dívidas", async ({ playwright, baseURL }) => {

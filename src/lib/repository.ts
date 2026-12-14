@@ -2,11 +2,16 @@ import { randomUUID } from "node:crypto";
 import { DEFAULT_CATEGORIES, MONTHLY_REFERENCE } from "@/lib/constants";
 import { decryptSensitive, encryptSensitive } from "@/lib/crypto";
 import {
-  buildCashflowSeries,
-  buildCategoryBreakdown,
+  buildCategoryBreakdownFor,
   buildDebtCurve,
   computeMetrics,
 } from "@/lib/finance";
+import {
+  buildPeriodCashflow,
+  periodTransactions as filterPeriodTransactions,
+  resolveBankPeriod,
+  summarizeTransactions,
+} from "@/lib/finance/periods";
 import { env } from "@/lib/env";
 import { clearExpiredLock, isLockActive, nextFailureState } from "@/lib/auth/login-lock";
 import { generateRecoveryCodes, hashRecoveryCode } from "@/lib/auth/recovery";
@@ -23,6 +28,7 @@ import type {
   Account,
   AppUser,
   Category,
+  CreditCardStatement,
   DashboardData,
   Debt,
   ImportDocumentType,
@@ -117,6 +123,9 @@ function mapTransaction(tx: any): Transaction {
     installmentCurrent: tx.installmentCurrent ?? null,
     installmentTotal: tx.installmentTotal ?? null,
     source: tx.source ?? "MANUAL",
+    paymentMethod: tx.paymentMethod ?? null,
+    statementId: tx.statementId ?? null,
+    city: tx.city ?? null,
     notes: tx.notesEncrypted ? decryptSensitive(tx.notesEncrypted) : tx.notes ?? null,
     createdAt: iso(tx.createdAt) ?? new Date().toISOString(),
   };
@@ -940,6 +949,9 @@ export type TransactionInput = {
   installmentCurrent?: number | null;
   installmentTotal?: number | null;
   source?: ImportSource;
+  paymentMethod?: string | null;
+  statementId?: string | null;
+  city?: string | null;
   notes?: string | null;
 };
 
@@ -962,6 +974,9 @@ export async function createTransaction(userId: string, input: TransactionInput)
       installmentCurrent: input.installmentCurrent ?? null,
       installmentTotal: input.installmentTotal ?? null,
       source: input.source ?? "MANUAL",
+      paymentMethod: input.paymentMethod ?? null,
+      statementId: input.statementId ?? null,
+      city: input.city ?? null,
       notes: input.notes ?? null,
       createdAt: new Date().toISOString(),
     };
@@ -982,6 +997,9 @@ export async function createTransaction(userId: string, input: TransactionInput)
       installmentCurrent: input.installmentCurrent ?? null,
       installmentTotal: input.installmentTotal ?? null,
       source: (input.source ?? "MANUAL") as any,
+      paymentMethod: input.paymentMethod ?? null,
+      statementId: input.statementId ?? null,
+      city: input.city ?? null,
       notesEncrypted: input.notes ? encryptSensitive(input.notes) : null,
     },
     include: { category: true },
@@ -1186,6 +1204,69 @@ export async function deleteMonthlySnapshots(userId: string) {
   await db().monthlySnapshot.deleteMany({ where: { userId } });
 }
 
+export async function getCreditCardStatements(
+  userId: string,
+  limit = 6,
+): Promise<CreditCardStatement[]> {
+  if (isDemoMode()) {
+    const state = await getDemoState();
+    return state.creditCardStatements
+      .slice()
+      .sort((a, b) => b.closingDate.localeCompare(a.closingDate))
+      .slice(0, limit)
+      .map((statement) => ({ ...statement }));
+  }
+  const rows = await db().creditCardStatement.findMany({
+    where: { userId },
+    orderBy: { closingDate: "desc" },
+    take: limit,
+  });
+  return rows.map(mapCreditCardStatement);
+}
+
+/** Compras vinculadas à fatura (statementId) com fallback pelo ciclo de datas. */
+export async function getCreditCardStatementTransactions(
+  userId: string,
+  statement: CreditCardStatement,
+): Promise<Transaction[]> {
+  const start = new Date(statement.openingDate);
+  const end = new Date(statement.closingDate);
+  end.setHours(23, 59, 59, 999);
+
+  if (isDemoMode()) {
+    const state = await getDemoState();
+    return state.transactions
+      .filter((transaction) => {
+        const date = new Date(transaction.occurredAt);
+        return (
+          transaction.type === "EXPENSE" &&
+          (transaction.statementId === statement.id ||
+            (!transaction.statementId &&
+              transaction.paymentMethod === "CREDIT_CARD" &&
+              date >= start &&
+              date <= end))
+        );
+      })
+      .sort((a, b) => b.occurredAt.localeCompare(a.occurredAt))
+      .map((transaction) => ({ ...transaction }));
+  }
+
+  const rows = await db().transaction.findMany({
+    where: {
+      userId,
+      type: "EXPENSE",
+      occurredAt: { gte: start, lte: end },
+      OR: [
+        { statementId: statement.id },
+        { statementId: null, paymentMethod: "CREDIT_CARD" },
+      ],
+    },
+    include: { category: true },
+    orderBy: { occurredAt: "desc" },
+  });
+  return rows.map(mapTransaction);
+}
+
 export type ResetFinancialCounts = {
   transactions: number;
   debts: number;
@@ -1194,6 +1275,7 @@ export type ResetFinancialCounts = {
   merchantRules: number;
   investments: number;
   snapshots: number;
+  creditCardStatements: number;
   refundPocket: number;
   accounts: number;
 };
@@ -1221,6 +1303,7 @@ export async function resetFinancialData(
       merchantRules: includeMerchantRules ? state.merchantRules.length : 0,
       investments: state.investments.length,
       snapshots: state.monthlySnapshots.length,
+      creditCardStatements: state.creditCardStatements.length,
       refundPocket: state.refundPockets.has(userId) ? 1 : 0,
       accounts: state.accounts.filter((account) => account.balance !== 0).length,
     };
@@ -1231,6 +1314,7 @@ export async function resetFinancialData(
     if (includeMerchantRules) state.merchantRules = [];
     state.investments = [];
     state.monthlySnapshots = [];
+    state.creditCardStatements = [];
     state.refundPockets.set(userId, 0);
     for (const account of state.accounts) account.balance = 0;
     return counts;
@@ -1250,6 +1334,7 @@ export async function resetFinancialData(
       : { count: 0 };
     const investments = await tx.investment.deleteMany({ where: { userId } });
     const snapshots = await tx.monthlySnapshot.deleteMany({ where: { userId } });
+    const creditCardStatements = await tx.creditCardStatement.deleteMany({ where: { userId } });
     await tx.refundPocket.upsert({
       where: { userId },
       create: { userId, balance: 0 },
@@ -1265,6 +1350,7 @@ export async function resetFinancialData(
       merchantRules: merchantRules.count,
       investments: investments.count,
       snapshots: snapshots.count,
+      creditCardStatements: creditCardStatements.count,
       refundPocket: pocketBefore ? 1 : 0,
       accounts: accountsWithBalance,
     };
@@ -1307,6 +1393,25 @@ function mapSnapshot(row: any): MonthlySnapshot {
     investmentBalance: row.investmentBalance == null ? null : n(row.investmentBalance),
     netWorth: row.netWorth == null ? null : n(row.netWorth),
     reserveMonths: row.reserveMonths == null ? null : n(row.reserveMonths),
+  };
+}
+
+function mapCreditCardStatement(row: any): CreditCardStatement {
+  return {
+    id: row.id,
+    referenceMonth: row.referenceMonth,
+    openingDate: iso(row.openingDate) ?? new Date().toISOString(),
+    closingDate: iso(row.closingDate) ?? new Date().toISOString(),
+    nextClosingDate: iso(row.nextClosingDate),
+    dueDate: iso(row.dueDate) ?? new Date().toISOString(),
+    totalInvoiceAmount: n(row.totalInvoiceAmount),
+    totalPurchasesAmount: n(row.totalPurchasesAmount),
+    chargesAmount: n(row.chargesAmount),
+    creditLimitTotal: row.creditLimitTotal == null ? null : n(row.creditLimitTotal),
+    creditLimitUsed: row.creditLimitUsed == null ? null : n(row.creditLimitUsed),
+    creditLimitAvailable: row.creditLimitAvailable == null ? null : n(row.creditLimitAvailable),
+    futureInstallmentsTotal:
+      row.futureInstallmentsTotal == null ? null : n(row.futureInstallmentsTotal),
   };
 }
 
@@ -1442,6 +1547,22 @@ export type ImportSyncResult = {
   debtsCreated: number;
   debtsUpdated: number;
   cardPaymentsReconciled: number;
+  creditCardStatementId: string | null;
+};
+
+type CardStatementPlan = {
+  referenceMonth: string;
+  openingDate: string;
+  closingDate: string;
+  nextClosingDate: string | null;
+  dueDate: string;
+  totalInvoiceAmount: number;
+  totalPurchasesAmount: number;
+  chargesAmount: number;
+  creditLimitTotal: number | null;
+  creditLimitUsed: number | null;
+  creditLimitAvailable: number | null;
+  futureInstallmentsTotal: number | null;
 };
 
 type SyncPlan = {
@@ -1454,7 +1575,40 @@ type SyncPlan = {
   }>;
   debts: DebtInput[];
   reconcileCardPayment: number | null;
+  cardStatement: CardStatementPlan | null;
 };
+
+function deriveOpeningFromClosing(closingDate: string): string {
+  const date = new Date(`${closingDate}T12:00:00`);
+  const day = date.getDate();
+  date.setMonth(date.getMonth() - 1);
+  date.setDate(day + 1);
+  return date.toISOString().slice(0, 10);
+}
+
+function buildCardStatementPlan(card: NonNullable<DocumentMetadata["creditCard"]>): CardStatementPlan | null {
+  const closingDate = card.closingDate ?? card.dueDate ?? null;
+  if (!closingDate) return null;
+  const dueDate = card.dueDate ?? closingDate;
+  const openingDate = card.openingDate ?? deriveOpeningFromClosing(closingDate);
+  const invoice = round2(card.invoiceTotal ?? 0);
+  const purchases = round2(card.totalPurchasesAmount ?? invoice);
+  return {
+    referenceMonth: closingDate.slice(0, 7),
+    openingDate,
+    closingDate,
+    nextClosingDate: card.nextClosingDate ?? null,
+    dueDate,
+    totalInvoiceAmount: invoice,
+    totalPurchasesAmount: purchases,
+    chargesAmount: round2(card.chargesAmount ?? Math.max(0, invoice - purchases)),
+    creditLimitTotal: card.creditLimitTotal ?? card.creditLimit ?? null,
+    creditLimitUsed: card.creditLimitUsed ?? null,
+    creditLimitAvailable: card.creditLimitAvailable ?? null,
+    futureInstallmentsTotal:
+      card.futureInstallmentsTotal ?? card.futureCommitted ?? null,
+  };
+}
 
 const round2 = (value: number) => Number(value.toFixed(2));
 
@@ -1469,7 +1623,13 @@ function matchesInvoicePayment(amount: number, invoiceTotal: number) {
 }
 
 function buildImportSyncPlan(input: ImportSyncInput): SyncPlan {
-  const plan: SyncPlan = { account: null, recurring: [], debts: [], reconcileCardPayment: null };
+  const plan: SyncPlan = {
+    account: null,
+    recurring: [],
+    debts: [],
+    reconcileCardPayment: null,
+    cardStatement: null,
+  };
   const documentType = input.documentType;
   const metadata = input.metadata;
   if (!documentType || !metadata) return plan;
@@ -1529,6 +1689,7 @@ function buildImportSyncPlan(input: ImportSyncInput): SyncPlan {
     if (total > 0) {
       const monthlyRate = card.cetMonthly ?? 0.08;
       plan.reconcileCardPayment = card.invoiceTotal > 0 ? card.invoiceTotal : total;
+      plan.cardStatement = buildCardStatementPlan(card);
       plan.debts.push({
         name: "Fatura de cartão de crédito",
         kind: "CREDIT_CARD",
@@ -1711,6 +1872,52 @@ async function applySyncPlanPrisma(client: any, userId: string, plan: SyncPlan):
     }
   }
 
+  let creditCardStatementId: string | null = null;
+  if (plan.cardStatement) {
+    const statementData = {
+      openingDate: new Date(`${plan.cardStatement.openingDate}T12:00:00`),
+      closingDate: new Date(`${plan.cardStatement.closingDate}T12:00:00`),
+      nextClosingDate: plan.cardStatement.nextClosingDate
+        ? new Date(`${plan.cardStatement.nextClosingDate}T12:00:00`)
+        : null,
+      dueDate: new Date(`${plan.cardStatement.dueDate}T12:00:00`),
+      totalInvoiceAmount: plan.cardStatement.totalInvoiceAmount,
+      totalPurchasesAmount: plan.cardStatement.totalPurchasesAmount,
+      chargesAmount: plan.cardStatement.chargesAmount,
+      creditLimitTotal: plan.cardStatement.creditLimitTotal,
+      creditLimitUsed: plan.cardStatement.creditLimitUsed,
+      creditLimitAvailable: plan.cardStatement.creditLimitAvailable,
+      futureInstallmentsTotal: plan.cardStatement.futureInstallmentsTotal,
+    };
+    const statement = await client.creditCardStatement.upsert({
+      where: {
+        userId_referenceMonth: {
+          userId,
+          referenceMonth: plan.cardStatement.referenceMonth,
+        },
+      },
+      create: {
+        userId,
+        referenceMonth: plan.cardStatement.referenceMonth,
+        ...statementData,
+      },
+      update: statementData,
+    });
+    creditCardStatementId = statement.id;
+
+    const end = new Date(`${plan.cardStatement.closingDate}T23:59:59`);
+    await client.transaction.updateMany({
+      where: {
+        userId,
+        type: "EXPENSE",
+        paymentMethod: "CREDIT_CARD",
+        occurredAt: { lte: end },
+        OR: [{ statementId: null }, { statementId: statement.id }],
+      },
+      data: { statementId: statement.id, paymentMethod: "CREDIT_CARD" },
+    });
+  }
+
   return {
     accountUpdated,
     accountBalance,
@@ -1719,6 +1926,7 @@ async function applySyncPlanPrisma(client: any, userId: string, plan: SyncPlan):
     debtsCreated,
     debtsUpdated,
     cardPaymentsReconciled,
+    creditCardStatementId,
   };
 }
 
@@ -1829,6 +2037,48 @@ export async function syncEntitiesFromImport(
       }
     }
 
+    let creditCardStatementId: string | null = null;
+    if (plan.cardStatement) {
+      const existingStatement = state.creditCardStatements.find(
+        (statement) => statement.referenceMonth === plan.cardStatement!.referenceMonth,
+      );
+      const statement: CreditCardStatement = {
+        id: existingStatement?.id ?? `statement-${randomUUID()}`,
+        referenceMonth: plan.cardStatement.referenceMonth,
+        openingDate: `${plan.cardStatement.openingDate}T12:00:00.000Z`,
+        closingDate: `${plan.cardStatement.closingDate}T12:00:00.000Z`,
+        nextClosingDate: plan.cardStatement.nextClosingDate
+          ? `${plan.cardStatement.nextClosingDate}T12:00:00.000Z`
+          : null,
+        dueDate: `${plan.cardStatement.dueDate}T12:00:00.000Z`,
+        totalInvoiceAmount: plan.cardStatement.totalInvoiceAmount,
+        totalPurchasesAmount: plan.cardStatement.totalPurchasesAmount,
+        chargesAmount: plan.cardStatement.chargesAmount,
+        creditLimitTotal: plan.cardStatement.creditLimitTotal,
+        creditLimitUsed: plan.cardStatement.creditLimitUsed,
+        creditLimitAvailable: plan.cardStatement.creditLimitAvailable,
+        futureInstallmentsTotal: plan.cardStatement.futureInstallmentsTotal,
+      };
+      if (existingStatement) Object.assign(existingStatement, statement);
+      else state.creditCardStatements.push(statement);
+      creditCardStatementId = statement.id;
+
+      const end = new Date(statement.closingDate);
+      end.setHours(23, 59, 59, 999);
+      for (const transaction of state.transactions) {
+        const date = new Date(transaction.occurredAt);
+        if (
+          transaction.type === "EXPENSE" &&
+          transaction.paymentMethod === "CREDIT_CARD" &&
+          date <= end &&
+          (!transaction.statementId || transaction.statementId === statement.id)
+        ) {
+          transaction.statementId = statement.id;
+          transaction.paymentMethod = "CREDIT_CARD";
+        }
+      }
+    }
+
     return {
       accountUpdated: Boolean(plan.account),
       accountBalance,
@@ -1837,6 +2087,7 @@ export async function syncEntitiesFromImport(
       debtsCreated,
       debtsUpdated,
       cardPaymentsReconciled,
+      creditCardStatementId,
     };
   }
 
@@ -1936,14 +2187,6 @@ export async function addAuditLog(data: {
   });
 }
 
-function dashboardReference(month?: string) {
-  const current = monthKey(new Date());
-  const selected = month && /^\d{4}-\d{2}$/.test(month) ? month : current;
-  if (selected === current) return { month: current, now: new Date() };
-  const [year, monthNumber] = selected.split("-").map(Number);
-  return { month: selected, now: new Date(year, monthNumber, 0, 23, 59, 59) };
-}
-
 function dashboardMonths(transactions: Transaction[], referenceMonth: string) {
   const currentMonth = monthKey(new Date());
   const months = new Set(
@@ -1957,9 +2200,9 @@ function dashboardMonths(transactions: Transaction[], referenceMonth: string) {
 
 export async function getDashboardData(
   userId: string,
-  options?: { month?: string },
+  options?: { month?: string; range?: "current" | "last"; days?: number },
 ): Promise<DashboardData> {
-  const reference = dashboardReference(options?.month);
+  const period = resolveBankPeriod(options);
   if (isDemoMode()) {
     const state = await getDemoState();
     const user = state.users.find((u) => u.id === userId) ?? state.users[0];
@@ -1973,8 +2216,10 @@ export async function getDashboardData(
       recurring: state.recurring,
       refundPocket,
       investments,
-      now: reference.now,
     });
+    const periodRows = filterPeriodTransactions(transactions, period);
+    const periodSummary = summarizeTransactions(periodRows);
+    const referenceMonth = period.month ?? period.end.slice(0, 7);
     return {
       user: toAppUser(user),
       metrics,
@@ -1984,11 +2229,14 @@ export async function getDashboardData(
       debts: state.debts,
       recurring: state.recurring,
       refundPocket,
-      referenceMonth: reference.month,
-      availableMonths: dashboardMonths(transactions, reference.month),
+      referenceMonth,
+      availableMonths: dashboardMonths(transactions, referenceMonth),
+      period,
+      periodSummary,
+      periodTransactions: periodRows,
       series: {
-        byCategory: buildCategoryBreakdown(transactions, state.categories, reference.now),
-        cashflow: buildCashflowSeries(transactions),
+        byCategory: buildCategoryBreakdownFor(periodRows, state.categories),
+        cashflow: buildPeriodCashflow(periodRows),
         debtCurve: buildDebtCurve(state.debts),
       },
       isDemo: true,
@@ -2029,8 +2277,10 @@ export async function getDashboardData(
     recurring: mappedRecurring,
     refundPocket,
     investments: investments.map(mapInvestment),
-    now: reference.now,
   });
+  const periodRows = filterPeriodTransactions(mappedTransactions, period);
+  const periodSummary = summarizeTransactions(periodRows);
+  const referenceMonth = period.month ?? period.end.slice(0, 7);
 
   return {
     user: mapPrismaUser(user),
@@ -2041,11 +2291,14 @@ export async function getDashboardData(
     debts: mappedDebts,
     recurring: mappedRecurring,
     refundPocket,
-    referenceMonth: reference.month,
-    availableMonths: dashboardMonths(mappedTransactions, reference.month),
+    referenceMonth,
+    availableMonths: dashboardMonths(mappedTransactions, referenceMonth),
+    period,
+    periodSummary,
+    periodTransactions: periodRows,
     series: {
-      byCategory: buildCategoryBreakdown(mappedTransactions, mappedCategories, reference.now),
-      cashflow: buildCashflowSeries(mappedTransactions),
+      byCategory: buildCategoryBreakdownFor(periodRows, mappedCategories),
+      cashflow: buildPeriodCashflow(periodRows),
       debtCurve: buildDebtCurve(mappedDebts),
     },
     isDemo: false,
@@ -2064,6 +2317,7 @@ export async function exportUserData(userId: string) {
     merchantRules,
     investments,
     monthlySnapshots,
+    creditCardStatements,
   ] = await Promise.all([
     findUserById(userId),
     getCategories(userId),
@@ -2075,6 +2329,7 @@ export async function exportUserData(userId: string) {
     getMerchantRules(userId),
     getInvestments(userId),
     getMonthlySnapshots(userId, 120),
+    getCreditCardStatements(userId, 24),
   ]);
 
   if (!user) throw new Error("Conta não encontrada.");
@@ -2099,6 +2354,7 @@ export async function exportUserData(userId: string) {
     merchantRules,
     investments,
     monthlySnapshots,
+    creditCardStatements,
   };
 }
 

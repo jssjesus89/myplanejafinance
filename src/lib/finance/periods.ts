@@ -1,0 +1,140 @@
+/**
+ * Períodos de análise do Dashboard (conta corrente e cartão).
+ * Funções puras, usadas no servidor e nos testes.
+ */
+import type { Transaction } from "@/lib/types";
+import { addMonths, monthKey, monthLabel } from "@/lib/utils";
+
+export const DAY_WINDOWS = [15, 30, 45, 60, 75, 90, 105, 120, 135, 150, 165, 180] as const;
+export type DayWindow = (typeof DAY_WINDOWS)[number];
+
+export type DatePeriod = {
+  key: string;
+  start: string; // YYYY-MM-DD
+  end: string; // YYYY-MM-DD
+  label: string;
+  month?: string;
+  days?: number;
+  range?: "current" | "last";
+};
+
+export type BankPeriodInput = {
+  month?: string;
+  range?: "current" | "last";
+  days?: number;
+};
+
+const iso = (date: Date) =>
+  `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
+
+const monthLabelFull = (month: string) => {
+  const [year, monthNumber] = month.split("-").map(Number);
+  return new Intl.DateTimeFormat("pt-BR", { month: "long", year: "numeric" }).format(
+    new Date(year, monthNumber - 1, 1, 12),
+  );
+};
+
+export function resolveBankPeriod(input?: BankPeriodInput, now = new Date()): DatePeriod {
+  const days = input?.days;
+  if (days && (DAY_WINDOWS as readonly number[]).includes(days)) {
+    const end = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 23, 59, 59, 999);
+    const start = new Date(end);
+    start.setDate(start.getDate() - (days - 1));
+    start.setHours(0, 0, 0, 0);
+    return {
+      key: `days-${days}`,
+      start: iso(start),
+      end: iso(end),
+      label: `Últimos ${days} dias`,
+      days,
+    };
+  }
+
+  if (input?.range === "last" || input?.range === "current") {
+    const offset = input.range === "last" ? -1 : 0;
+    const base = addMonths(now, offset);
+    const start = new Date(base.getFullYear(), base.getMonth(), 1);
+    const end = new Date(base.getFullYear(), base.getMonth() + 1, 0, 23, 59, 59, 999);
+    const month = monthKey(start);
+    return {
+      key: input.range,
+      start: iso(start),
+      end: iso(end),
+      label: monthLabelFull(month),
+      month,
+      range: input.range,
+    };
+  }
+
+  const selected =
+    input?.month && /^\d{4}-\d{2}$/.test(input.month) ? input.month : monthKey(now);
+  const [year, monthNumber] = selected.split("-").map(Number);
+  const start = new Date(year, monthNumber - 1, 1);
+  const end = new Date(year, monthNumber, 0, 23, 59, 59, 999);
+  return {
+    key: selected,
+    start: iso(start),
+    end: iso(end),
+    label: monthLabelFull(selected),
+    month: selected,
+  };
+}
+
+export function isWithinPeriod(date: string | Date, period: { start: string; end: string }) {
+  const value = typeof date === "string" ? new Date(date) : date;
+  const start = new Date(`${period.start}T00:00:00`);
+  const end = new Date(`${period.end}T23:59:59.999`);
+  return value >= start && value <= end;
+}
+
+export function periodTransactions(
+  transactions: Transaction[],
+  period: { start: string; end: string },
+  now = new Date(),
+) {
+  return transactions
+    .filter(
+      (transaction) =>
+        (transaction.type === "INCOME" || transaction.type === "EXPENSE") &&
+        isWithinPeriod(transaction.occurredAt, period) &&
+        new Date(transaction.occurredAt).getTime() <= now.getTime(),
+    )
+    .sort((a, b) => b.occurredAt.localeCompare(a.occurredAt));
+}
+
+export function summarizeTransactions(transactions: Transaction[]) {
+  const income = transactions
+    .filter((transaction) => transaction.type === "INCOME")
+    .reduce((acc, transaction) => acc + transaction.amount, 0);
+  const expenses = transactions
+    .filter((transaction) => transaction.type === "EXPENSE")
+    .reduce((acc, transaction) => acc + transaction.amount, 0);
+  return {
+    income: Number(income.toFixed(2)),
+    expenses: Number(expenses.toFixed(2)),
+    net: Number((income - expenses).toFixed(2)),
+  };
+}
+
+/** Fluxo mensal restrito ao período filtrado (não usa os últimos 6 meses fixos). */
+export function buildPeriodCashflow(transactions: Transaction[]) {
+  const buckets = new Map<string, { receitas: number; despesas: number; trabalho: number }>();
+  for (const transaction of transactions) {
+    const key = monthKey(transaction.occurredAt);
+    const bucket = buckets.get(key) ?? { receitas: 0, despesas: 0, trabalho: 0 };
+    if (transaction.type === "INCOME") bucket.receitas += transaction.amount;
+    if (transaction.type === "EXPENSE") {
+      bucket.despesas += transaction.amount;
+      if (transaction.isReimbursable) bucket.trabalho += transaction.amount;
+    }
+    buckets.set(key, bucket);
+  }
+  return Array.from(buckets.entries())
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([key, value]) => ({
+      month: monthLabel(key),
+      receitas: Number(value.receitas.toFixed(2)),
+      despesas: Number(value.despesas.toFixed(2)),
+      trabalho: Number(value.trabalho.toFixed(2)),
+    }));
+}

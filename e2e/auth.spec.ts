@@ -77,7 +77,7 @@ test.describe("autenticação e sessão", () => {
     await page.getByLabel("Senha", { exact: true }).fill(DEMO.password);
     await page.getByRole("button", { name: "Entrar", exact: true }).click();
     await expect(page).toHaveURL(/\/dashboard/);
-    await expect(page.getByText("Saldo líquido real")).toBeVisible();
+    await expect(page.getByText(/saldo atualizado do banco/i)).toBeVisible();
   });
 
   test("CSP é emitida com nonce por requisição", async ({ request }) => {
@@ -112,7 +112,7 @@ test.describe("cadastro", () => {
     await continueButton.click();
 
     await expect(page).toHaveURL(/\/dashboard/);
-    await expect(page.getByText("Saldo líquido real")).toBeVisible();
+    await expect(page.getByText(/saldo atualizado do banco/i)).toBeVisible();
   });
 });
 

@@ -14,6 +14,8 @@ export type RawRow = {
   kind?: RawRowKind;
   /** Saldo após o lançamento, quando disponível no extrato. */
   balance?: number | null;
+  /** Cidade do estabelecimento, quando identificada na fatura. */
+  city?: string | null;
 };
 
 export type ParsedFile = {
@@ -37,6 +39,9 @@ export type BankStatementMetadata = {
   closingBalance: number | null;
   overdraftLimit: number | null;
   overdraftUsed: number | null;
+  overdraftAvailable: number | null;
+  totalIncome: number;
+  totalExpenses: number;
   recurringIncome: number;
   extraIncome: number;
   pixTransfers: number;
@@ -58,13 +63,24 @@ export type PayslipMetadata = {
 
 export type CreditCardMetadata = {
   invoiceTotal: number;
+  /** Soma das compras efetivadas no ciclo. */
+  totalPurchasesAmount?: number;
+  chargesAmount?: number;
   installmentTotal: number;
   futureCommitted: number;
   reversed: number;
   reimbursableTotal: number;
   installmentCount: number;
+  /** Datas do ciclo (ISO). */
+  openingDate?: string | null;
+  closingDate?: string | null;
+  nextClosingDate?: string | null;
+  dueDate?: string | null;
   /** Limite total do cartão, quando declarado no quadro consolidado. */
   creditLimit?: number | null;
+  creditLimitTotal?: number | null;
+  creditLimitUsed?: number | null;
+  creditLimitAvailable?: number | null;
   /** CET mensal/anual do rotativo ou parcelamento, quando declarado. */
   cetMonthly?: number | null;
   cetAnnual?: number | null;

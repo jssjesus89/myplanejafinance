@@ -65,16 +65,29 @@ describe("layouts reais de fatura (duas colunas)", () => {
     const text = [
       "Total da fatura anterior 3.989,48",
       "Pagamento efetuado em 04/11/2026 -3.989,48",
+      "Postagem: 26/11/2026",
       "Vencimento: 03/12/2026 Lançamentos atuais 4.565,95",
+      "Previsão próx. Fechamento: 27/12/2026",
       "Total desta fatura 4.667,32",
       "Limite total de crédito 9.018,00",
+      "Limite total utilizado 5.599,70",
+      "Limite disponível 3.418,30",
+      "Total para próximas faturas 800,18",
       "Juros: 16,01% am - 476,71% aa CET: 16,12% am - 515,92% aa",
       "02/11 CANTINA DO LUIZ 141,75",
     ].join("\n");
     const parsed = parsePdfText(text, "PDF", { referenceDate: "2026-12-03" });
     const output = parseCreditCard({ rows: parsed.rows, text });
     expect(output.metadata.creditCard?.invoiceTotal).toBeCloseTo(4_667.32, 2);
+    expect(output.metadata.creditCard?.totalPurchasesAmount).toBeCloseTo(141.75, 2);
     expect(output.metadata.creditCard?.creditLimit).toBeCloseTo(9_018, 2);
+    expect(output.metadata.creditCard?.creditLimitUsed).toBeCloseTo(5_599.7, 2);
+    expect(output.metadata.creditCard?.creditLimitAvailable).toBeCloseTo(3_418.3, 2);
+    expect(output.metadata.creditCard?.openingDate).toBe("2026-10-27");
+    expect(output.metadata.creditCard?.closingDate).toBe("2026-11-26");
+    expect(output.metadata.creditCard?.nextClosingDate).toBe("2026-12-27");
+    expect(output.metadata.creditCard?.dueDate).toBe("2026-12-03");
+    expect(output.metadata.creditCard?.futureInstallmentsTotal).toBeCloseTo(800.18, 2);
     expect(output.metadata.creditCard?.cetMonthly).toBeCloseTo(0.1612, 4);
     expect(output.metadata.creditCard?.cetAnnual).toBeCloseTo(5.1592, 4);
   });

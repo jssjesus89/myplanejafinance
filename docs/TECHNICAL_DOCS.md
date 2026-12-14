@@ -3,7 +3,7 @@
 > Documento vivo. Partes geradas por `scripts/generate-docs.ts` são marcadas com
 > `<!-- BEGIN GENERATED -->
 
-<!-- Gerado automaticamente por scripts/generate-docs.ts em 2026-12-13. -->
+<!-- Gerado automaticamente por scripts/generate-docs.ts em 2026-12-14. -->
 
 ### Categorias padrão
 
@@ -60,7 +60,7 @@
 
 ### Modelos do banco
 
-Modelos: `User`, `EmailToken`, `PasswordHistory`, `RecoveryCode`, `Category`, `Transaction`, `Account`, `Debt`, `RecurringExpense`, `RefundPocket`, `MerchantRule`, `ImportBatch`, `Investment`, `MonthlySnapshot`, `AuditLog`.
+Modelos: `User`, `EmailToken`, `PasswordHistory`, `RecoveryCode`, `Category`, `Transaction`, `Account`, `Debt`, `RecurringExpense`, `RefundPocket`, `MerchantRule`, `ImportBatch`, `Investment`, `MonthlySnapshot`, `CreditCardStatement`, `AuditLog`.
 
 Enums: `EmailTokenPurpose`, `CategoryKind`, `TransactionType`, `ReimbursementStatus`, `ImportSource`, `ImportDocumentType`, `DebtKind`, `InvestmentKind`.
 
@@ -154,6 +154,7 @@ scripts/
 - **PasswordHistory** — hashes das últimas senhas.
 - **Category** — categorias por usuário (11 padrão + customizadas).
 - **Transaction** — lançamentos com dedupe por fingerprint e tipo `INCOME | EXPENSE | REFUND | TRANSFER`.
+  Campos `paymentMethod`, `statementId` e `city` vinculam compras de cartão ao ciclo da fatura.
 - **Account** — conta corrente e limite de cheque especial.
 - **Debt** — dívidas com taxa, parcelas e saldos de quitação. `DebtKind` inclui `REAL_ESTATE`.
   Campos `amortizationSystem` (`PRICE | SAC`), `cetMonthly` e `cetAnnual` alimentam o classificador
@@ -162,6 +163,9 @@ scripts/
 - **RefundPocket** — cofre blindado de reembolsos.
 - **MerchantRule** — aprendizado de categorização por comerciante.
 - **ImportBatch** — auditoria de importações com `documentType` e `metadata` (JSONB agregado).
+- **CreditCardStatement** — ciclo de fatura por `userId`/`referenceMonth`: abertura, fechamento,
+  próximo fechamento, vencimento, total da fatura, compras, encargos, limites e parcelas futuras.
+  As compras são vinculadas por `Transaction.statementId`.
 - **Investment** — posições da carteira (`CDB`, `TESOURO`, `FUNDO`, `ACOES`, `FII`, `POUPANCA`,
   `CRIPTO`, `OUTRO`) com valor aportado, valor atual e aporte mensal.
 - **MonthlySnapshot** — consolidado mensal (`YYYY-MM`) com receitas, despesas, fluxo, poupança,
@@ -567,21 +571,28 @@ Cada item calcula:
 
 ### Dashboard e visão mensal
 
-- O Dashboard aceita `?month=YYYY-MM` e exibe os cards de fluxo e o gráfico de categorias do mês
-  selecionado, com seletor de meses que possuem lançamentos.
-- O patrimônio líquido, a dívida total e os reembolsos pendentes permanecem consolidados; os cards
-  mensais refletem o mês escolhido.
+- O Dashboard principal aceita `?month=YYYY-MM`, `?range=current|last` e `?days=N` (15, 30, 45,
+  60, 75, 90, 105, 120, 135, 150, 165, 180). O padrão é o mês corrente (1º ao último dia).
+- Os cards exibem saldo atualizado da conta, cheque especial utilizado, limite disponível, total de
+  entradas e total de saídas do período, com reembolsos pendentes no rodapé.
+- A tabela detalhada permite filtrar Todas/Entradas/Saídas, buscar por descrição/categoria e soma
+  entradas, saídas e saldo líquido do período.
+- A página `/cartao` exibe a fatura selecionada (últimas 6), ciclo abertura→fechamento, vencimento,
+  total da fatura, compras, encargos, limites, categorias, compras detalhadas e gráfico comparativo.
 - Toda mutação financeira (importação, lançamentos, reset e investimentos) invalida as rotas do
-  Dashboard, Parecer e Evolução para evitar cache obsoleto.
+  Dashboard, Cartão, Parecer e Evolução para evitar cache obsoleto.
 
 ### Importação e sincronização de entidades
 
 `POST /api/import` persiste as transações e chama `syncEntitiesFromImport`, que:
 
-- **Extrato:** atualiza `Account.balance` e `Account.overdraftLimit` e faz upsert de `RecurringExpense`
-  (seguros, assinaturas, débitos automáticos e doações).
+- **Extrato:** atualiza `Account.balance` e `Account.overdraftLimit` (com utilizado/disponível) e faz
+  upsert de `RecurringExpense` (seguros, assinaturas, débitos automáticos e doações). Calcula
+  `totalIncome`/`totalExpenses` e ignora saldo diário e lançamentos futuros.
 - **Holerite:** garante receitas na categoria `salario` e cria/atualiza `Debt` de consignado.
-- **Cartão:** cria/atualiza `Debt` consolidada com fatura + saldo futuro, limite e CET.
+- **Cartão:** cria/atualiza `CreditCardStatement` (últimas 6+ faturas, sem duplicar reimportações),
+  vincula compras por `statementId`/`paymentMethod`, cria/atualiza `Debt` consolidada e converte
+  pagamentos de fatura em `TRANSFER`.
 - **Financiamentos:** cria/atualiza `Debt` com saldo presente/a prazo, parcelas, PRICE/SAC e CET.
 - **Outras despesas:** mantém as transações e recalcula os snapshots mensais.
 
@@ -730,7 +741,7 @@ Playwright). Eles não são necessários para o deploy automático e podem ser a
 npm test
 ```
 
-A suíte cobre 135 casos em `tests/` (19 arquivos): remoção de
+A suíte cobre 142 casos em `tests/` (20 arquivos): remoção de
 CPF/CNPJ/cartão/conta/endereço/PIS/matrícula/contrato/chave Pix aleatória, cartão mascarado, linha
 digitável de boleto, raiz de CNPJ de MEI, homoglyphs, titular dinâmico sem rótulo e terceiros em
 Pix/TED, preservação de descrições comerciais, parsers de extrato/holerite/fatura/financiamento/outras
@@ -740,7 +751,8 @@ seriais), classificação heurística multi-instituição, reconciliação anti-
 N1-N4 com spread vs. CDI e Avalanche, geração do parecer com e sem metadados importados, persistência
 e atualização de contratos em `Debt`, evolução mensal (série, deltas, status, exclusão de
 TRANSFER/REFUND/futuros e dicas), patrimônio com investimentos, proteção contra divisão por zero, reset
-financeiro (escopo, idempotência e preservação de categorias/conta), layouts reais de fatura em duas
+financeiro (escopo, idempotência e preservação de categorias/conta), filtros de período (mês atual,
+último mês e janelas de 15 a 180 dias), ciclo de fatura de cartão, layouts reais de fatura em duas
 colunas e ruído de boleto/resumo, sincronização de conta/dívidas/recorrências após importação,
 reconciliação de pagamento de fatura, CRUD de investimentos, categorização por
 palavra-chave/regra/fallback, reembolso fora da RMSP, métricas do dashboard, parsing de valores, hash

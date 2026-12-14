@@ -8,13 +8,12 @@ import {
   Landmark,
   Plus,
   ShieldCheck,
-  TriangleAlert,
   UploadCloud,
   Wallet,
 } from "lucide-react";
 import { getAuthenticatedUser } from "@/lib/auth/session";
 import { getDashboardData } from "@/lib/repository";
-import { formatBRL, formatPercent, formatDate, cn } from "@/lib/utils";
+import { formatBRL, formatPercent, cn } from "@/lib/utils";
 import { Alert } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -23,7 +22,8 @@ import { Progress } from "@/components/ui/progress";
 import { CategoryChart } from "@/components/charts/category-chart";
 import { CashflowChart } from "@/components/charts/cashflow-chart";
 import { DebtCurveChart } from "@/components/charts/debt-curve-chart";
-import { MonthSelector } from "./month-selector";
+import { BankPeriodFilter } from "./bank-period-filter";
+import { BankTransactionsTable } from "./bank-transactions-table";
 
 export const dynamic = "force-dynamic";
 
@@ -71,114 +71,107 @@ function MetricCard({
 export default async function DashboardPage({
   searchParams,
 }: {
-  searchParams?: Promise<{ month?: string }>;
+  searchParams?: Promise<{ month?: string; range?: string; days?: string }>;
 }) {
   const user = await getAuthenticatedUser();
   if (!user) redirect("/login");
 
   const params = (await searchParams) ?? {};
-  const data = await getDashboardData(user.id, { month: params.month });
-  const { metrics, series, debts, recurring, refundPocket } = data;
+  const days = Number(params.days);
+  const data = await getDashboardData(user.id, {
+    month: params.month,
+    range: params.range === "current" || params.range === "last" ? params.range : undefined,
+    days: Number.isFinite(days) && days > 0 ? days : undefined,
+  });
+  const { metrics, series, debts, recurring, refundPocket, periodSummary, period } = data;
   const checking = data.accounts.find((a) => a.kind === "checking") ?? data.accounts[0];
   const otherDebts = debts.filter((d) => d.kind !== "OVERDRAFT");
   const pending = data.transactions.filter(
     (t) => t.isReimbursable && t.reimbursementStatus === "PENDING",
   );
-  const phase1 = metrics.freeCashFlow <= 0 || metrics.incomeCommitment >= 0.5;
+  const overdraftUsed = Math.max(0, -(checking?.balance ?? 0));
+  const overdraftLimit = checking?.overdraftLimit ?? 0;
+  const overdraftAvailable = Math.max(0, overdraftLimit - overdraftUsed);
+  const phase1 = periodSummary.net <= 0 || metrics.incomeCommitment >= 0.5;
   const overdraftUsage =
-    checking?.overdraftLimit && checking.balance < 0
-      ? Math.min(100, (Math.abs(checking.balance) / checking.overdraftLimit) * 100)
-      : 0;
-  const referenceLabel = new Intl.DateTimeFormat("pt-BR", {
-    month: "long",
-    year: "numeric",
-  }).format(new Date(`${data.referenceMonth}-01T12:00:00`));
+    overdraftLimit > 0 ? Math.min(100, (overdraftUsed / overdraftLimit) * 100) : 0;
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
+      <div className="flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
         <div>
-          <div className="flex items-center gap-2 text-[11px] font-medium uppercase tracking-[0.18em] text-muted-foreground">
+          <div className="flex flex-wrap items-center gap-2 text-[11px] font-medium uppercase tracking-[0.18em] text-muted-foreground">
             <CalendarDays className="size-3.5" />
-            <MonthSelector months={data.availableMonths} value={data.referenceMonth} />
+            {period.label}
           </div>
           <h1 className="mt-1 text-2xl font-semibold tracking-tight sm:text-3xl">
             Olá, {user.firstName}
           </h1>
           <p className="mt-1 text-sm text-muted-foreground">
-            Sua posição financeira consolidada e as prioridades do mês.
+            Conta corrente, cheque especial e movimentações do período selecionado.
           </p>
         </div>
-        <div className="flex gap-2">
-          <Button asChild variant="outline">
-            <Link href="/importar">
-              <UploadCloud className="size-4" /> Importar
-            </Link>
-          </Button>
-          <Button asChild>
-            <Link href="/transacoes?new=1">
-              <Plus className="size-4" /> Novo lançamento
-            </Link>
-          </Button>
+        <div className="flex flex-col items-start gap-2 lg:items-end">
+          <BankPeriodFilter months={data.availableMonths} period={period} />
+          <div className="flex gap-2">
+            <Button asChild variant="outline">
+              <Link href="/importar">
+                <UploadCloud className="size-4" /> Importar
+              </Link>
+            </Button>
+            <Button asChild>
+              <Link href="/transacoes?new=1">
+                <Plus className="size-4" /> Novo lançamento
+              </Link>
+            </Button>
+          </div>
         </div>
       </div>
 
       <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-5">
         <MetricCard
-          title="Saldo líquido real"
-          value={formatBRL(metrics.netWorth)}
-          hint="Conta + cofre + investimentos − dívidas ativas"
+          title="Saldo atualizado do banco"
+          value={formatBRL(checking?.balance ?? 0)}
+          hint="Saldo em conta após a última importação"
           icon={Wallet}
-          tone={metrics.netWorth >= 0 ? "positive" : "negative"}
-          testId="metric-net-worth"
+          tone={(checking?.balance ?? 0) >= 0 ? "positive" : "negative"}
+          testId="metric-account-balance"
         />
         <MetricCard
-          title="Saldo devedor total"
-          value={formatBRL(metrics.totalDebt)}
-          hint={`Cheque especial + ${otherDebts.length} contratos ativos`}
+          title="Cheque especial utilizado"
+          value={formatBRL(overdraftUsed)}
+          hint={`${formatPercent(overdraftUsage / 100)} do limite total`}
           icon={Landmark}
-          tone="negative"
-          testId="metric-total-debt"
+          tone={overdraftUsed > 0 ? "negative" : "positive"}
+          testId="metric-overdraft-used"
         />
         <MetricCard
-          title="A receber (reembolsos)"
-          value={formatBRL(metrics.reimbursementsPending)}
-          hint={`${pending.length} lançamento(s) corporativo(s) pendente(s)`}
-          icon={HandCoins}
+          title="Limite disponível"
+          value={formatBRL(overdraftAvailable)}
+          hint={`Limite total contratado: ${formatBRL(overdraftLimit)}`}
+          icon={ShieldCheck}
           tone="positive"
-          testId="metric-reimbursements"
+          testId="metric-overdraft-available"
         />
         <MetricCard
-          title="Fluxo de caixa livre"
-          value={formatBRL(metrics.freeCashFlow)}
-          hint={`Receitas ${formatBRL(metrics.monthlyIncome)} − despesas ${formatBRL(metrics.monthlyExpenses)}`}
+          title="Total de entradas"
+          value={formatBRL(periodSummary.income)}
+          hint={`Entradas no período · ${period.label}`}
           icon={ArrowUpDown}
-          tone={metrics.freeCashFlow >= 0 ? "positive" : "negative"}
-          testId="metric-free-cash-flow"
+          tone="positive"
+          testId="metric-period-income"
         />
         <MetricCard
-          title="Comprometimento de renda"
-          value={formatPercent(metrics.incomeCommitment)}
-          hint="Parcelas + recorrentes sobre a renda mensal"
-          icon={TriangleAlert}
-          tone={metrics.incomeCommitment >= 0.5 ? "warning" : "positive"}
-          testId="metric-commitment"
+          title="Total de saídas"
+          value={formatBRL(periodSummary.expenses)}
+          hint={`Saídas no período · ${period.label}`}
+          icon={HandCoins}
+          tone={periodSummary.expenses > 0 ? "negative" : "neutral"}
+          testId="metric-period-expenses"
           footer={
-            <div className="space-y-1.5">
-              <Progress
-                value={Math.min(100, metrics.incomeCommitment * 100)}
-                indicatorClassName={
-                  metrics.incomeCommitment >= 0.5
-                    ? "bg-amber-500"
-                    : metrics.incomeCommitment >= 0.35
-                      ? "bg-yellow-500"
-                      : "bg-emerald-500"
-                }
-              />
-              <p className="text-[10px] text-muted-foreground">
-                {metrics.incomeCommitment >= 0.5 ? "Acima do limite saudável (50%)" : "Dentro da faixa saudável"}
-              </p>
-            </div>
+            <p className="text-[10px] text-muted-foreground">
+              A receber (reembolsos): <strong>{formatBRL(metrics.reimbursementsPending)}</strong>
+            </p>
           }
         />
       </div>
@@ -209,9 +202,9 @@ export default async function DashboardPage({
           <CardHeader className="flex-row items-start justify-between space-y-0">
             <div>
               <CardTitle>Gastos por categoria</CardTitle>
-              <CardDescription>Despesas do mês selecionado</CardDescription>
+              <CardDescription>Despesas do período selecionado</CardDescription>
             </div>
-            <Badge variant="outline">{referenceLabel}</Badge>
+            <Badge variant="outline">{period.label}</Badge>
           </CardHeader>
           <CardContent>
             <CategoryChart data={series.byCategory} />
@@ -222,7 +215,7 @@ export default async function DashboardPage({
           <CardHeader className="flex-row items-start justify-between space-y-0">
             <div>
               <CardTitle>Receitas vs. despesas</CardTitle>
-              <CardDescription>Últimos 6 meses · despesas de trabalho destacadas</CardDescription>
+              <CardDescription>Fluxo mensal do período · despesas de trabalho destacadas</CardDescription>
             </div>
             <Badge variant="outline">
               <ShieldCheck className="size-3" /> dados anonimizados
@@ -326,8 +319,10 @@ export default async function DashboardPage({
         <Card>
           <CardHeader className="flex-row items-center justify-between space-y-0">
             <div>
-              <CardTitle>Lançamentos recentes</CardTitle>
-              <CardDescription>Últimos registros do template editável</CardDescription>
+              <CardTitle>Entradas e saídas do período</CardTitle>
+              <CardDescription>
+                {period.label} · detalhamento com filtros e totais
+              </CardDescription>
             </div>
             <Button asChild size="sm" variant="ghost">
               <Link href="/transacoes">
@@ -336,53 +331,7 @@ export default async function DashboardPage({
             </Button>
           </CardHeader>
           <CardContent>
-            <div className="scroll-thin -mx-2 overflow-x-auto">
-              <table className="w-full min-w-[560px] text-left text-xs">
-                <thead>
-                  <tr className="border-b text-[10px] uppercase tracking-wider text-muted-foreground">
-                    <th className="px-2 py-2 font-medium">Data</th>
-                    <th className="px-2 py-2 font-medium">Descrição</th>
-                    <th className="px-2 py-2 font-medium">Categoria</th>
-                    <th className="px-2 py-2 text-right font-medium">Valor</th>
-                    <th className="px-2 py-2 font-medium">Status</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {data.transactions.slice(0, 7).map((tx) => (
-                    <tr key={tx.id} className="border-b border-border/60 last:border-0">
-                      <td className="whitespace-nowrap px-2 py-2.5 text-muted-foreground">{formatDate(tx.occurredAt)}</td>
-                      <td className="max-w-[220px] truncate px-2 py-2.5 font-medium">{tx.description}</td>
-                      <td className="whitespace-nowrap px-2 py-2.5">
-                        <span className="inline-flex items-center gap-1.5 text-muted-foreground">
-                          <span
-                            className="size-2 rounded-full"
-                            style={{ backgroundColor: tx.category?.color ?? "#94a3b8" }}
-                          />
-                          {tx.category?.name ?? "Sem categoria"}
-                        </span>
-                      </td>
-                      <td
-                        className={cn(
-                          "whitespace-nowrap px-2 py-2.5 text-right font-semibold",
-                          tx.type === "INCOME" ? "text-emerald-600 dark:text-emerald-400" : "text-foreground",
-                        )}
-                      >
-                        {tx.type === "INCOME" ? "+" : "−"} {formatBRL(tx.amount)}
-                      </td>
-                      <td className="whitespace-nowrap px-2 py-2.5">
-                        {tx.isReimbursable ? (
-                          <Badge variant={tx.reimbursementStatus === "PENDING" ? "warning" : "success"} className="text-[9px]">
-                            {tx.reimbursementStatus === "PENDING" ? "reembolsável" : "recebido"}
-                          </Badge>
-                        ) : (
-                          <span className="text-[10px] text-muted-foreground">—</span>
-                        )}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+            <BankTransactionsTable transactions={data.periodTransactions} />
           </CardContent>
         </Card>
 

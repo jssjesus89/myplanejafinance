@@ -1,6 +1,6 @@
 import { apiError, clientIpHash, guardRequest, json, readJson, requireApiUser } from "@/lib/api";
 import { rateLimit } from "@/lib/auth/rate-limit";
-import { categorize, normalizeMerchantKey } from "@/lib/categorizer";
+import { categorize, detectCity, normalizeMerchantKey } from "@/lib/categorizer";
 import { detectReconciliation } from "@/lib/import/reconcile";
 import { sanitizeDescription } from "@/lib/sanitizer";
 import { fingerprint } from "@/lib/crypto";
@@ -163,6 +163,8 @@ export async function POST(request: Request) {
         installmentCurrent: row.installmentCurrent ?? null,
         installmentTotal: row.installmentTotal ?? null,
         source: row.source,
+        paymentMethod: parsed.data.documentType === "CREDIT_CARD" ? "CREDIT_CARD" : null,
+        city: detectCity(sanitized.text),
         notes: reconciliation ? reconciliation.label : null,
       });
       existingPrints.add(print);

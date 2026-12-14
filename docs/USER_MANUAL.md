@@ -22,6 +22,7 @@
 13. [Solução de problemas](#13-solução-de-problemas)
 14. [Parecer do consultor](#14-parecer-do-consultor)
 15. [Evolução mensal](#15-evolução-mensal)
+16. [Cartão de crédito](#16-cartão-de-crédito)
 
 ---
 
@@ -40,7 +41,8 @@ dívidas, patrimônio, câmbio e investimentos. O diferencial é a **privacidade
 
 | Área | Para que serve |
 | --- | --- |
-| Dashboard | Visão consolidada de patrimônio, dívidas, fluxo de caixa e comprometimento da renda. |
+| Dashboard | Visão consolidada da conta corrente, cheque especial, entradas, saídas e filtros de período. |
+| Cartão de crédito | Fatura, ciclo, limites, categorias e compras detalhadas do cartão. |
 | Lançamentos | Cadastro, edição e exclusão manual de receitas e despesas. |
 | Importar extrato | Leitura local de extratos, holerites, faturas, financiamentos, boletos e imagens (OCR) com pré-visualização e selo de privacidade. |
 | Parecer do consultor | Diagnóstico executivo, mapa de vazamentos, plano de dívidas por CET e investimentos em 3 fases. |
@@ -178,37 +180,44 @@ que serão importados.
 
 ---
 
-## 4. Dashboard
+## 4. Dashboard da conta corrente
 
-O dashboard reúne cinco indicadores principais:
+O Dashboard principal reflete os dados do extrato bancário e do patrimônio:
 
-1. **Patrimônio líquido** — ativos (conta + cofre + investimentos) menos dívidas ativas.
-2. **Dívida total** — soma dos saldos devedores.
-3. **Reembolsos pendentes** — valores corporativos ainda não recebidos.
-4. **Fluxo de caixa livre** — receitas menos despesas do mês.
-5. **Comprometimento da renda** — parcela da renda mensal comprometida com dívidas.
+1. **Saldo atualizado do banco** — saldo em conta após a última importação (verde se positivo, vermelho se negativo).
+2. **Cheque especial utilizado** — valor usado do limite da conta.
+3. **Limite disponível** — crédito livre, com o limite total contratado no subtexto.
+4. **Total de entradas** — soma das receitas no período selecionado.
+5. **Total de saídas** — soma das despesas efetivadas no período + **A Receber (Reembolsos)** no rodapé.
 
-### Gráficos
+### 4.1 Filtros de período
 
-- **Despesas por categoria:** distribuição do mês selecionado nas 11 categorias principais.
-- **Fluxo de caixa:** receitas, despesas e despesas de trabalho nos últimos meses.
+- **Padrão:** do 1º ao último dia do mês corrente.
+- **Mês atual** e **Último mês** (mês anterior completo) como atalhos.
+- **Seletor de mês** para qualquer mês com lançamentos.
+- **Janela em dias:** 15, 30, 45, 60, 75, 90, 105, 120, 135, 150, 165 ou 180 dias.
+- Todos os totais, gráficos e a tabela detalhada são recalculados para o período escolhido.
+
+### 4.2 Gráficos
+
+- **Gastos por categoria:** despesas do período selecionado.
+- **Receitas vs. despesas:** fluxo mensal do período.
 - **Curva da dívida:** projeção do saldo devedor com e sem amortização extra.
 
-### Seletor de mês
+### 4.3 Entradas e saídas detalhadas
 
-No cabeçalho do Dashboard, use o seletor ao lado do calendário para alternar entre os meses que
-possuem lançamentos importados. Os cards de receitas, despesas, fluxo livre, comprometimento e o
-gráfico **Gastos por categoria** passam a refletir o mês escolhido. O patrimônio líquido, a dívida
-total e os reembolsos pendentes continuam consolidados.
+A tabela abaixo dos gráficos lista todas as entradas e saídas do período, com filtro
+**Todas | Entradas | Saídas**, busca por descrição/categoria e rodapé com:
+**Soma Total das Entradas**, **Soma Total das Saídas** e **Saldo Líquido do Período**.
 
-### Blocos de apoio
+### 4.4 Blocos de apoio
 
 - **Dívidas ativas:** veículo, consignado, fatura de cartão e parcelas futuras.
 - **Despesas recorrentes:** seguros, assinaturas e doações, com nível de alerta.
 - **Reembolsos:** pendências e valores já recebidos.
-- **Últimos lançamentos:** tabela com categoria, valor e status.
 
-> Todos os valores são recalculados a cada lançamento. Use **Atualizar** no cabeçalho para recarregar.
+> Todos os valores são recalculados a cada importação ou lançamento. Use o atalho **Cartão de crédito**
+> no topo para abrir o painel dedicado da fatura.
 
 ---
 
@@ -677,6 +686,36 @@ indicam se renda, despesas e fluxo estão melhorando ou piorando.
 
 > A Evolução mensal é educativa e usa apenas os seus dados. Não é recomendação individual de
 > investimento (CVM).
+
+---
+
+## 16. Cartão de crédito
+
+A página **Cartão de crédito** (menu **Visão geral → Cartão de crédito** ou atalho no topo do
+Dashboard) mostra a fatura selecionada e o ciclo completo.
+
+### 16.1 Cards da fatura
+
+- **Valor total da fatura** com subtotal de compras e encargos.
+- **Limite usado** e **limite disponível** de o total contratado, com barra de uso.
+- **Datas do ciclo:** abertura, fechamento e vencimento.
+
+### 16.2 Faturas e filtros
+
+- Seletor com as **últimas 6 faturas** importadas (fechamento a fechamento).
+- Atalhos **Fatura atual** e **Fatura anterior**.
+- Gráfico comparativo da evolução das últimas 6 faturas (total da fatura × compras).
+
+### 16.3 Categorias e compras
+
+- **Totais por categoria** com valor e percentual da fatura.
+- **Compras detalhadas:** data, estabelecimento, cidade, parcela `XX/YY`, categoria, tag de
+  reembolso e valor.
+- O rodapé **Total das compras da fatura** bate com a soma das compras do ciclo; os encargos
+  completam o valor total.
+
+> O ciclo é persistido por fatura; reimportar o mesmo documento atualiza a fatura existente sem
+> duplicar compras.
 
 ---
 

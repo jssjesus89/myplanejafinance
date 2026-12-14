@@ -6,7 +6,7 @@ import { revalidatePath } from "next/cache";
  * lançamentos, reset, investimentos).
  */
 export function revalidateFinancialPaths() {
-  for (const path of ["/dashboard", "/parecer", "/evolucao", "/transacoes"]) {
+  for (const path of ["/dashboard", "/cartao", "/parecer", "/evolucao", "/transacoes"]) {
     revalidatePath(path);
   }
 }

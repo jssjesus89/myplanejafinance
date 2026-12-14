@@ -40,6 +40,9 @@ export type Transaction = {
   installmentCurrent: number | null;
   installmentTotal: number | null;
   source: ImportSource;
+  paymentMethod?: string | null;
+  statementId?: string | null;
+  city?: string | null;
   notes?: string | null;
   createdAt: string;
 };
@@ -133,6 +136,9 @@ export type DashboardData = {
   refundPocket: number;
   referenceMonth: string;
   availableMonths: string[];
+  period: { key: string; start: string; end: string; label: string; days?: number; range?: string };
+  periodSummary: { income: number; expenses: number; net: number };
+  periodTransactions: Transaction[];
   series: {
     byCategory: { name: string; value: number; color: string }[];
     cashflow: { month: string; receitas: number; despesas: number; trabalho: number }[];
@@ -213,6 +219,22 @@ export type MonthlySnapshot = {
   investmentBalance: number | null;
   netWorth: number | null;
   reserveMonths: number | null;
+};
+
+export type CreditCardStatement = {
+  id: string;
+  referenceMonth: string;
+  openingDate: string;
+  closingDate: string;
+  nextClosingDate: string | null;
+  dueDate: string;
+  totalInvoiceAmount: number;
+  totalPurchasesAmount: number;
+  chargesAmount: number;
+  creditLimitTotal: number | null;
+  creditLimitUsed: number | null;
+  creditLimitAvailable: number | null;
+  futureInstallmentsTotal: number | null;
 };
 
 export type EvolutionStatus = "SAUDAVEL" | "ATENCAO" | "CRITICO";

@@ -63,6 +63,29 @@ export function detectOutsideRmsp(text: string) {
   return null;
 }
 
+/** Cidade do estabelecimento, quando o layout/descrição permitir inferir. */
+export function detectCity(text: string): string | null {
+  const normalized = normalizeText(text);
+  const candidates = [
+    ...Array.from(RMSP_CITIES),
+    ...OUTSIDE_RMSP_HINTS,
+    "olinda",
+    "recife",
+    "jau",
+    "vargem grande",
+    "santa barbara",
+    "itapevi",
+    "embu",
+    "sao josé do rio preto",
+  ];
+  let best: string | null = null;
+  for (const city of candidates) {
+    if (!normalized.includes(city)) continue;
+    if (!best || city.length > best.length) best = city;
+  }
+  return best;
+}
+
 export function isInsideRmsp(text: string) {
   const normalized = normalizeText(text);
   for (const city of Array.from(RMSP_CITIES)) {

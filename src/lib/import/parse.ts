@@ -258,6 +258,18 @@ export function extractLabeledInteger(text: string, labels: RegExp[]): number | 
   return null;
 }
 
+export function extractLabeledDate(text: string, labels: RegExp[]): string | null {
+  for (const line of text.split(/\r?\n/)) {
+    const normalized = normalize(line);
+    if (!labels.some((label) => label.test(normalized))) continue;
+    const match = line.match(/\b\d{1,2}[/.-]\d{1,2}(?:[/.-]\d{2,4})?\b/);
+    if (!match) continue;
+    const parsed = parseDate(match[0]);
+    if (parsed) return parsed;
+  }
+  return null;
+}
+
 export function extractFirstDate(text: string, fallback = new Date()): string {
   const match = text.match(/\b\d{2}[/.-]\d{2}[/.-]\d{2,4}\b/) ?? text.match(/\b\d{4}-\d{2}-\d{2}\b/);
   if (match) {
@@ -346,6 +358,7 @@ export function parseTabular(
   let amountIndex = hasHeader ? findIndex(["valor", "amount", "montante", "value"]) : -1;
   let debitIndex = hasHeader ? findIndex(["debito", "saida", "debit"]) : -1;
   let creditIndex = hasHeader ? findIndex(["credito", "entrada", "credit"]) : -1;
+  let balanceIndex = hasHeader ? findIndex(["saldo", "balance"]) : -1;
   let directionIndex = hasHeader
     ? findIndex(["tipo", "natureza", "d/c", "dc", "debito/credito"])
     : -1;
@@ -430,11 +443,14 @@ export function parseTabular(
         ? "credit"
         : undefined;
 
+    const balance = balanceIndex >= 0 ? parseSignedAmount(String(row[balanceIndex] ?? "")) : undefined;
+
     rows.push({
       date,
       description,
       amount,
       direction: directionFromColumn ?? detectDirection(amountRaw),
+      ...(balance !== undefined ? { balance } : {}),
     });
   }
 

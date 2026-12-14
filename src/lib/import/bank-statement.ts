@@ -2,6 +2,7 @@ import {
   extractLabeledMoney,
   normalizeImportText,
   parseAmount,
+  parseSignedAmount,
   splitMoneyTokens,
 } from "@/lib/import/parse";
 import type { DocumentMetadata, ParserContext, ParserOutput, RawDirection, RawRow } from "@/lib/import/types";
@@ -125,12 +126,24 @@ export function parseBankStatement(context: ParserContext): ParserOutput {
     else if (includesAny(description, INTEREST_HINTS)) overdraftInterest += row.amount;
   }
 
-  const closingBalance = extractLabeledMoney(text, [
-    /saldo atual/,
-    /saldo disponivel/,
-    /saldo em conta/,
-    /saldo final/,
-  ]);
+  let closingBalance =
+    extractLabeledMoney(text, [
+      /saldo atual/,
+      /saldo disponivel/,
+      /saldo em conta/,
+      /saldo final/,
+    ]) ??
+    (() => {
+      const ledger = text.match(/<LEDGERBAL>[\s\S]*?<BALAMT>([^<\r\n]+)/i);
+      return ledger ? parseSignedAmount(ledger[1]) : null;
+    })();
+
+  if (closingBalance === null) {
+    const latestWithBalance = rows
+      .filter((row) => typeof row.balance === "number")
+      .sort((a, b) => b.date.localeCompare(a.date))[0];
+    if (latestWithBalance) closingBalance = latestWithBalance.balance ?? null;
+  }
   const accountLimits = extractAccountLimits(text);
   const overdraftLimit =
     accountLimits?.total ??
@@ -162,6 +175,11 @@ export function parseBankStatement(context: ParserContext): ParserOutput {
 
   const income = rows.filter((row) => row.direction === "credit").reduce((acc, row) => acc + row.amount, 0);
   const expenses = rows.filter((row) => row.direction !== "credit").reduce((acc, row) => acc + row.amount, 0);
+  const overdraftAvailable =
+    accountLimits?.available ??
+    (overdraftLimit !== null && overdraftUsed !== null
+      ? Math.max(0, overdraftLimit - overdraftUsed)
+      : null);
 
   const metadata: DocumentMetadata = {
     documentType: "BANK_STATEMENT",
@@ -169,6 +187,9 @@ export function parseBankStatement(context: ParserContext): ParserOutput {
       closingBalance,
       overdraftLimit,
       overdraftUsed,
+      overdraftAvailable,
+      totalIncome: Number(income.toFixed(2)),
+      totalExpenses: Number(expenses.toFixed(2)),
       recurringIncome: Number(recurringIncome.toFixed(2)),
       extraIncome: Number(extraIncome.toFixed(2)),
       pixTransfers: Number(pixTransfers.toFixed(2)),

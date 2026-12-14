@@ -93,6 +93,7 @@ model User {
   importBatches   ImportBatch[]
   investments     Investment[]
   monthlySnapshots MonthlySnapshot[]
+  creditCardStatements CreditCardStatement[]
   auditLogs       AuditLog[]
 
   @@index([email])
@@ -168,16 +169,21 @@ model Transaction {
   installmentCurrent Int?
   installmentTotal   Int?
   source             ImportSource        @default(MANUAL)
+  paymentMethod      String? // CREDIT_CARD | DEBIT | CASH | TRANSFER
+  statementId        String?
+  city               String?
   cleanFingerprint   String? // SHA-256 de data+valor+descrição limpa (dedupe)
   notesEncrypted     String? // AES-256-GCM
   createdAt          DateTime            @default(now())
   updatedAt          DateTime            @updatedAt
   user               User                @relation(fields: [userId], references: [id], onDelete: Cascade)
   category           Category?           @relation(fields: [categoryId], references: [id], onDelete: SetNull)
+  statement          CreditCardStatement? @relation(fields: [statementId], references: [id], onDelete: SetNull)
 
   @@index([userId, occurredAt])
   @@index([userId, categoryId])
   @@index([userId, cleanFingerprint])
+  @@index([userId, statementId])
 }
 
 model Account {
@@ -320,6 +326,30 @@ model MonthlySnapshot {
 
   @@unique([userId, month])
   @@index([userId, month])
+}
+
+model CreditCardStatement {
+  id                      String        @id @default(cuid())
+  userId                  String
+  referenceMonth          String // YYYY-MM do fechamento
+  openingDate             DateTime
+  closingDate             DateTime
+  nextClosingDate         DateTime?
+  dueDate                 DateTime
+  totalInvoiceAmount      Decimal       @db.Decimal(14, 2)
+  totalPurchasesAmount    Decimal       @db.Decimal(14, 2)
+  chargesAmount           Decimal       @default(0) @db.Decimal(14, 2)
+  creditLimitTotal        Decimal?      @db.Decimal(14, 2)
+  creditLimitUsed         Decimal?      @db.Decimal(14, 2)
+  creditLimitAvailable    Decimal?      @db.Decimal(14, 2)
+  futureInstallmentsTotal Decimal?      @db.Decimal(14, 2)
+  createdAt               DateTime      @default(now())
+  updatedAt               DateTime      @updatedAt
+  user                    User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  transactions            Transaction[]
+
+  @@unique([userId, referenceMonth])
+  @@index([userId, closingDate])
 }
 
 model AuditLog {

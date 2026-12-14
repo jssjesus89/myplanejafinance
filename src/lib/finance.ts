@@ -109,8 +109,14 @@ export function buildCategoryBreakdown(transactions: Transaction[], categories: 
       isCurrentMonth(new Date(t.occurredAt), now) &&
       !isFutureTransaction(t.occurredAt, now),
   );
+  return buildCategoryBreakdownFor(current, categories);
+}
+
+/** Agrega despesas já filtradas por período (sem novo filtro de data). */
+export function buildCategoryBreakdownFor(transactions: Transaction[], categories: Category[]) {
   const bySlug = new Map<string, number>();
-  for (const t of current) {
+  for (const t of transactions) {
+    if (t.type !== "EXPENSE") continue;
     const key = t.categoryId ?? "sem-categoria";
     bySlug.set(key, (bySlug.get(key) ?? 0) + t.amount);
   }

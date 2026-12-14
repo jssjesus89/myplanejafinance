@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 import { getDemoState } from "@/lib/demo-store";
 import {
   createTransaction,
+  getCreditCardStatementTransactions,
+  getCreditCardStatements,
   getDashboardData,
   getDebts,
   getMonthlySnapshots,
@@ -43,6 +45,9 @@ describe("sincronização de entidades pós-importação", () => {
           closingBalance: -2204.76,
           overdraftLimit: 14_220,
           overdraftUsed: 2204.76,
+          overdraftAvailable: 12_015.24,
+          totalIncome: 22_418.33,
+          totalExpenses: 22_365.11,
           recurringIncome: 5_000,
           extraIncome: 0,
           pixTransfers: 0,
@@ -220,5 +225,131 @@ describe("sincronização de entidades pós-importação", () => {
     const transactions = await getTransactions(id);
     expect(transactions[0].type).toBe("TRANSFER");
     expect(transactions[0].reimbursementStatus).toBe("NONE");
+  });
+
+  it("cria fatura de cartão e vincula as compras do ciclo", async () => {
+    if (!isDemoMode()) return;
+    const id = await userId();
+    await resetFinancialData(id);
+
+    const inside = await createTransaction(id, {
+      type: "EXPENSE",
+      description: "COMPRA DENTRO DO CICLO",
+      amount: 900,
+      occurredAt: "2026-11-10T12:00:00.000Z",
+      source: "PDF",
+      paymentMethod: "CREDIT_CARD",
+    });
+    await createTransaction(id, {
+      type: "EXPENSE",
+      description: "COMPRA FORA DO CICLO",
+      amount: 300,
+      occurredAt: "2026-12-05T12:00:00.000Z",
+      source: "PDF",
+      paymentMethod: "CREDIT_CARD",
+    });
+
+    const sync = await syncEntitiesFromImport(id, {
+      documentType: "CREDIT_CARD",
+      metadata: metadata({
+        documentType: "CREDIT_CARD",
+        creditCard: {
+          invoiceTotal: 1_000,
+          totalPurchasesAmount: 900,
+          chargesAmount: 100,
+          installmentTotal: 900,
+          futureCommitted: 500,
+          reversed: 0,
+          reimbursableTotal: 0,
+          installmentCount: 0,
+          openingDate: "2026-10-27",
+          closingDate: "2026-11-26",
+          nextClosingDate: "2026-12-27",
+          dueDate: "2026-12-03",
+          creditLimitTotal: 5_000,
+          creditLimitUsed: 1_000,
+          creditLimitAvailable: 4_000,
+          futureInstallmentsTotal: 500,
+          cetMonthly: 0.08,
+          cetAnnual: 1.518,
+        },
+      }),
+    });
+
+    expect(sync.creditCardStatementId).toBeTruthy();
+    const statements = await getCreditCardStatements(id);
+    expect(statements).toHaveLength(1);
+    expect(statements[0]).toMatchObject({
+      referenceMonth: "2026-11",
+      totalInvoiceAmount: 1_000,
+      totalPurchasesAmount: 900,
+      chargesAmount: 100,
+      creditLimitTotal: 5_000,
+      creditLimitUsed: 1_000,
+      creditLimitAvailable: 4_000,
+    });
+
+    const linked = await getCreditCardStatementTransactions(id, statements[0]);
+    expect(linked).toHaveLength(1);
+    expect(linked[0].id).toBe(inside.id);
+    expect(linked[0].statementId).toBe(statements[0].id);
+
+    await syncEntitiesFromImport(id, {
+      documentType: "CREDIT_CARD",
+      metadata: metadata({
+        documentType: "CREDIT_CARD",
+        creditCard: {
+          invoiceTotal: 1_000,
+          totalPurchasesAmount: 900,
+          chargesAmount: 100,
+          installmentTotal: 900,
+          futureCommitted: 500,
+          reversed: 0,
+          reimbursableTotal: 0,
+          installmentCount: 0,
+          openingDate: "2026-10-27",
+          closingDate: "2026-11-26",
+          nextClosingDate: "2026-12-27",
+          dueDate: "2026-12-03",
+          creditLimitTotal: 5_000,
+          creditLimitUsed: 1_000,
+          creditLimitAvailable: 4_000,
+          futureInstallmentsTotal: 500,
+          cetMonthly: 0.08,
+          cetAnnual: 1.518,
+        },
+      }),
+    });
+    expect(await getCreditCardStatements(id)).toHaveLength(1);
+
+    await syncEntitiesFromImport(id, {
+      documentType: "CREDIT_CARD",
+      metadata: metadata({
+        documentType: "CREDIT_CARD",
+        creditCard: {
+          invoiceTotal: 2_000,
+          totalPurchasesAmount: 1_800,
+          chargesAmount: 200,
+          installmentTotal: 1_800,
+          futureCommitted: 0,
+          reversed: 0,
+          reimbursableTotal: 0,
+          installmentCount: 0,
+          openingDate: "2026-11-27",
+          closingDate: "2026-12-26",
+          dueDate: "2027-01-03",
+          creditLimitTotal: 5_000,
+          creditLimitUsed: 2_000,
+          creditLimitAvailable: 3_000,
+          futureInstallmentsTotal: 0,
+          cetMonthly: 0.08,
+          cetAnnual: 1.518,
+        },
+      }),
+    });
+    const ordered = await getCreditCardStatements(id);
+    expect(ordered).toHaveLength(2);
+    expect(ordered[0].referenceMonth).toBe("2026-12");
+    expect(ordered[1].referenceMonth).toBe("2026-11");
   });
 });

@@ -261,13 +261,44 @@ export const transactionSchema = z
   })
   .strict();
 
-export const transactionUpdateSchema = transactionSchema.partial();
+export const transactionUpdateSchema = transactionSchema
+  .extend({
+    /** Quando true, grava/atualiza MerchantRule para o estabelecimento. */
+    memorizeRule: z.boolean().optional(),
+  })
+  .partial();
 
 export const categorySchema = z
   .object({
     name: z.string().trim().min(2).max(40),
     color: z.string().regex(/^#[0-9a-fA-F]{6}$/).optional(),
     kind: z.enum(["INCOME", "EXPENSE", "BOTH"]).optional(),
+  })
+  .strict();
+
+export const categoryUpdateSchema = z
+  .object({
+    name: z
+      .string()
+      .trim()
+      .min(1, "Informe ao menos 1 caractere.")
+      .max(60, "Máximo de 60 caracteres.")
+      .optional(),
+    color: z.string().regex(/^#[0-9a-fA-F]{6}$/, "Cor inválida. Use #RRGGBB.").optional(),
+  })
+  .strict()
+  .refine((data) => data.name !== undefined || data.color !== undefined, {
+    message: "Informe o nome ou a cor da categoria.",
+  });
+
+export const bulkCategorySchema = z
+  .object({
+    transactionIds: z
+      .array(z.string().trim().min(1).max(64))
+      .min(1, "Selecione ao menos um lançamento.")
+      .max(500, "Máximo de 500 lançamentos por vez."),
+    categoryId: z.string().trim().min(1).max(64),
+    memorizeRules: z.boolean().optional(),
   })
   .strict();
 

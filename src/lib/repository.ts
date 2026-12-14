@@ -745,7 +745,12 @@ export async function provisionUserData(userId: string) {
   if (isDemoMode()) return; // dataset compartilhado de demonstração
   const client = db();
   const existing = await client.category.count({ where: { userId } });
-  if (existing > 0) return;
+  if (existing > 0) {
+    // Contas antigas recebem categorias padrão novas (ex.: Outros) sem perder
+    // personalizações existentes.
+    await ensureDefaultCategories(userId);
+    return;
+  }
 
   await client.$transaction(async (tx: any) => {
     const categoryIds = new Map<string, string>();
@@ -901,13 +906,240 @@ export async function provisionUserData(userId: string) {
 // Dados financeiros
 // ---------------------------------------------------------------------------
 
+/**
+ * Provisionamento idempotente das categorias padrão. Cria somente as que
+ * faltam (ex.: "Outros" em contas antigas), sem sobrescrever nome/cor de
+ * categorias já existentes.
+ */
+export async function ensureDefaultCategories(userId: string): Promise<void> {
+  if (isDemoMode()) {
+    const state = await getDemoState();
+    for (const seed of DEFAULT_CATEGORIES) {
+      if (state.categories.some((category) => category.slug === seed.slug)) continue;
+      state.categories.push({
+        id: `cat-${seed.slug}`,
+        name: seed.name,
+        slug: seed.slug,
+        color: seed.color,
+        icon: seed.icon,
+        kind: seed.kind ?? "EXPENSE",
+        isDefault: true,
+      });
+    }
+    return;
+  }
+  const client = db();
+  const existing = await client.category.findMany({
+    where: { userId },
+    select: { slug: true },
+  });
+  const have = new Set(existing.map((row: any) => String(row.slug)));
+  const missing = DEFAULT_CATEGORIES.filter((category) => !have.has(category.slug));
+  if (missing.length === 0) return;
+  await client.category.createMany({
+    data: missing.map((category) => ({
+      userId,
+      name: category.name,
+      slug: category.slug,
+      color: category.color,
+      icon: category.icon,
+      kind: (category.kind ?? "EXPENSE") as any,
+      isDefault: true,
+    })),
+    skipDuplicates: true,
+  });
+}
+
 export async function getCategories(userId: string): Promise<Category[]> {
+  await ensureDefaultCategories(userId);
   if (isDemoMode()) {
     const state = await getDemoState();
     return state.categories.map((c) => ({ ...c }));
   }
   const rows = await db().category.findMany({ where: { userId }, orderBy: { name: "asc" } });
   return rows.map(mapCategory);
+}
+
+/** Alias explícito usado por APIs/testes para listar com provisionamento. */
+export async function listCategories(userId: string): Promise<Category[]> {
+  return getCategories(userId);
+}
+
+export type CategoryUpdateResult =
+  | { ok: true; category: Category }
+  | { ok: false; code: "NOT_FOUND" | "DUPLICATE_NAME" };
+
+export async function updateCategory(
+  userId: string,
+  id: string,
+  input: { name?: string; color?: string },
+): Promise<CategoryUpdateResult> {
+  const nextName = input.name?.trim();
+  const nextColor = input.color?.toLowerCase();
+
+  if (isDemoMode()) {
+    const state = await getDemoState();
+    if (!state.users.some((user) => user.id === userId)) {
+      return { ok: false, code: "NOT_FOUND" };
+    }
+    const category = state.categories.find((item) => item.id === id);
+    if (!category) return { ok: false, code: "NOT_FOUND" };
+    if (
+      nextName &&
+      state.categories.some(
+        (item) => item.id !== id && normalizeText(item.name) === normalizeText(nextName),
+      )
+    ) {
+      return { ok: false, code: "DUPLICATE_NAME" };
+    }
+    if (nextName) category.name = nextName;
+    if (nextColor) category.color = nextColor;
+    return { ok: true, category: { ...category } };
+  }
+
+  const client = db();
+  const existing = await client.category.findFirst({ where: { id, userId } });
+  if (!existing) return { ok: false, code: "NOT_FOUND" };
+  if (nextName) {
+    const duplicate = await client.category.findFirst({
+      where: { userId, id: { not: id }, name: { equals: nextName, mode: "insensitive" } },
+    });
+    if (duplicate) return { ok: false, code: "DUPLICATE_NAME" };
+  }
+  const row = await client.category.update({
+    where: { id: existing.id, userId },
+    data: {
+      ...(nextName ? { name: nextName } : {}),
+      ...(nextColor ? { color: nextColor } : {}),
+    },
+  });
+  return { ok: true, category: mapCategory(row) };
+}
+
+export type CategoryDeleteResult =
+  | {
+      ok: true;
+      movedTransactions: number;
+      movedRules: number;
+      fallbackCategoryId: string;
+      fallbackSlug: string;
+    }
+  | { ok: false; code: "NOT_FOUND" | "DEFAULT_CATEGORY" };
+
+export async function deleteCategory(userId: string, id: string): Promise<CategoryDeleteResult> {
+  if (isDemoMode()) {
+    const state = await getDemoState();
+    if (!state.users.some((user) => user.id === userId)) {
+      return { ok: false, code: "NOT_FOUND" };
+    }
+    const category = state.categories.find((item) => item.id === id);
+    if (!category) return { ok: false, code: "NOT_FOUND" };
+    if (category.isDefault) return { ok: false, code: "DEFAULT_CATEGORY" };
+    await ensureDefaultCategories(userId);
+    const fallback = state.categories.find((item) => item.slug === "outros");
+    if (!fallback) return { ok: false, code: "NOT_FOUND" };
+
+    let movedTransactions = 0;
+    for (const transaction of state.transactions) {
+      if (transaction.categoryId !== id) continue;
+      transaction.categoryId = fallback.id;
+      transaction.category = { ...fallback };
+      movedTransactions += 1;
+    }
+    let movedRules = 0;
+    for (const rule of state.merchantRules) {
+      if (rule.categoryId !== id) continue;
+      rule.categoryId = fallback.id;
+      movedRules += 1;
+    }
+    state.categories = state.categories.filter((item) => item.id !== id);
+    return {
+      ok: true,
+      movedTransactions,
+      movedRules,
+      fallbackCategoryId: fallback.id,
+      fallbackSlug: fallback.slug,
+    };
+  }
+
+  const client = db();
+  const existing = await client.category.findFirst({ where: { id, userId } });
+  if (!existing) return { ok: false, code: "NOT_FOUND" };
+  if (existing.isDefault) return { ok: false, code: "DEFAULT_CATEGORY" };
+  await ensureDefaultCategories(userId);
+  const fallback = await client.category.findFirst({ where: { userId, slug: "outros" } });
+  if (!fallback) return { ok: false, code: "NOT_FOUND" };
+
+  const moved = await client.$transaction(async (tx: any) => {
+    const transactions = await tx.transaction.updateMany({
+      where: { userId, categoryId: existing.id },
+      data: { categoryId: fallback.id },
+    });
+    const rules = await tx.merchantRule.updateMany({
+      where: { userId, categoryId: existing.id },
+      data: { categoryId: fallback.id },
+    });
+    await tx.category.delete({ where: { id: existing.id, userId } });
+    return { movedTransactions: transactions.count, movedRules: rules.count };
+  });
+
+  return {
+    ok: true,
+    ...moved,
+    fallbackCategoryId: fallback.id,
+    fallbackSlug: "outros",
+  };
+}
+
+export type BulkCategoryUpdateResult =
+  | { ok: true; updated: number; transactions: Transaction[] }
+  | { ok: false; code: "INVALID_CATEGORY" | "NOT_FOUND" };
+
+export async function updateTransactionsCategory(
+  userId: string,
+  transactionIds: string[],
+  categoryId: string,
+): Promise<BulkCategoryUpdateResult> {
+  const ids = Array.from(new Set(transactionIds));
+  if (ids.length === 0) return { ok: true, updated: 0, transactions: [] };
+
+  if (isDemoMode()) {
+    const state = await getDemoState();
+    if (!state.users.some((user) => user.id === userId)) {
+      return { ok: false, code: "NOT_FOUND" };
+    }
+    const category = state.categories.find((item) => item.id === categoryId);
+    if (!category) return { ok: false, code: "INVALID_CATEGORY" };
+    const affected = state.transactions.filter((transaction) => ids.includes(transaction.id));
+    if (affected.length !== ids.length) return { ok: false, code: "NOT_FOUND" };
+    for (const transaction of affected) {
+      transaction.categoryId = category.id;
+      transaction.category = { ...category };
+    }
+    return {
+      ok: true,
+      updated: affected.length,
+      transactions: affected.map((transaction) => ({ ...transaction })),
+    };
+  }
+
+  const client = db();
+  const category = await client.category.findFirst({ where: { id: categoryId, userId } });
+  if (!category) return { ok: false, code: "INVALID_CATEGORY" };
+  const existing = await client.transaction.findMany({
+    where: { userId, id: { in: ids } },
+    include: { category: true },
+  });
+  if (existing.length !== ids.length) return { ok: false, code: "NOT_FOUND" };
+  await client.transaction.updateMany({
+    where: { userId, id: { in: ids } },
+    data: { categoryId: category.id },
+  });
+  return {
+    ok: true,
+    updated: existing.length,
+    transactions: existing.map((row: any) => mapTransaction({ ...row, category })),
+  };
 }
 
 export async function createCategory(userId: string, data: { name: string; color?: string; kind?: "INCOME" | "EXPENSE" | "BOTH" }) {

@@ -4,18 +4,30 @@ import * as React from "react";
 import { Search } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Input, Select } from "@/components/ui/input";
-import type { Transaction } from "@/lib/types";
+import {
+  CategoryEditToast,
+  CategoryMenu,
+  useCategoryQuickEdit,
+} from "@/components/category-picker";
+import type { Category, Transaction } from "@/lib/types";
 import { cn, formatBRL, formatDate } from "@/lib/utils";
 
 type View = "ALL" | "INCOME" | "EXPENSE";
 
-export function BankTransactionsTable({ transactions }: { transactions: Transaction[] }) {
+export function BankTransactionsTable({
+  transactions,
+  categories,
+}: {
+  transactions: Transaction[];
+  categories: Category[];
+}) {
   const [view, setView] = React.useState<View>("ALL");
   const [search, setSearch] = React.useState("");
+  const quickEdit = useCategoryQuickEdit({ transactions });
 
   const rows = React.useMemo(() => {
     const term = search.trim().toLowerCase();
-    return transactions.filter((transaction) => {
+    return quickEdit.merged.filter((transaction) => {
       if (view === "INCOME" && transaction.type !== "INCOME") return false;
       if (view === "EXPENSE" && transaction.type !== "EXPENSE") return false;
       if (!term) return true;
@@ -24,7 +36,7 @@ export function BankTransactionsTable({ transactions }: { transactions: Transact
         (transaction.category?.name ?? "").toLowerCase().includes(term)
       );
     });
-  }, [transactions, view, search]);
+  }, [quickEdit.merged, view, search]);
 
   const income = rows
     .filter((row) => row.type === "INCOME")
@@ -85,14 +97,13 @@ export function BankTransactionsTable({ transactions }: { transactions: Transact
                     <p className="truncate text-[10px] text-muted-foreground">{transaction.merchant}</p>
                   ) : null}
                 </td>
-                <td className="whitespace-nowrap px-3 py-2.5 text-muted-foreground">
-                  <span className="inline-flex items-center gap-1.5">
-                    <span
-                      className="size-2 rounded-full"
-                      style={{ backgroundColor: transaction.category?.color ?? "#94a3b8" }}
-                    />
-                    {transaction.category?.name ?? "Sem categoria"}
-                  </span>
+                <td className="whitespace-nowrap px-3 py-2.5">
+                  <CategoryMenu
+                    categories={categories}
+                    value={transaction.category}
+                    onSelect={(category) => quickEdit.reassign(transaction, category)}
+                    testId={`bank-category-${transaction.id}`}
+                  />
                 </td>
                 <td className="px-3 py-2.5">
                   <Badge variant={transaction.type === "INCOME" ? "success" : "outline"}>
@@ -163,6 +174,16 @@ export function BankTransactionsTable({ transactions }: { transactions: Transact
           </tfoot>
         </table>
       </div>
+
+      <CategoryEditToast
+        notice={quickEdit.notice}
+        memoized={quickEdit.memoized}
+        busyAction={quickEdit.busyAction}
+        error={quickEdit.error}
+        onMemorize={() => void quickEdit.memorize()}
+        onApplySame={() => void quickEdit.applyToSame()}
+        onDismiss={quickEdit.dismissNotice}
+      />
     </div>
   );
 }

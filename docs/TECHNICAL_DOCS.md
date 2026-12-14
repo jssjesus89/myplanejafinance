@@ -20,6 +20,7 @@
 | Saúde e Farmácia | `saude-farmacia` | EXPENSE | `#10b981` |
 | Seguros, Taxas e Assinaturas | `seguros-taxas-assinaturas` | EXPENSE | `#64748b` |
 | Compras e Outros | `compras-outros` | EXPENSE | `#a855f7` |
+| Outros | `outros` | EXPENSE | `#94a3b8` |
 
 ### Valores financeiros de referência (seed anonimizado)
 
@@ -152,7 +153,9 @@ scripts/
 - **RecoveryCode** — 10 códigos de uso único gerados no cadastro. Apenas o hash SHA-256 com escopo
   do usuário é persistido; `usedAt` marca o consumo atômico.
 - **PasswordHistory** — hashes das últimas senhas.
-- **Category** — categorias por usuário (11 padrão + customizadas).
+- **Category** — categorias por usuário (12 padrão, incluindo **Outros** `slug: "outros"` + customizadas).
+  Categorias padrão não podem ser excluídas; categorias customizadas excluídas transferem transações e
+  regras para **Outros**.
 - **Transaction** — lançamentos com dedupe por fingerprint e tipo `INCOME | EXPENSE | REFUND | TRANSFER`.
   `paymentMethod` é o enum `PIX | CREDIT_CARD | DEBIT_CARD | AUTO_DEBIT | BOLETO | TED_DOC | PAYROLL | CASH | OTHER`;
   `statementId` e `city` vinculam compras de cartão ao ciclo da fatura; `payslipId` vincula rubricas
@@ -523,14 +526,50 @@ arquivo → parseDocument
 
 1. Normaliza a descrição (sem acentos, minúscula).
 2. Consulta `MerchantRule` do usuário (prioridade).
-3. Aplica o dicionário de `DEFAULT_CATEGORIES`.
-4. Se nada casar, usa `compras-outros`.
+3. Aplica o dicionário de `DEFAULT_CATEGORIES` (12 categorias padrão, incluindo **Outros** —
+   `slug: "outros"`, `kind: "EXPENSE"`, cor `#94a3b8`). Empates de pontuação são resolvidos pela
+   palavra-chave mais específica (mais longa): `mercado livre` vence `mercado`, `amazon prime` vence
+   `amazon`.
+4. Se nada casar (fallback):
+   - descrições de varejo/e-commerce/loja/compra (`loja`, `shopee`, `mercado livre`, `compra`, `pedido`,
+     `online`, `marketplace` etc.) vão para **Compras e Outros** (`compras-outros`);
+   - lançamentos genéricos/avulsos (saques, `tarifa avulsa`/`tarifa bancária`, Pix/TED/DOC/transferências
+     sem palavra-chave específica e demais descrições não reconhecidas) vão para **Outros** (`outros`).
 5. Marca reembolso quando:
    - a descrição contém Uber/99/táxi **e**
    - a cidade extraída não pertence à RMSP; ou
    - a categoria é refeição/alimentação/hospedagem/combustível e a cidade está fora da RMSP; ou
    - a descrição indica serviço de viagem (hotel, pousada, posto, pedágio, passagem) fora da RMSP; ou
    - a regra do comerciante define `reimbursable=true`.
+
+### Provisionamento idempotente de categorias
+
+- `provisionUserData` cria as 12 categorias padrão para novos usuários (`POST /api/auth/register`).
+- `ensureDefaultCategories(userId)` / `getCategories(userId)` / `listCategories(userId)` fazem
+  `createMany(..., skipDuplicates: true)` apenas das categorias padrão ausentes — contas já existentes
+  recebem **Outros** automaticamente sem perder nome/cor personalizados. A migração
+  `20261218000000_default_category_outros` também provisiona **Outros** para todas as contas existentes
+  no banco (`INSERT ... WHERE NOT EXISTS ... slug = 'outros'`).
+- `prisma/seed.ts` inclui **Outros** e garante upsert idempotente para o usuário de seed já existente.
+
+### Edição e gestão de categorias
+
+- `PATCH /api/categories/[id]` (`categoryUpdateSchema`, Zod `.strict()`) altera apenas `name` (1–60
+  caracteres, sem duplicar nome do mesmo usuário, case-insensitive) e `color` (`#RRGGBB`), preservando o
+  `slug` interno; escopo `where: { id, userId }` (IDOR → 404). Conflito de nome → 409 `DUPLICATE_CATEGORY`.
+- `DELETE /api/categories/[id]` bloqueia categorias padrão (`isDefault`, incluindo `outros` e `salario`)
+  com 422 `DEFAULT_CATEGORY`. Para categorias customizadas, reatribui atomicamente `Transaction` e
+  `MerchantRule` para **Outros** dentro de `prisma.$transaction` antes de excluir a categoria.
+- `PATCH /api/transactions/[id]` aceita `categoryId` e `memorizeRule?: boolean`; com `memorizeRule=true`
+  cria/atualiza `MerchantRule` pelo estabelecimento normalizado (`normalizeMerchantKey`) com o slug da
+  categoria e o escopo de reembolso do lançamento. Sempre valida a categoria pertencente ao usuário e
+  rejeita campos extras (Zod `.strict()`).
+- `PATCH /api/transactions/bulk-category` (`bulkCategorySchema` estrito:
+  `{ transactionIds: string[], categoryId: string, memorizeRules?: boolean }`) valida a categoria e
+  todos os IDs no escopo do usuário (sem atualização parcial se algum ID não pertencer à conta), atualiza
+  em lote e, com `memorizeRules=true`, grava uma regra por estabelecimento distinto.
+- Todas as mutações registram `AuditLog` (`category.update`, `category.delete`,
+  `transaction.update`, `transaction.bulk_category`) e chamam `revalidateFinancialPaths()`.
 
 ## 9. APIs
 
@@ -548,8 +587,10 @@ arquivo → parseDocument
 | GET/DELETE | `/api/account` | Exportação (LGPD) e exclusão definitiva. |
 | POST | `/api/account/reset-financial` | Zera os dados financeiros do usuário (senha + `ZERAR`) preservando conta, categorias e segurança. |
 | GET/POST | `/api/transactions` | Lista e cria lançamentos. |
-| PATCH/DELETE | `/api/transactions/[id]` | Atualiza e exclui. |
-| GET/POST | `/api/categories` | Lista e cria categorias. |
+| PATCH/DELETE | `/api/transactions/[id]` | Atualiza (inclui `categoryId` e `memorizeRule?: boolean` para gravar `MerchantRule`) e exclui. |
+| PATCH | `/api/transactions/bulk-category` | Reclassifica vários lançamentos de uma vez (`transactionIds`, `categoryId`, `memorizeRules?`) com escopo por `userId`. |
+| GET/POST | `/api/categories` | Lista (com provisionamento idempotente de `outros`) e cria categorias. |
+| PATCH/DELETE | `/api/categories/[id]` | Edita nome/cor preservando o slug; exclui apenas categorias customizadas migrando transações e regras para `Outros`. |
 | POST | `/api/import` | Recebe lote sanitizado multi-documento (`documentType`, `metadata`, `contracts`, `rows`) com reconciliação e persistência de dívidas. |
 | POST | `/api/import/smart-parse` | Classifica texto/linhas sanitizados (`BANK_STATEMENT`, `PAYSLIP`, `CREDIT_CARD`, financiamentos ou `OTHER_EXPENSE`) via Gemini 2.5 Flash ou heurística. |
 | GET | `/api/refunds` | Cofre de reembolsos. |
@@ -640,8 +681,22 @@ Cada item calcula:
 - A página `/cartao` e a aba `view=card` exibem a fatura selecionada (últimas 6), ciclo
   abertura→fechamento, vencimento, total da fatura, compras, encargos, limites, categorias, compras
   detalhadas e gráfico comparativo.
-- Toda mutação financeira (importação, lançamentos, reset, reembolsos e investimentos) invalida as rotas
-  do Dashboard, Cartão, Parecer, Evolução e Transações para evitar cache obsoleto.
+- **Reclassificação rápida de categoria:** todas as listagens de lançamentos (tabela do Dashboard,
+  compras do Cartão, Despesas de trabalho, drill-down, pré-visualização de `/importar` e `/transacoes`)
+  usam `CategoryMenu` (badge clicável com a cor, menu em portal). A alteração é otimista via
+  `PATCH /api/transactions/[id]` e exibe o toast `CategoryEditToast` com **“Memorizar para este
+  estabelecimento”** (`POST /api/merchant-rules`) e **“Aplicar aos demais iguais”**
+  (`PATCH /api/transactions/bulk-category`). No drill-down, o gráfico de rosca e os subtotais são
+  recalculados imediatamente a partir das transações mescladas com o override local; no wizard, a
+  pré-visualização permite memorizar a regra antes de importar.
+- **Lançamentos → Categorias (`/transacoes?tab=categorias`):** `CategoriesManager` lista todas as
+  categorias (com destaque para **Outros**), permite editar nome e cor em paleta visual
+  (`PATCH /api/categories/[id]`) e excluir categorias customizadas com confirmação
+  (`DELETE /api/categories/[id]`, migração automática para **Outros**). Em `/transacoes`, checkboxes por
+  linha abrem a barra flutuante “Alterar categoria de N lançamentos para [categoria]” com opção de
+  memorizar regras em lote.
+- Toda mutação financeira (importação, lançamentos, categorias, reset, reembolsos e investimentos)
+  invalida as rotas do Dashboard, Cartão, Parecer, Evolução e Transações para evitar cache obsoleto.
 
 ### Importação e sincronização de entidades
 
@@ -811,7 +866,7 @@ Playwright). Eles não são necessários para o deploy automático e podem ser a
 npm test
 ```
 
-A suíte cobre 169 casos em `tests/` (22 arquivos): remoção de
+A suíte cobre 184 casos em `tests/` (23 arquivos): remoção de
 CPF/CNPJ/cartão/conta/endereço/PIS/matrícula/contrato/chave Pix aleatória, cartão mascarado, linha
 digitável de boleto, raiz de CNPJ de MEI, homoglyphs, titular dinâmico sem rótulo e terceiros em
 Pix/TED, preservação de descrições comerciais, parsers de extrato/holerite/fatura/financiamento/outras
@@ -832,7 +887,10 @@ competência x data de caixa, reparo de mojibake CP850, dicionário legal trabal
 consignado preservado com `Valor devedor 0,00` e transição de contratos 908 → 341), reconciliação de
 TEDs salariais (adiantamento/líquido/13º base 1301), inferência de `paymentMethod`, drill-down de
 categorias com subtotais Pessoal + Profissional, consolidação e CSV anonimizado da aba Despesas de
-trabalho, hash
+trabalho, categoria padrão **Outros** (constantes, fallback de categorização para genéricos/avulsos vs.
+varejo em Compras e Outros, provisionamento idempotente), PATCH/DELETE de categorias (nome/cor, nome
+duplicado, payload inválido, CSRF, IDOR, bloqueio de padrão, migração de transações/regras para Outros),
+reclassificação individual e em lote de lançamentos com `MerchantRule` e recálculo do Dashboard, hash
 de códigos de recuperação, schemas Zod de cadastro, login, transações, contratos, investimentos, reset
 e importação, bloqueio de login com fake timers, geração de 10 códigos, uso único, TOTP com anti-replay
 e bloqueio das 3 últimas senhas.
@@ -852,11 +910,14 @@ de texto livre, wizard e seleção de tipo), a sincronização de conta/dívidas
 `R$ 0,00` após extrato + cartão + financiamento, o seletor de mês, o parecer (quatro seções, exportação
 e API), a evolução mensal (página, API e estado vazio), a carteira de investimentos
 (criar/atualizar/remover), o reset financeiro (senha + `ZERAR`, preservação da conta e estado vazio) e
-o acesso às páginas `/termos` e `/privacidade`. Os 29 testes E2E incluem também a importação de
+o acesso às páginas `/termos` e `/privacidade`. Os 32 testes E2E incluem também a importação de
 holerite pelo wizard (PDF local, receitas/descontos/leis trabalhistas e visão de holerite), a
 substituição provisório → definitivo com reconciliação de TEDs e preservação do consignado, o
 drill-down de categorias e a aba **Despesas de trabalho** com confirmação de recebimento, vínculo de
-crédito do extrato e exportação CSV anonimizada.
+crédito do extrato e exportação CSV anonimizada, além da categoria **Outros**, reclassificação inline
+no Dashboard e no drill-down com recálculo imediato do gráfico e memorização de regra, edição em lote em
+Lançamentos, gerenciador de categorias (editar nome/cor e excluir customizada migrando para Outros) e
+memorização de regra na pré-visualização de `/importar`.
 
 ### Cenários críticos a testar
 

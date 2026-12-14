@@ -1,7 +1,10 @@
 import type { Metadata } from "next";
+import Link from "next/link";
 import { redirect } from "next/navigation";
 import { getAuthenticatedUser } from "@/lib/auth/session";
 import { getCategories, getTransactions } from "@/lib/repository";
+import { cn } from "@/lib/utils";
+import { CategoriesManager } from "./categories-manager";
 import { TransactionsManager } from "./transactions-manager";
 
 export const metadata: Metadata = { title: "Lançamentos" };
@@ -10,7 +13,7 @@ export const dynamic = "force-dynamic";
 export default async function TransactionsPage({
   searchParams,
 }: {
-  searchParams: Promise<{ new?: string }>;
+  searchParams: Promise<{ new?: string; tab?: string }>;
 }) {
   const user = await getAuthenticatedUser();
   if (!user) redirect("/login");
@@ -21,11 +24,49 @@ export default async function TransactionsPage({
     searchParams,
   ]);
 
+  const tab = params.tab === "categorias" ? "categorias" : "lancamentos";
+
   return (
-    <TransactionsManager
-      initialTransactions={transactions}
-      categories={categories}
-      openNew={params.new === "1"}
-    />
+    <div className="space-y-4">
+      <nav
+        aria-label="Navegação de lançamentos"
+        className="inline-flex rounded-lg border bg-card p-0.5"
+      >
+        <Link
+          href="/transacoes"
+          data-testid="tab-lancamentos"
+          className={cn(
+            "rounded-md px-3 py-1.5 text-xs font-medium transition",
+            tab === "lancamentos"
+              ? "bg-primary text-primary-foreground shadow-sm"
+              : "text-muted-foreground hover:text-foreground",
+          )}
+        >
+          Lançamentos
+        </Link>
+        <Link
+          href="/transacoes?tab=categorias"
+          data-testid="tab-categorias"
+          className={cn(
+            "rounded-md px-3 py-1.5 text-xs font-medium transition",
+            tab === "categorias"
+              ? "bg-primary text-primary-foreground shadow-sm"
+              : "text-muted-foreground hover:text-foreground",
+          )}
+        >
+          Categorias
+        </Link>
+      </nav>
+
+      {tab === "categorias" ? (
+        <CategoriesManager initialCategories={categories} />
+      ) : (
+        <TransactionsManager
+          initialTransactions={transactions}
+          categories={categories}
+          openNew={params.new === "1"}
+        />
+      )}
+    </div>
   );
 }

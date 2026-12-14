@@ -16,7 +16,12 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Progress } from "@/components/ui/progress";
 import { CategoryChart } from "@/components/charts/category-chart";
 import { CardStatementsChart } from "@/components/charts/card-statements-chart";
-import type { CreditCardStatement, Transaction } from "@/lib/types";
+import {
+  CategoryEditToast,
+  CategoryMenu,
+  useCategoryQuickEdit,
+} from "@/components/category-picker";
+import type { Category, CreditCardStatement, Transaction } from "@/lib/types";
 import { cn, formatBRL, formatDate, formatPercent } from "@/lib/utils";
 
 function statementLabel(statement: CreditCardStatement) {
@@ -30,12 +35,16 @@ export function CreditCardPanel({
   statements,
   selected,
   transactions,
+  categories: allCategories,
 }: {
   statements: CreditCardStatement[];
   selected: CreditCardStatement | null;
   transactions: Transaction[];
+  categories: Category[];
 }) {
   const router = useRouter();
+  const quickEdit = useCategoryQuickEdit({ transactions });
+  const mergedTransactions = quickEdit.merged;
 
   if (!selected) {
     return (
@@ -64,7 +73,7 @@ export function CreditCardPanel({
   }
 
   const categoryMap = new Map<string, { name: string; value: number; color: string }>();
-  for (const transaction of transactions) {
+  for (const transaction of mergedTransactions) {
     const name = transaction.category?.name ?? "Sem categoria";
     const current = categoryMap.get(name) ?? {
       name,
@@ -74,8 +83,8 @@ export function CreditCardPanel({
     current.value += transaction.amount;
     categoryMap.set(name, current);
   }
-  const categories = Array.from(categoryMap.values()).sort((a, b) => b.value - a.value);
-  const purchasesTotal = transactions.reduce((acc, transaction) => acc + transaction.amount, 0);
+  const categorySlices = Array.from(categoryMap.values()).sort((a, b) => b.value - a.value);
+  const purchasesTotal = mergedTransactions.reduce((acc, transaction) => acc + transaction.amount, 0);
   const categoryBase = purchasesTotal > 0 ? purchasesTotal : selected.totalPurchasesAmount;
   const limitTotal = selected.creditLimitTotal ?? 0;
   const limitUsed = selected.creditLimitUsed ?? selected.totalInvoiceAmount;
@@ -187,10 +196,10 @@ export function CreditCardPanel({
             <CardDescription>Compras do ciclo {statementLabel(selected)}</CardDescription>
           </CardHeader>
           <CardContent>
-            <CategoryChart data={categories} />
-            {categories.length > 0 ? (
+            <CategoryChart data={categorySlices} />
+            {categorySlices.length > 0 ? (
               <div className="mt-3 space-y-1.5">
-                {categories.map((category) => (
+                {categorySlices.map((category) => (
                   <div
                     key={category.name}
                     className="flex items-center justify-between gap-2 text-[11px]"
@@ -232,7 +241,7 @@ export function CreditCardPanel({
             <CardTitle>Compras detalhadas</CardTitle>
             <CardDescription>
               {formatDate(selected.openingDate)} a {formatDate(selected.closingDate)} ·{" "}
-              {transactions.length} compra(s)
+              {mergedTransactions.length} compra(s)
             </CardDescription>
           </div>
           <Badge variant="outline">{statementLabel(selected)}</Badge>
@@ -252,7 +261,7 @@ export function CreditCardPanel({
                 </tr>
               </thead>
               <tbody>
-                {transactions.map((transaction) => (
+                {mergedTransactions.map((transaction) => (
                   <tr key={transaction.id} className="border-t">
                     <td className="whitespace-nowrap px-3 py-2.5 text-muted-foreground">
                       {formatDate(transaction.occurredAt)}
@@ -268,14 +277,13 @@ export function CreditCardPanel({
                         ? `${transaction.installmentCurrent ?? 1}/${transaction.installmentTotal}`
                         : "À vista"}
                     </td>
-                    <td className="whitespace-nowrap px-3 py-2.5 text-muted-foreground">
-                      <span className="inline-flex items-center gap-1.5">
-                        <span
-                          className="size-2 rounded-full"
-                          style={{ backgroundColor: transaction.category?.color ?? "#94a3b8" }}
-                        />
-                        {transaction.category?.name ?? "Sem categoria"}
-                      </span>
+                    <td className="whitespace-nowrap px-3 py-2.5">
+                      <CategoryMenu
+                        categories={allCategories}
+                        value={transaction.category}
+                        onSelect={(category) => quickEdit.reassign(transaction, category)}
+                        testId={`card-category-${transaction.id}`}
+                      />
                     </td>
                     <td className="px-3 py-2.5">
                       {transaction.isReimbursable ? (
@@ -291,7 +299,7 @@ export function CreditCardPanel({
                     </td>
                   </tr>
                 ))}
-                {transactions.length === 0 ? (
+                {mergedTransactions.length === 0 ? (
                   <tr>
                     <td colSpan={7} className="px-3 py-10 text-center text-muted-foreground">
                       Nenhuma compra vinculada a esta fatura.
@@ -317,6 +325,16 @@ export function CreditCardPanel({
           </p>
         </CardContent>
       </Card>
+
+      <CategoryEditToast
+        notice={quickEdit.notice}
+        memoized={quickEdit.memoized}
+        busyAction={quickEdit.busyAction}
+        error={quickEdit.error}
+        onMemorize={() => void quickEdit.memorize()}
+        onApplySame={() => void quickEdit.applyToSame()}
+        onDismiss={quickEdit.dismissNotice}
+      />
     </div>
   );
 }

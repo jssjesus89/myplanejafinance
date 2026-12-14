@@ -128,6 +128,7 @@ export default async function DashboardPage({
         statements={statements}
         selected={selected}
         transactions={transactions}
+        categories={data.categories}
       />
     );
   }
@@ -170,6 +171,7 @@ export default async function DashboardPage({
           allTransactions={data.transactions}
           refundPocket={refundPocket}
           periodLabel={period.label}
+          categories={data.categories}
         />
       ) : null}
 
@@ -257,9 +259,9 @@ export default async function DashboardPage({
               </CardHeader>
               <CardContent>
                 <CategoryDrilldown
-                  data={series.byCategory}
                   periodTransactions={data.periodTransactions}
                   periodLabel={period.label}
+                  categories={data.categories}
                 />
               </CardContent>
             </Card>
@@ -384,7 +386,10 @@ export default async function DashboardPage({
                 </Button>
               </CardHeader>
               <CardContent>
-                <BankTransactionsTable transactions={data.periodTransactions} />
+                <BankTransactionsTable
+                  transactions={data.periodTransactions}
+                  categories={data.categories}
+                />
               </CardContent>
             </Card>
 

@@ -40,9 +40,10 @@ describe("categorizador", () => {
     expect(result.confidence).toBeGreaterThan(0.9);
   });
 
-  it("usa fallback quando não reconhece", () => {
+  it("usa fallback Outros quando não reconhece despesa genérica", () => {
     const result = categorize({ description: "ZZZ QQQ WWW", amount: 10 });
-    expect(result.categorySlug).toBe("compras-outros");
+    expect(result.categorySlug).toBe("outros");
+    expect(result.categoryName).toBe("Outros");
     expect(result.matchedBy).toBe("fallback");
   });
 

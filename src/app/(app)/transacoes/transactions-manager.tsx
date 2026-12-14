@@ -12,10 +12,17 @@ import {
   Pencil,
   Plus,
   Search,
+  Tag,
   Trash2,
   UploadCloud,
 } from "lucide-react";
+import { Alert } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
+import {
+  CategoryEditToast,
+  CategoryMenu,
+  useCategoryQuickEdit,
+} from "@/components/category-picker";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Dialog } from "@/components/ui/dialog";
@@ -109,6 +116,13 @@ export function TransactionsManager({
   const [categoryDraft, setCategoryDraft] = React.useState({ name: "", color: "#0f766e", kind: "EXPENSE" });
   const [categorySaving, setCategorySaving] = React.useState(false);
   const [categoryError, setCategoryError] = React.useState<string | null>(null);
+  const [selectedIds, setSelectedIds] = React.useState<Set<string>>(new Set());
+  const [bulkCategoryId, setBulkCategoryId] = React.useState("");
+  const [bulkMemorize, setBulkMemorize] = React.useState(false);
+  const [bulkBusy, setBulkBusy] = React.useState(false);
+  const [bulkError, setBulkError] = React.useState<string | null>(null);
+  const [bulkNotice, setBulkNotice] = React.useState<string | null>(null);
+  const quickEdit = useCategoryQuickEdit({ transactions });
 
   React.useEffect(() => {
     setTransactions(initialTransactions);
@@ -118,9 +132,13 @@ export function TransactionsManager({
     setCategories(initialCategories);
   }, [initialCategories]);
 
+  React.useEffect(() => {
+    setSelectedIds(new Set());
+  }, [search, typeFilter, categoryFilter, reimbursableOnly]);
+
   const filtered = React.useMemo(() => {
     const term = search.trim().toLowerCase();
-    return transactions.filter((tx) => {
+    return quickEdit.merged.filter((tx) => {
       if (typeFilter !== "ALL" && tx.type !== typeFilter) return false;
       if (categoryFilter !== "ALL" && tx.categoryId !== categoryFilter) return false;
       if (reimbursableOnly && !tx.isReimbursable) return false;
@@ -129,7 +147,65 @@ export function TransactionsManager({
       }
       return true;
     });
-  }, [transactions, search, typeFilter, categoryFilter, reimbursableOnly]);
+  }, [quickEdit.merged, search, typeFilter, categoryFilter, reimbursableOnly]);
+
+  const allVisibleSelected =
+    filtered.length > 0 && filtered.every((transaction) => selectedIds.has(transaction.id));
+
+  const toggleSelect = (id: string) => {
+    setSelectedIds((current) => {
+      const next = new Set(current);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const toggleSelectAll = () => {
+    if (allVisibleSelected) {
+      setSelectedIds(new Set());
+    } else {
+      setSelectedIds(new Set(filtered.map((transaction) => transaction.id)));
+    }
+  };
+
+  const applyBulkCategory = async () => {
+    if (selectedIds.size === 0 || !bulkCategoryId) return;
+    setBulkBusy(true);
+    setBulkError(null);
+    setBulkNotice(null);
+    try {
+      const data = await patchJson<{
+        updated: number;
+        category: Category;
+        rulesSaved: number;
+      }>("/api/transactions/bulk-category", {
+        transactionIds: Array.from(selectedIds),
+        categoryId: bulkCategoryId,
+        memorizeRules: bulkMemorize,
+      });
+      setTransactions((list) =>
+        list.map((item) =>
+          selectedIds.has(item.id)
+            ? { ...item, categoryId: data.category.id, category: data.category }
+            : item,
+        ),
+      );
+      setBulkNotice(
+        `Categoria de ${data.updated} lançamento(s) alterada para ${data.category.name}${
+          data.rulesSaved > 0 ? ` · ${data.rulesSaved} regra(s) memorizada(s)` : ""
+        }.`,
+      );
+      setSelectedIds(new Set());
+      router.refresh();
+    } catch (err) {
+      setBulkError(
+        err instanceof ApiError ? err.message : "Não foi possível alterar a categoria em lote.",
+      );
+    } finally {
+      setBulkBusy(false);
+    }
+  };
 
   const totals = React.useMemo(() => {
     const income = filtered.filter((t) => t.type === "INCOME").reduce((acc, t) => acc + t.amount, 0);
@@ -203,6 +279,11 @@ export function TransactionsManager({
     try {
       await deleteJson(`/api/transactions/${tx.id}`);
       setTransactions((list) => list.filter((item) => item.id !== tx.id));
+      setSelectedIds((current) => {
+        const next = new Set(current);
+        next.delete(tx.id);
+        return next;
+      });
       router.refresh();
     } catch (err) {
       window.alert(err instanceof ApiError ? err.message : "Não foi possível excluir.");
@@ -254,7 +335,12 @@ export function TransactionsManager({
             CRUD completo de receitas, despesas, compras parceladas e reembolsos.
           </p>
         </div>
-        <div className="flex gap-2">
+        <div className="flex flex-wrap gap-2">
+          <Button asChild variant="outline">
+            <Link href="/transacoes?tab=categorias">
+              <Tag className="size-4" /> Categorias
+            </Link>
+          </Button>
           <Button asChild variant="outline">
             <Link href="/importar">
               <UploadCloud className="size-4" /> Importar
@@ -265,6 +351,9 @@ export function TransactionsManager({
           </Button>
         </div>
       </div>
+
+      {bulkNotice ? <Alert variant="success">{bulkNotice}</Alert> : null}
+      {bulkError ? <Alert variant="destructive">{bulkError}</Alert> : null}
 
       <div className="grid gap-3 sm:grid-cols-3">
         <Card className="p-4">
@@ -324,9 +413,19 @@ export function TransactionsManager({
 
       <Card>
         <div className="scroll-thin overflow-x-auto">
-          <table className="w-full min-w-[820px] text-left text-xs">
+          <table className="w-full min-w-[900px] text-left text-xs">
             <thead>
               <tr className="border-b text-[10px] uppercase tracking-wider text-muted-foreground">
+                <th className="w-10 px-3 py-3 font-medium">
+                  <input
+                    type="checkbox"
+                    aria-label="Selecionar todos os lançamentos filtrados"
+                    data-testid="select-all-transactions"
+                    checked={allVisibleSelected}
+                    onChange={toggleSelectAll}
+                    className="size-3.5 accent-primary"
+                  />
+                </th>
                 <th className="px-4 py-3 font-medium">Data</th>
                 <th className="px-4 py-3 font-medium">Descrição</th>
                 <th className="px-4 py-3 font-medium">Categoria</th>
@@ -338,7 +437,23 @@ export function TransactionsManager({
             </thead>
             <tbody>
               {filtered.map((tx) => (
-                <tr key={tx.id} className="border-b border-border/60 transition hover:bg-muted/30 last:border-0">
+                <tr
+                  key={tx.id}
+                  className={cn(
+                    "border-b border-border/60 transition hover:bg-muted/30 last:border-0",
+                    selectedIds.has(tx.id) && "bg-primary/5",
+                  )}
+                >
+                  <td className="px-3 py-3">
+                    <input
+                      type="checkbox"
+                      aria-label={`Selecionar ${tx.description}`}
+                      data-testid={`select-tx-${tx.id}`}
+                      checked={selectedIds.has(tx.id)}
+                      onChange={() => toggleSelect(tx.id)}
+                      className="size-3.5 accent-primary"
+                    />
+                  </td>
                   <td className="whitespace-nowrap px-4 py-3 text-muted-foreground">{formatDate(tx.occurredAt)}</td>
                   <td className="px-4 py-3">
                     <p className="max-w-[260px] truncate font-medium">{tx.description}</p>
@@ -346,11 +461,13 @@ export function TransactionsManager({
                       {tx.merchant ?? "—"} · {tx.source}
                     </p>
                   </td>
-                  <td className="whitespace-nowrap px-4 py-3">
-                    <span className="inline-flex items-center gap-1.5 text-muted-foreground">
-                      <span className="size-2 rounded-full" style={{ backgroundColor: tx.category?.color ?? "#94a3b8" }} />
-                      {tx.category?.name ?? "Sem categoria"}
-                    </span>
+                  <td className="whitespace-nowrap px-3 py-3">
+                    <CategoryMenu
+                      categories={categories}
+                      value={tx.category}
+                      onSelect={(category) => quickEdit.reassign(tx, category)}
+                      testId={`tx-category-${tx.id}`}
+                    />
                   </td>
                   <td className="whitespace-nowrap px-4 py-3 text-muted-foreground">
                     {tx.installmentCurrent && tx.installmentTotal
@@ -420,7 +537,7 @@ export function TransactionsManager({
               ))}
               {filtered.length === 0 ? (
                 <tr>
-                  <td colSpan={7} className="px-4 py-12 text-center text-sm text-muted-foreground">
+                  <td colSpan={8} className="px-4 py-12 text-center text-sm text-muted-foreground">
                     Nenhum lançamento encontrado com os filtros atuais.
                   </td>
                 </tr>
@@ -429,6 +546,72 @@ export function TransactionsManager({
           </table>
         </div>
       </Card>
+
+      {selectedIds.size > 0 ? (
+        <div
+          className="fixed bottom-4 left-1/2 z-40 flex w-[min(96vw,760px)] -translate-x-1/2 flex-col gap-2 rounded-2xl border bg-card p-3 shadow-2xl sm:flex-row sm:items-center"
+          data-testid="bulk-category-bar"
+        >
+          <span className="whitespace-nowrap text-xs font-medium">
+            Alterar categoria de {selectedIds.size}{" "}
+            {selectedIds.size === 1 ? "lançamento" : "lançamentos"} para
+          </span>
+          <Select
+            value={bulkCategoryId}
+            onChange={(event) => setBulkCategoryId(event.target.value)}
+            aria-label="Categoria em lote"
+            data-testid="bulk-category-select"
+            className="h-8 flex-1 text-[11px]"
+          >
+            <option value="">Selecione a categoria…</option>
+            {categories.map((category) => (
+              <option key={category.id} value={category.id}>
+                {category.name}
+              </option>
+            ))}
+          </Select>
+          <label className="flex items-center gap-1.5 whitespace-nowrap text-[10px] text-muted-foreground">
+            <input
+              type="checkbox"
+              checked={bulkMemorize}
+              onChange={(event) => setBulkMemorize(event.target.checked)}
+              data-testid="bulk-memorize-rules"
+              className="size-3.5 accent-primary"
+            />
+            Memorizar regras
+          </label>
+          <Button
+            type="button"
+            size="sm"
+            className="h-8 text-[11px]"
+            disabled={!bulkCategoryId || bulkBusy}
+            onClick={() => void applyBulkCategory()}
+            data-testid="bulk-apply-category"
+          >
+            {bulkBusy ? <Loader2 className="size-3.5 animate-spin" /> : null}
+            Aplicar
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            variant="ghost"
+            className="h-8 text-[11px]"
+            onClick={() => setSelectedIds(new Set())}
+          >
+            Limpar
+          </Button>
+        </div>
+      ) : null}
+
+      <CategoryEditToast
+        notice={quickEdit.notice}
+        memoized={quickEdit.memoized}
+        busyAction={quickEdit.busyAction}
+        error={quickEdit.error}
+        onMemorize={() => void quickEdit.memorize()}
+        onApplySame={() => void quickEdit.applyToSame()}
+        onDismiss={quickEdit.dismissNotice}
+      />
 
       <Dialog
         open={dialogOpen}

@@ -36,7 +36,7 @@ import { Input, Select } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
 import { ApiError, postJson } from "@/lib/client";
 import { detectHolderName, mergeFindings, sanitizeDescription, type RedactionFinding } from "@/lib/sanitizer";
-import { categorize } from "@/lib/categorizer";
+import { categorize, normalizeMerchantKey } from "@/lib/categorizer";
 import { parseDocument } from "@/lib/import/document";
 import { DOCUMENT_TYPE_HINTS, DOCUMENT_TYPE_LABELS } from "@/lib/import/types";
 import { detectReconciliation } from "@/lib/import/reconcile";
@@ -184,6 +184,15 @@ export function ImportWizard({
   const [dragging, setDragging] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
   const [result, setResult] = React.useState<ImportResult | null>(null);
+  const [categoryEditNotice, setCategoryEditNotice] = React.useState<{
+    index: number;
+    description: string;
+    merchantKey: string;
+  } | null>(null);
+  const [ruleSaveState, setRuleSaveState] = React.useState<"idle" | "saving" | "saved" | "error">(
+    "idle",
+  );
+  const [ruleSaveError, setRuleSaveError] = React.useState<string | null>(null);
 
   const reset = () => {
     setFileInfo(null);
@@ -202,6 +211,9 @@ export function ImportWizard({
     setError(null);
     setResult(null);
     setOcrProgress(null);
+    setCategoryEditNotice(null);
+    setRuleSaveState("idle");
+    setRuleSaveError(null);
     if (inputRef.current) inputRef.current.value = "";
   };
 
@@ -361,6 +373,59 @@ export function ImportWizard({
 
   const updateRow = (index: number, patch: Partial<SanitizedRow>) => {
     setRows((list) => list.map((row, i) => (i === index ? { ...row, ...patch } : row)));
+  };
+
+  const changeRowCategory = (index: number, slug: string) => {
+    const row = rows[index];
+    if (!row || !slug) return;
+    const category = categories.find((item) => item.slug === slug);
+    updateRow(index, { categorySlug: slug, categoryName: category?.name });
+    setCategoryEditNotice({
+      index,
+      description: row.description,
+      merchantKey: normalizeMerchantKey(row.description),
+    });
+    setRuleSaveState("idle");
+    setRuleSaveError(null);
+  };
+
+  const applyCategoryToSame = () => {
+    if (!categoryEditNotice) return;
+    const slug = rows[categoryEditNotice.index]?.categorySlug;
+    if (!slug) return;
+    const categoryName = categories.find((category) => category.slug === slug)?.name;
+    setRows((list) =>
+      list.map((row) =>
+        normalizeMerchantKey(row.description) === categoryEditNotice.merchantKey
+          ? { ...row, categorySlug: slug, categoryName }
+          : row,
+      ),
+    );
+  };
+
+  const memorizeImportRule = async () => {
+    if (!categoryEditNotice) return;
+    const row = rows[categoryEditNotice.index];
+    if (!row?.categorySlug || categoryEditNotice.merchantKey.length < 2) {
+      setRuleSaveState("error");
+      setRuleSaveError("Estabelecimento sem identificador suficiente para memorizar a regra.");
+      return;
+    }
+    setRuleSaveState("saving");
+    setRuleSaveError(null);
+    try {
+      await postJson("/api/merchant-rules", {
+        merchantKey: categoryEditNotice.merchantKey,
+        categorySlug: row.categorySlug,
+        reimbursable: Boolean(row.isReimbursable),
+      });
+      setRuleSaveState("saved");
+    } catch (err) {
+      setRuleSaveState("error");
+      setRuleSaveError(
+        err instanceof ApiError ? err.message : "Não foi possível memorizar a regra.",
+      );
+    }
   };
 
   const applyBatchCategory = () => {
@@ -1006,9 +1071,10 @@ export function ImportWizard({
                         <td className="px-3 py-2.5">
                           <Select
                             value={row.categorySlug}
-                            onChange={(event) => updateRow(index, { categorySlug: event.target.value })}
+                            onChange={(event) => changeRowCategory(index, event.target.value)}
                             className="h-8 min-w-[150px] text-[11px]"
                             disabled={row.type === "TRANSFER"}
+                            data-testid={`import-row-category-${index}`}
                           >
                             {categories.map((category) => (
                               <option key={category.id} value={category.slug}>
@@ -1033,6 +1099,56 @@ export function ImportWizard({
                   </tbody>
                 </table>
               </div>
+
+              {categoryEditNotice ? (
+                <div
+                  className="mt-3 flex flex-col gap-2 rounded-xl border border-primary/30 bg-primary/5 p-3 sm:flex-row sm:items-center sm:justify-between"
+                  data-testid="import-category-notice"
+                >
+                  <div>
+                    <p className="text-[11px] font-medium">
+                      Categoria de “{categoryEditNotice.description}” alterada.
+                    </p>
+                    <p className="text-[10px] text-muted-foreground">
+                      Memorize para este estabelecimento em MerchantRule ou aplique aos demais
+                      lançamentos iguais nesta pré-visualização.
+                    </p>
+                    {ruleSaveError ? (
+                      <p className="mt-1 text-[10px] text-red-600 dark:text-red-400">{ruleSaveError}</p>
+                    ) : null}
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      className="h-7 text-[10px]"
+                      onClick={applyCategoryToSame}
+                      data-testid="import-apply-same"
+                    >
+                      Aplicar aos demais iguais
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      className="h-7 gap-1 text-[10px]"
+                      onClick={() => void memorizeImportRule()}
+                      disabled={ruleSaveState === "saving" || ruleSaveState === "saved"}
+                      data-testid="import-memorize-rule"
+                    >
+                      {ruleSaveState === "saving" ? (
+                        <Loader2 className="size-3 animate-spin" />
+                      ) : ruleSaveState === "saved" ? (
+                        <CheckCircle2 className="size-3" />
+                      ) : null}
+                      {ruleSaveState === "saved"
+                        ? "Regra memorizada"
+                        : "Memorizar para este estabelecimento"}
+                    </Button>
+                  </div>
+                </div>
+              ) : null}
 
               <div className="mt-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
                 <Button variant="ghost" onClick={reset} className="text-muted-foreground">

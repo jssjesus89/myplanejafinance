@@ -1,7 +1,11 @@
 import type { Metadata } from "next";
 import { redirect } from "next/navigation";
 import { getAuthenticatedUser } from "@/lib/auth/session";
-import { getCreditCardStatementTransactions, getCreditCardStatements } from "@/lib/repository";
+import {
+  getCategories,
+  getCreditCardStatementTransactions,
+  getCreditCardStatements,
+} from "@/lib/repository";
 import { CreditCardPanel } from "./credit-card-panel";
 
 export const metadata: Metadata = { title: "Cartão de crédito" };
@@ -16,7 +20,10 @@ export default async function CreditCardPage({
   if (!user) redirect("/login");
 
   const params = (await searchParams) ?? {};
-  const statements = await getCreditCardStatements(user.id, 6);
+  const [statements, categories] = await Promise.all([
+    getCreditCardStatements(user.id, 6),
+    getCategories(user.id),
+  ]);
   const selected =
     statements.find((statement) => statement.id === params.statement) ?? statements[0] ?? null;
   const transactions = selected
@@ -28,6 +35,7 @@ export default async function CreditCardPage({
       statements={statements}
       selected={selected}
       transactions={transactions}
+      categories={categories}
     />
   );
 }

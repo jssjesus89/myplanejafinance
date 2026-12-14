@@ -24,6 +24,7 @@
 | Saúde e Farmácia | `saude-farmacia` | EXPENSE | `#10b981` |
 | Seguros, Taxas e Assinaturas | `seguros-taxas-assinaturas` | EXPENSE | `#64748b` |
 | Compras e Outros | `compras-outros` | EXPENSE | `#a855f7` |
+| Outros | `outros` | EXPENSE | `#94a3b8` |
 
 ### Valores financeiros de referência (seed anonimizado)
 

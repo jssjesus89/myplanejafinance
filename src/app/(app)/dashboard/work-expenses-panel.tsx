@@ -21,6 +21,11 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Dialog } from "@/components/ui/dialog";
 import { CategoryChart } from "@/components/charts/category-chart";
+import {
+  CategoryEditToast,
+  CategoryMenu,
+  useCategoryQuickEdit,
+} from "@/components/category-picker";
 import { ApiError, patchJson } from "@/lib/client";
 import { sanitizeDescription } from "@/lib/sanitizer";
 import { PAYMENT_METHOD_DESCRIPTIONS, paymentMethodLabel } from "@/lib/finance/payment-method";
@@ -30,7 +35,7 @@ import {
   paymentMethodForTransaction,
   reimbursementCreditCandidates,
 } from "@/lib/finance/work-expenses";
-import type { ReimbursementStatus, Transaction } from "@/lib/types";
+import type { Category, ReimbursementStatus, Transaction } from "@/lib/types";
 import { cn, formatBRL, formatDate, formatPercent } from "@/lib/utils";
 
 type Override = {
@@ -59,13 +64,16 @@ export function WorkExpensesPanel({
   allTransactions,
   refundPocket,
   periodLabel,
+  categories,
 }: {
   periodTransactions: Transaction[];
   allTransactions: Transaction[];
   refundPocket: number;
   periodLabel: string;
+  categories: Category[];
 }) {
   const router = useRouter();
+  const categoryEdit = useCategoryQuickEdit({ transactions: periodTransactions });
   const [overrides, setOverrides] = React.useState<Record<string, Override>>({});
   const [pocket, setPocket] = React.useState(refundPocket);
   const [busyId, setBusyId] = React.useState<string | null>(null);
@@ -115,8 +123,8 @@ export function WorkExpensesPanel({
   );
 
   const mergedPeriod = React.useMemo(
-    () => applyOverrides(periodTransactions),
-    [applyOverrides, periodTransactions],
+    () => applyOverrides(categoryEdit.merged),
+    [applyOverrides, categoryEdit.merged],
   );
   const mergedAll = React.useMemo(
     () => applyOverrides(allTransactions),
@@ -554,14 +562,13 @@ export function WorkExpensesPanel({
                           </p>
                         ) : null}
                       </td>
-                      <td className="whitespace-nowrap px-3 py-2.5 text-muted-foreground">
-                        <span className="inline-flex items-center gap-1.5">
-                          <span
-                            className="size-2 rounded-full"
-                            style={{ backgroundColor: transaction.category?.color ?? "#94a3b8" }}
-                          />
-                          {transaction.category?.name ?? "Sem categoria"}
-                        </span>
+                      <td className="whitespace-nowrap px-3 py-2.5">
+                        <CategoryMenu
+                          categories={categories}
+                          value={transaction.category}
+                          onSelect={(category) => categoryEdit.reassign(transaction, category)}
+                          testId={`work-category-${transaction.id}`}
+                        />
                       </td>
                       <td className="whitespace-nowrap px-3 py-2.5">
                         <Badge variant="outline" title={PAYMENT_METHOD_DESCRIPTIONS[method]}>
@@ -831,6 +838,16 @@ export function WorkExpensesPanel({
           </div>
         </div>
       </Dialog>
+
+      <CategoryEditToast
+        notice={categoryEdit.notice}
+        memoized={categoryEdit.memoized}
+        busyAction={categoryEdit.busyAction}
+        error={categoryEdit.error}
+        onMemorize={() => void categoryEdit.memorize()}
+        onApplySame={() => void categoryEdit.applyToSame()}
+        onDismiss={categoryEdit.dismissNotice}
+      />
     </div>
   );
 }

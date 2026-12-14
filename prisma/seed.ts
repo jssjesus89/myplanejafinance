@@ -60,6 +60,7 @@ const CATEGORIES: { name: string; slug: string; color: string; icon: string; kin
     kind: "EXPENSE",
   },
   { name: "Compras e Outros", slug: "compras-outros", color: "#a855f7", icon: "ShoppingBag", kind: "BOTH" },
+  { name: "Outros", slug: "outros", color: "#94a3b8", icon: "Shapes", kind: "EXPENSE" },
 ];
 
 type SeedTransaction = {
@@ -113,7 +114,15 @@ async function main() {
 
   const existing = await prisma.user.findUnique({ where: { email: SEED_EMAIL } });
   if (existing) {
-    console.log(`Usuário ${SEED_EMAIL} já existe. Nada a fazer.`);
+    // Provisionamento idempotente: garante a categoria padrão "Outros" em
+    // contas já existentes sem sobrescrever personalizações.
+    const outros = CATEGORIES.find((category) => category.slug === "outros")!;
+    await prisma.category.upsert({
+      where: { userId_slug: { userId: existing.id, slug: "outros" } },
+      create: { ...outros, userId: existing.id, isDefault: true },
+      update: {},
+    });
+    console.log(`Usuário ${SEED_EMAIL} já existe. Categoria "Outros" garantida.`);
     return;
   }
 

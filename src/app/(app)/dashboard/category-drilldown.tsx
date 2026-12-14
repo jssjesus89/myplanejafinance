@@ -8,7 +8,13 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
 import { CategoryChart } from "@/components/charts/category-chart";
+import {
+  CategoryEditToast,
+  CategoryMenu,
+  useCategoryQuickEdit,
+} from "@/components/category-picker";
 import { ApiError, patchJson, postJson } from "@/lib/client";
+import { buildCategoryBreakdownFor } from "@/lib/finance";
 import { normalizeMerchantKey } from "@/lib/categorizer";
 import {
   PAYMENT_METHOD_DESCRIPTIONS,
@@ -18,22 +24,21 @@ import {
   buildCategoryDrilldown,
   paymentMethodForTransaction,
 } from "@/lib/finance/work-expenses";
-import type { ReimbursementStatus, Transaction } from "@/lib/types";
+import type { Category, ReimbursementStatus, Transaction } from "@/lib/types";
 import { cn, formatBRL, formatDate } from "@/lib/utils";
 
-type Slice = { name: string; value: number; color: string };
 type Override = { isReimbursable?: boolean; reimbursementStatus?: ReimbursementStatus };
 
 const ALL = "__ALL__";
 
 export function CategoryDrilldown({
-  data,
   periodTransactions,
   periodLabel,
+  categories,
 }: {
-  data: Slice[];
   periodTransactions: Transaction[];
   periodLabel: string;
+  categories: Category[];
 }) {
   const router = useRouter();
   const [open, setOpen] = React.useState(false);
@@ -43,9 +48,9 @@ export function CategoryDrilldown({
   const [error, setError] = React.useState<string | null>(null);
   const [notice, setNotice] = React.useState<string | null>(null);
   const [overrides, setOverrides] = React.useState<Record<string, Override>>({});
+  const categoryEdit = useCategoryQuickEdit({ transactions: periodTransactions });
 
-  // Remove cada ajuste otimista somente quando o servidor devolve o mesmo
-  // estado (evita que um refresh intermediário sobrescreva um toggle recente).
+  // Remove cada ajuste de escopo somente quando o servidor devolve o mesmo estado.
   React.useEffect(() => {
     setOverrides((current) => {
       let changed = false;
@@ -70,11 +75,11 @@ export function CategoryDrilldown({
 
   const mergedTransactions = React.useMemo(
     () =>
-      periodTransactions.map((transaction) => {
+      categoryEdit.merged.map((transaction) => {
         const override = overrides[transaction.id];
         return override ? { ...transaction, ...override } : transaction;
       }),
-    [periodTransactions, overrides],
+    [categoryEdit.merged, overrides],
   );
 
   const drilldown = React.useMemo(
@@ -82,9 +87,18 @@ export function CategoryDrilldown({
     [mergedTransactions, selected],
   );
 
+  const chartSlices = React.useMemo(
+    () =>
+      buildCategoryBreakdownFor(
+        mergedTransactions.filter((transaction) => transaction.type === "EXPENSE"),
+        categories,
+      ),
+    [mergedTransactions, categories],
+  );
+
   const chartTotal = React.useMemo(
-    () => Number(data.reduce((acc, item) => acc + item.value, 0).toFixed(2)),
-    [data],
+    () => Number(chartSlices.reduce((acc, item) => acc + item.value, 0).toFixed(2)),
+    [chartSlices],
   );
 
   const openWith = (category: string) => {
@@ -146,8 +160,8 @@ export function CategoryDrilldown({
             <ListFilter className="size-3.5" /> Detalhar gastos
           </Button>
         </div>
-        <CategoryChart data={data} onSelect={(name) => openWith(name)} />
-        {data.length > 0 ? (
+        <CategoryChart data={chartSlices} onSelect={(name) => openWith(name)} />
+        {chartSlices.length > 0 ? (
           <p className="text-center text-[10px] text-muted-foreground">
             Clique em uma fatia ou na legenda para detalhar os gastos da categoria.
           </p>
@@ -156,7 +170,10 @@ export function CategoryDrilldown({
 
       <Dialog
         open={open}
-        onOpenChange={setOpen}
+        onOpenChange={(next) => {
+          setOpen(next);
+          if (!next) categoryEdit.dismissNotice();
+        }}
         title="Detalhamento de gastos por categoria"
         description={`Período preservado: ${periodLabel} · dados sanitizados, sem PII.`}
         className="sm:max-w-5xl"
@@ -213,7 +230,7 @@ export function CategoryDrilldown({
             >
               Todas as categorias
             </button>
-            {data.map((item) => (
+            {chartSlices.map((item) => (
               <button
                 key={item.name}
                 type="button"
@@ -242,7 +259,7 @@ export function CategoryDrilldown({
                 data-testid="drilldown-memorize-rule"
                 className="size-3.5 accent-primary"
               />
-              Memorizar regra para este estabelecimento
+              Memorizar regra para este estabelecimento (ao alternar Pessoal/Profissional)
             </label>
             <span className="text-[10px] text-muted-foreground">
               {drilldown.rows.length} lançamento(s) em “{selectedLabel}”
@@ -253,7 +270,7 @@ export function CategoryDrilldown({
           {notice ? <Alert variant="success">{notice}</Alert> : null}
 
           <div className="scroll-thin max-h-[380px] overflow-auto rounded-xl border">
-            <table className="w-full min-w-[860px] text-left text-xs">
+            <table className="w-full min-w-[900px] text-left text-xs">
               <thead className="sticky top-0 bg-muted/90 backdrop-blur">
                 <tr className="text-[10px] uppercase tracking-wider text-muted-foreground">
                   <th className="px-3 py-2.5 font-medium">Data</th>
@@ -273,7 +290,7 @@ export function CategoryDrilldown({
                       <td className="whitespace-nowrap px-3 py-2.5 text-muted-foreground">
                         {formatDate(transaction.occurredAt)}
                       </td>
-                      <td className="max-w-[240px] px-3 py-2.5">
+                      <td className="max-w-[220px] px-3 py-2.5">
                         <p className="truncate font-medium">{transaction.description}</p>
                         {transaction.merchant ? (
                           <p className="truncate text-[10px] text-muted-foreground">
@@ -281,14 +298,13 @@ export function CategoryDrilldown({
                           </p>
                         ) : null}
                       </td>
-                      <td className="whitespace-nowrap px-3 py-2.5 text-muted-foreground">
-                        <span className="inline-flex items-center gap-1.5">
-                          <span
-                            className="size-2 rounded-full"
-                            style={{ backgroundColor: transaction.category?.color ?? "#94a3b8" }}
-                          />
-                          {transaction.category?.name ?? "Sem categoria"}
-                        </span>
+                      <td className="whitespace-nowrap px-3 py-2.5">
+                        <CategoryMenu
+                          categories={categories}
+                          value={transaction.category}
+                          onSelect={(category) => categoryEdit.reassign(transaction, category)}
+                          testId={`drilldown-category-${transaction.id}`}
+                        />
                       </td>
                       <td className="whitespace-nowrap px-3 py-2.5">
                         <Badge variant="outline" title={PAYMENT_METHOD_DESCRIPTIONS[method]}>
@@ -373,6 +389,16 @@ export function CategoryDrilldown({
           ) : null}
         </div>
       </Dialog>
+
+      <CategoryEditToast
+        notice={categoryEdit.notice}
+        memoized={categoryEdit.memoized}
+        busyAction={categoryEdit.busyAction}
+        error={categoryEdit.error}
+        onMemorize={() => void categoryEdit.memorize()}
+        onApplySame={() => void categoryEdit.applyToSame()}
+        onDismiss={categoryEdit.dismissNotice}
+      />
     </>
   );
 }

@@ -47,7 +47,7 @@ dívidas, patrimônio, câmbio e investimentos. O diferencial é a **privacidade
 | Dashboard | Painéis **Conta corrente**, **Cartão de crédito**, **Despesas de trabalho** e **Holerite**, com filtros de período, drill-down de categorias, reembolsos e prestação de contas. |
 | Holerite | Vencimentos, descontos com base legal trabalhista, FGTS informativo, bases, consignados e indicadores do último holerite. |
 | Cartão de crédito | Fatura, ciclo, limites, categorias e compras detalhadas do cartão. |
-| Lançamentos | Cadastro, edição e exclusão manual de receitas e despesas. |
+| Lançamentos | Cadastro, edição e exclusão de receitas e despesas, reclassificação inline e em lote e painel **Categorias** (editar nome/cor, excluir customizadas migrando para **Outros**). |
 | Importar extrato | Leitura local de extratos, holerites, faturas, financiamentos, boletos e imagens (OCR) com pré-visualização e selo de privacidade. |
 | Parecer do consultor | Diagnóstico executivo, mapa de vazamentos, plano de dívidas por CET e investimentos em 3 fases. |
 | Evolução mensal | Comparação mês a mês de salários, despesas, dívidas e investimentos, com status e dicas. |
@@ -260,7 +260,7 @@ mês específico ou janela em dias).
 
 ### 5.3 Categorias
 
-As 11 categorias padrão são:
+As **12 categorias padrão** são:
 
 1. Salário e Proventos
 2. Reembolsos Corporativos
@@ -273,14 +273,58 @@ As 11 categorias padrão são:
 9. Saúde e Farmácia
 10. Seguros, Taxas e Assinaturas
 11. Compras e Outros
+12. **Outros** (`slug: outros`, cor `#94a3b8`, despesa)
 
-Você pode criar categorias próprias em **Lançamentos → Categorias**.
+**Como funciona o fallback automático:**
 
-### 5.4 Regras de comerciante
+- Descrições de **varejo/e-commerce/loja/compra** (ex.: `COMPRA LOJA VIRTUAL`, `SHOPEE`, `MERCADO LIVRE`)
+  continuam indo para **Compras e Outros**.
+- Lançamentos **genéricos/avulsos** não identificados (saques, `TARIFA AVULSA`/tarifa bancária, Pix/TED/DOC
+  ou transferências sem palavra-chave específica e demais descrições desconhecidas) caem em **Outros**.
+- A categoria **Outros** é provisionada automaticamente também para contas já existentes, sem precisar
+  recriar a conta.
 
-Ao corrigir a categoria de um lançamento, o sistema aprende a associação pelo nome comercial
-normalizado. Nas próximas importações, a regra é aplicada automaticamente. Ajuste ou remova regras em
-**Lançamentos → Regras**.
+### 5.4 Editar e excluir categorias (Lançamentos → Categorias)
+
+1. Abra **Lançamentos** e clique na aba **Categorias** (ou no botão **Categorias** no topo da lista).
+2. A categoria **Outros** aparece destacada como fallback padrão do sistema.
+3. Clique em **Editar** em qualquer categoria para alterar o **nome** (1–60 caracteres, sem duplicar o
+   nome de outra categoria sua) e escolher a **cor** em uma paleta visual ou seletor personalizado. O
+   `slug` interno é preservado para não quebrar regras e histórico.
+4. Categorias **padrão** do sistema (incluindo **Outros** e **Salário e Proventos**) não podem ser
+   excluídas.
+5. Em categorias **personalizadas** criadas por você, o botão **Excluir** abre uma confirmação
+   informando que **todos os lançamentos e regras de comerciante vinculados serão movidos
+   automaticamente para Outros** antes da exclusão.
+
+### 5.5 Reclassificação rápida da categoria de lançamentos
+
+Você pode trocar a categoria de qualquer lançamento sem abrir o formulário de edição:
+
+- **Onde:** tabela *Entradas e saídas* do Dashboard, tabela de *Compras detalhadas* do Cartão de crédito
+  (`/cartao` e aba interna), tabela da aba **Despesas de trabalho**, diálogo **Detalhar gastos** (drill-down
+  de *Gastos por categoria*), pré-visualização de **/importar** e tabela de **/transacoes**.
+- **Como:** clique no badge colorido da categoria na linha do lançamento e escolha a nova categoria no
+  menu (inclui **Outros**). A alteração é aplicada na hora.
+- **Toast de aprendizado:** após alterar, aparece um aviso rápido com:
+  - **Memorizar para este estabelecimento** — grava a associação em `MerchantRule` com 1 clique e aplica
+    automaticamente nas próximas importações;
+  - **Aplicar aos demais iguais (N)** — altera todos os lançamentos do mesmo estabelecimento/tipo no
+    período exibido.
+- **Drill-down:** ao mudar a categoria de um item no diálogo de detalhamento, o gráfico de rosca, os
+  filtros e os subtotais são recalculados imediatamente, sem recarregar a página.
+- **Em lote em /transacoes:** marque os checkboxes dos lançamentos desejados; a barra flutuante
+  *“Alterar categoria de N lançamentos para [categoria]”* permite escolher a nova categoria (incluindo
+  **Outros**) e, opcionalmente, **Memorizar regras** para os estabelecimentos envolvidos. Clique em
+  **Aplicar**.
+- **Pré-visualização em /importar:** altere a categoria no seletor da linha e use o aviso exibido para
+  **Aplicar aos demais iguais** ou **Memorizar para este estabelecimento** antes de enviar.
+
+### 5.6 Regras de comerciante
+
+Ao corrigir a categoria de um lançamento com **Memorizar para este estabelecimento** (ou em lote com
+**Memorizar regras**), o sistema aprende a associação pelo nome comercial normalizado. Nas próximas
+importações, a regra é aplicada automaticamente. Ajuste ou remova regras em **Lançamentos → Regras**.
 
 ---
 
@@ -338,7 +382,9 @@ OCR (padrão 12) pode ser ajustado na tela de importação.
 3. **Processar localmente** — o parser (ou o OCR) é executado e os metadados numéricos são calculados.
    Se a heurística reconhecer outro tipo, o app sugere a troca com um clique.
 4. **Revisar e sanitizar** — confira receitas, despesas, lançamentos futuros e contratos; edite
-   categorias e reembolsos em lote; o selo de privacidade mostra o que foi removido.
+   categorias e reembolsos em lote; ao trocar a categoria de uma linha, use o aviso para **Aplicar aos
+   demais iguais** ou **Memorizar para este estabelecimento**; o selo de privacidade mostra o que foi
+   removido.
 5. **Confirmar** — somente o payload sanitizado é enviado.
 
 ### 6.6 O que é removido
@@ -823,15 +869,19 @@ No card **Gastos por categoria** do Dashboard:
 1. Clique em uma fatia do gráfico, na legenda ou no botão **Detalhar gastos**. O filtro de período
    ativo é preservado.
 2. No diálogo, use as categorias no topo para filtrar ou escolher **Todas as categorias**.
-3. A tabela exibe **Data**, **Estabelecimento** (sanitizado), **Categoria**, **Forma de pagamento**
-   (`Pix`, `Crédito`, `Débito`, `Débito Automático`, `Boleto`, `TED/DOC`, `Folha`, `Saque`), a flag
-   editável **Pessoal/Profissional** e o **Valor**.
+3. A tabela exibe **Data**, **Estabelecimento** (sanitizado), **Categoria** (badge clicável para trocar
+   a categoria ali mesmo, inclusive para **Outros**, recalculando o gráfico de rosca e os subtotais na
+   hora), **Forma de pagamento** (`Pix`, `Crédito`, `Débito`, `Débito Automático`, `Boleto`, `TED/DOC`,
+   `Folha`, `Saque`), a flag editável **Pessoal/Profissional** e o **Valor**.
 4. Clique na flag para alternar instantaneamente entre **Pessoal** e **Profissional**. Marque
    **Memorizar regra para este estabelecimento** antes de alternar para gravar a regra em
    `MerchantRule` e aplicar automaticamente nos próximos lançamentos do mesmo estabelecimento.
 5. Os totalizadores no topo e no rodapé mostram **Subtotal Pessoal**, **Subtotal Profissional** e
    **Total da Categoria**, com `Pessoal + Profissional = Total` batendo centavo a centavo com o valor
    da categoria no gráfico.
+6. Ao trocar a categoria de um item, o toast permite **Memorizar para este estabelecimento** ou
+   **Aplicar aos demais iguais**; o gráfico de rosca por trás do diálogo já reflete a nova distribuição
+   ao fechar, sem recarregar a página.
 
 ---
 

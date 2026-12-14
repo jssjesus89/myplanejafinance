@@ -128,6 +128,14 @@ export const DEFAULT_CATEGORIES: CategorySeed[] = [
       "eletronico", "informatica", "livraria", "presente", "variedades",
     ],
   },
+  {
+    name: "Outros",
+    slug: "outros",
+    color: "#94a3b8",
+    icon: "Shapes",
+    kind: "EXPENSE",
+    keywords: [],
+  },
 ];
 
 /** Municípios da Região Metropolitana de São Paulo (para flag de reembolso). */

@@ -1,6 +1,8 @@
 import { DEFAULT_CATEGORIES, RMSP_CITIES } from "@/lib/constants";
 import { normalizeText } from "@/lib/utils";
 
+export { DEFAULT_CATEGORIES };
+
 export type MerchantRule = {
   merchantKey: string;
   categorySlug: string;
@@ -45,14 +47,90 @@ export function normalizeMerchantKey(value: string) {
     .join(" ");
 }
 
-function scoreCategory(text: string, keywords: string[]) {
+function scoreCategoryDetail(text: string, keywords: string[]) {
   let score = 0;
+  let longest = 0;
   for (const keyword of keywords) {
     if (text.includes(keyword)) {
       score += keyword.length >= 6 ? 3 : 1;
+      if (keyword.length > longest) longest = keyword.length;
     }
   }
-  return score;
+  return { score, longest };
+}
+
+function scoreCategory(text: string, keywords: string[]) {
+  return scoreCategoryDetail(text, keywords).score;
+}
+
+/** Palavras que indicam varejo/e-commerce/loja (fallback de Compras e Outros). */
+const RETAIL_FALLBACK_HINTS = [
+  "compra",
+  "compras",
+  "pedido",
+  "pedidos",
+  "ecommerce",
+  "e-commerce",
+  "loja virtual",
+  "marketplace",
+  "varejo",
+  "online",
+  "carrinho",
+];
+
+/** Palavras de seguros/assinaturas que não são tarifa avulsa genérica. */
+const SEGUROS_SPECIFIC_HINTS = [
+  "seguro",
+  "seguros",
+  "prestamista",
+  "anuidade",
+  "iof",
+  "netflix",
+  "spotify",
+  "disney",
+  "amazon prime",
+  "youtube premium",
+  "icloud",
+  "google one",
+  "assinatura",
+  "mensalidade",
+  "streaming",
+  "doacao",
+  "doacoes",
+  "ong",
+];
+
+const GENERIC_FEE_PATTERN = /\btarifas?\b/;
+
+function hasRetailHint(text: string) {
+  return RETAIL_FALLBACK_HINTS.some((hint) => text.includes(hint));
+}
+
+/**
+ * Tarifa avulsa/bancária genérica não deve ser capturada pela palavra-chave
+ * "tarifa" da categoria Seguros, Taxas e Assinaturas: ela cai no fallback Outros.
+ */
+function isGenericFeeWithoutCategory(text: string) {
+  if (!GENERIC_FEE_PATTERN.test(text)) return false;
+  return !SEGUROS_SPECIFIC_HINTS.some((hint) => text.includes(hint));
+}
+
+function scoreCategoryFor(text: string, category: (typeof DEFAULT_CATEGORIES)[number]) {
+  if (category.slug === "seguros-taxas-assinaturas" && isGenericFeeWithoutCategory(text)) {
+    return scoreCategoryDetail(
+      text,
+      category.keywords.filter((keyword) => keyword !== "tarifa" && keyword !== "taxa"),
+    );
+  }
+  // "Saque em caixa eletrônico" é movimentação genérica/avulsa (Outros), não
+  // compra de eletrônico.
+  if (category.slug === "compras-outros" && /\bsaque\b/.test(text)) {
+    return scoreCategoryDetail(
+      text,
+      category.keywords.filter((keyword) => keyword !== "eletronico"),
+    );
+  }
+  return scoreCategoryDetail(text, category.keywords);
 }
 
 export function detectOutsideRmsp(text: string) {
@@ -141,12 +219,17 @@ export function categorize(input: CategorizationInput): CategorizationResult {
   }
 
   // 2) Classificação por dicionário de palavras-chave.
-  let best = { slug: "compras-outros", name: "Compras e Outros", score: 0 };
+  let best = { slug: "compras-outros", name: "Compras e Outros", score: 0, longest: 0 };
   for (const category of DEFAULT_CATEGORIES) {
-    if (category.kind === "INCOME") continue;
-    const score = scoreCategory(text, category.keywords);
-    if (score > best.score) {
-      best = { slug: category.slug, name: category.name, score };
+    if (category.kind === "INCOME" || category.slug === "outros") continue;
+    const detail = scoreCategoryFor(text, category);
+    // Empate de pontuação é resolvido pela palavra-chave mais específica
+    // (mais longa): "mercado livre" vence "mercado"; "amazon prime" vence "amazon".
+    if (
+      detail.score > best.score ||
+      (detail.score === best.score && detail.score > 0 && detail.longest > best.longest)
+    ) {
+      best = { slug: category.slug, name: category.name, score: detail.score, longest: detail.longest };
     }
   }
 
@@ -154,7 +237,18 @@ export function categorize(input: CategorizationInput): CategorizationResult {
   if (best.score > 0) {
     reasons.push(`Palavras-chave compatíveis com "${best.name}".`);
   } else {
-    reasons.push("Nenhuma palavra-chave conhecida; classificado como Compras e Outros.");
+    // Fallback: varejo/e-commerce/compra → Compras e Outros; genéricos/avulsos
+    // (saques, tarifas avulsas, transferências sem palavra-chave) → Outros.
+    const retail = hasRetailHint(text);
+    const fallback =
+      DEFAULT_CATEGORIES.find((category) => category.slug === (retail ? "compras-outros" : "outros")) ??
+      DEFAULT_CATEGORIES.find((category) => category.slug === "outros");
+    best = { slug: fallback?.slug ?? "outros", name: fallback?.name ?? "Outros", score: 0, longest: 0 };
+    reasons.push(
+      retail
+        ? "Sem palavra-chave específica; descrição de varejo/e-commerce classificada como Compras e Outros."
+        : "Nenhuma palavra-chave conhecida; lançamento genérico/avulso classificado como Outros.",
+    );
   }
 
   // 3) Regra de reembolso corporativo: Uber sempre; refeições, hospedagem,
@@ -184,6 +278,8 @@ export function categorize(input: CategorizationInput): CategorizationResult {
   };
 }
 
+export const categorizeDescription = categorize;
+
 export function categorySlugToName(slug: string) {
-  return DEFAULT_CATEGORIES.find((c) => c.slug === slug)?.name ?? "Compras e Outros";
+  return DEFAULT_CATEGORIES.find((c) => c.slug === slug)?.name ?? "Outros";
 }

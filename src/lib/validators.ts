@@ -74,6 +74,18 @@ export const transactionTypeSchema = z.enum(["INCOME", "EXPENSE", "REFUND", "TRA
 export const reimbursementStatusSchema = z.enum(["NONE", "PENDING", "RECEIVED", "REJECTED"]);
 export const importSourceSchema = z.enum(["MANUAL", "CSV", "OFX", "PDF", "IMAGE"]);
 
+export const paymentMethodSchema = z.enum([
+  "PIX",
+  "CREDIT_CARD",
+  "DEBIT_CARD",
+  "AUTO_DEBIT",
+  "BOLETO",
+  "TED_DOC",
+  "PAYROLL",
+  "CASH",
+  "OTHER",
+]);
+
 export const importDocumentTypeSchema = z.enum([
   "BANK_STATEMENT",
   "PAYSLIP",
@@ -123,6 +135,59 @@ export const importMetadataSchema = z
         irrf: metric,
         payrollLoans: metric,
         netRealIncome: metric,
+        referenceMonth: z
+          .string()
+          .regex(/^\d{4}-\d{2}$/)
+          .nullable()
+          .optional(),
+        referenceLabel: z.string().max(20).nullable().optional(),
+        payDate: z
+          .string()
+          .regex(/^\d{4}-\d{2}-\d{2}$/)
+          .nullable()
+          .optional(),
+        kind: z.enum(["MONTHLY", "VACATION"]).optional(),
+        isProvisional: z.boolean().optional(),
+        grossTotal: metric,
+        deductionsTotal: metric,
+        netTotal: metric,
+        fgtsMonth: metric,
+        fgts13: metric,
+        fgtsBase: metric,
+        fgts13Base: metric,
+        inssBase: metric,
+        irBase: metric,
+        inssTotal: metric,
+        irrfTotal: metric,
+        consignadoTotal: metric,
+        items: z
+          .array(
+            z
+              .object({
+                code: z.string().regex(/^\d{4}$/, "Código de rubrica inválido."),
+                description: z.string().trim().min(1).max(80),
+                amount: z.coerce.number().min(0).max(1_000_000),
+                quantity: metric,
+                kind: z.enum(["EARNING", "DEDUCTION", "TRANSFER", "INFO"]),
+              })
+              .strict(),
+          )
+          .max(120)
+          .optional(),
+        loans: z
+          .array(
+            z
+              .object({
+                bank: z.string().regex(/^\d{2,4}$/, "Código de banco inválido."),
+                contractRef: z.string().regex(/^c[0-9a-f]{16}$/, "Referência de contrato inválida."),
+                totalAmount: z.coerce.number().min(0).max(1_000_000),
+                discountedAmount: z.coerce.number().min(0).max(1_000_000),
+                outstandingReported: z.coerce.number().min(0).max(1_000_000),
+              })
+              .strict(),
+          )
+          .max(20)
+          .optional(),
       })
       .strict()
       .optional(),
@@ -191,6 +256,7 @@ export const transactionSchema = z
     installmentCurrent: z.coerce.number().int().min(1).max(999).nullable().optional(),
     installmentTotal: z.coerce.number().int().min(1).max(999).nullable().optional(),
     source: importSourceSchema.optional(),
+    paymentMethod: paymentMethodSchema.nullable().optional(),
     notes: z.string().max(500).nullable().optional(),
   })
   .strict();
@@ -215,6 +281,7 @@ export const importRowSchema = z
     installmentTotal: z.coerce.number().int().min(1).max(999).nullable().optional(),
     categorySlug: z.string().max(60).optional(),
     isReimbursable: z.boolean().optional(),
+    paymentMethod: paymentMethodSchema.optional(),
     reconciliationKind: z.enum(["CARD_PAYMENT", "LOAN_INSTALLMENT"]).nullable().optional(),
     source: z.enum(["CSV", "OFX", "PDF", "IMAGE"]).default("CSV"),
   })

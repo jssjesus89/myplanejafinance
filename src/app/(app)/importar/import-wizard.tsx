@@ -41,6 +41,8 @@ import { parseDocument } from "@/lib/import/document";
 import { DOCUMENT_TYPE_HINTS, DOCUMENT_TYPE_LABELS } from "@/lib/import/types";
 import { detectReconciliation } from "@/lib/import/reconcile";
 import { extractInstallment } from "@/lib/import/parse";
+import { countPayslipPII } from "@/lib/import/payslip";
+import { inferPaymentMethod } from "@/lib/finance/payment-method";
 import type { DocumentMetadata } from "@/lib/import/types";
 import type {
   Category,
@@ -48,12 +50,14 @@ import type {
   DebtKind,
   ImportDocumentType,
   ImportSource,
+  PaymentMethod,
   ReconciliationKind,
   SanitizedRow,
   TransactionType,
 } from "@/lib/types";
 import { formatBRL, formatRate, cn } from "@/lib/utils";
 import { SENSITIVE_REDACTION_NOTICE } from "@/lib/constants";
+import { PayslipPreview } from "./payslip-preview";
 
 type Rule = { merchantKey: string; categorySlug: string; isReimbursable: boolean; hits: number };
 
@@ -75,6 +79,20 @@ type ImportResult = {
     debtsCreated: number;
     debtsUpdated: number;
     cardPaymentsReconciled?: number;
+    payslipId?: string | null;
+    payslipReplaced?: boolean;
+    payslipKeptDefinitive?: boolean;
+    payslipBankReconciled?: number;
+    payslipLoansClosed?: number;
+  };
+  payslip?: {
+    id: string | null;
+    replacedProvisional: boolean;
+    keptDefinitive: boolean;
+    loansCreated: number;
+    loansUpdated: number;
+    loansClosed: number;
+    bankReconciled: number;
   };
 };
 
@@ -233,6 +251,7 @@ export function ImportWizard({
           if (seen.has(key)) continue;
           seen.add(key);
 
+          const isPayslipDoc = documentType === "PAYSLIP";
           const installment = extractInstallment(raw.description);
           const categorization = categorize({
             description: redaction.text,
@@ -240,12 +259,29 @@ export function ImportWizard({
             merchantRules,
           });
           const reconciliation =
-            !allowReconciliation || raw.kind === "PAYMENT" || raw.kind === "TRANSFER"
+            !allowReconciliation ||
+            isPayslipDoc ||
+            raw.type === "INCOME" ||
+            raw.kind === "PAYMENT" ||
+            raw.kind === "TRANSFER"
               ? null
               : detectReconciliation({ description: redaction.text, amount: raw.amount }, debts);
-          const type = reconciliation
-            ? "TRANSFER"
-            : transactionTypeFor(documentType, raw.direction, redaction.text);
+          const type: TransactionType = raw.type
+            ? raw.type
+            : reconciliation
+              ? "TRANSFER"
+              : transactionTypeFor(documentType, raw.direction, redaction.text);
+
+          const paymentMethod: PaymentMethod =
+            raw.paymentMethod ??
+            (isPayslipDoc
+              ? "PAYROLL"
+              : inferPaymentMethod({
+                  documentType,
+                  description: redaction.text,
+                  direction: raw.direction,
+                  source: parsed.source,
+                }));
 
           output.push({
             date: raw.date,
@@ -255,14 +291,17 @@ export function ImportWizard({
             installmentCurrent: installment.current,
             installmentTotal: installment.total,
             categorySlug:
-              type === "INCOME" &&
+              raw.categorySlug ??
+              (type === "INCOME" &&
               /salario|provento|adiantamento|folha|vencimento/.test(redaction.text.toLowerCase()) &&
               categories.some((category) => category.slug === "salario")
                 ? "salario"
-                : categorization.categorySlug,
+                : categorization.categorySlug),
             categoryName: categorization.categoryName,
-            isReimbursable: type === "EXPENSE" ? categorization.isReimbursable : false,
+            isReimbursable:
+              type === "EXPENSE" && !isPayslipDoc ? categorization.isReimbursable : false,
             source: parsed.source,
+            paymentMethod,
             reconciliationKind: (reconciliation?.kind ?? null) as ReconciliationKind | null,
             reconciliationLabel: reconciliation?.label ?? null,
           });
@@ -288,8 +327,13 @@ export function ImportWizard({
 
       setRows(sanitizedRows);
       setFutureRows(sanitizedFuture);
-      setFindings(mergeFindings(redactionResults));
-      setPiiRows(rowsWithPii);
+      const mergedFindings = mergeFindings(redactionResults);
+      const payslipPii = documentType === "PAYSLIP" ? countPayslipPII(parsed.text ?? "") : 0;
+      if (payslipPii > 0) {
+        mergedFindings.push({ type: "Dados pessoais do holerite (nome, matrícula, CNPJ, conta, contratos)", count: payslipPii });
+      }
+      setFindings(mergedFindings);
+      setPiiRows(rowsWithPii + (payslipPii > 0 ? 1 : 0));
 
       if (!sanitizedRows.length) {
         setError(
@@ -368,6 +412,7 @@ export function ImportWizard({
         installmentTotal: row.installmentTotal ?? null,
         categorySlug: row.categorySlug,
         isReimbursable: row.isReimbursable,
+        paymentMethod: row.paymentMethod ?? undefined,
         reconciliationKind: row.reconciliationKind ?? null,
         source,
       })),
@@ -591,6 +636,30 @@ export function ImportWizard({
                       transferência (sem duplicar despesa)
                     </li>
                   ) : null}
+                  {result.sync?.payslipKeptDefinitive ? (
+                    <li>Holerite provisório ignorado: o definitivo desta competência já está salvo.</li>
+                  ) : null}
+                  {result.payslip?.replacedProvisional ? (
+                    <li>Holerite provisório substituído pelo definitivo sem duplicar lançamentos.</li>
+                  ) : null}
+                  {(result.sync?.payslipBankReconciled ?? 0) > 0 ? (
+                    <li>
+                      {result.sync?.payslipBankReconciled} TED(s) salarial(is) do extrato conciliada(s)
+                      como transferência (sem duplicar receita)
+                    </li>
+                  ) : null}
+                  {result.payslip && result.payslip.loansClosed > 0 ? (
+                    <li>
+                      {result.payslip.loansClosed} contrato(s) de consignado antigo encerrado(s)/refinanciado(s)
+                    </li>
+                  ) : null}
+                  {result.payslip &&
+                  result.payslip.loansCreated + result.payslip.loansUpdated > 0 ? (
+                    <li>
+                      {result.payslip.loansCreated} consignado(s) criado(s) ·{" "}
+                      {result.payslip.loansUpdated} atualizado(s)
+                    </li>
+                  ) : null}
                   <li>
                     {result.rulesLearned} regra(s) de aprendizado salva(s) ·{" "}
                     {result.contractsSaved ?? 0} contrato(s) confirmado(s)
@@ -703,6 +772,10 @@ export function ImportWizard({
       ) : null}
 
       {metadata ? <MetadataPreview metadata={metadata} categories={categories} /> : null}
+
+      {metadata?.payslip && (metadata.payslip.items?.length ?? 0) > 0 ? (
+        <PayslipPreview payslip={metadata.payslip} />
+      ) : null}
 
       {rows.length > 0 ? (
         <>
@@ -1067,6 +1140,29 @@ function MetadataPreview({
       { label: "Consignados", value: money(metadata.payslip.payrollLoans), tone: "danger" },
       { label: "Renda Líquida Real", value: money(metadata.payslip.netRealIncome), tone: "success" },
     );
+    if (metadata.payslip.referenceLabel || metadata.payslip.payDate) {
+      entries.push(
+        { label: "Competência", value: metadata.payslip.referenceLabel ?? "—" },
+        {
+          label: "Data de pagamento",
+          value: metadata.payslip.payDate
+            ? metadata.payslip.payDate.split("-").reverse().join("/")
+            : "—",
+        },
+        {
+          label: "Tipo de folha",
+          value: metadata.payslip.kind === "VACATION" ? "Férias" : "Folha mensal",
+        },
+        {
+          label: "Situação",
+          value: metadata.payslip.isProvisional ? "Provisório" : "Definitivo",
+        },
+        { label: "FGTS do mês", value: money(metadata.payslip.fgtsMonth) },
+        { label: "FGTS 13º", value: money(metadata.payslip.fgts13) },
+        { label: "Base INSS", value: money(metadata.payslip.inssBase) },
+        { label: "Base IR", value: money(metadata.payslip.irBase) },
+      );
+    }
   }
 
   if (metadata.creditCard) {

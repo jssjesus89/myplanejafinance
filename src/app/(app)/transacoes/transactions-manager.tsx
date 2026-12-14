@@ -23,7 +23,17 @@ import { Input, Select, Textarea } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 import { ApiError, deleteJson, patchJson, postJson } from "@/lib/client";
-import type { Category, ReimbursementStatus, Transaction, TransactionType } from "@/lib/types";
+import {
+  PAYMENT_METHODS,
+  PAYMENT_METHOD_DESCRIPTIONS,
+} from "@/lib/finance/payment-method";
+import type {
+  Category,
+  PaymentMethod,
+  ReimbursementStatus,
+  Transaction,
+  TransactionType,
+} from "@/lib/types";
 import { cn, formatBRL, formatDate } from "@/lib/utils";
 
 type FormState = {
@@ -33,6 +43,7 @@ type FormState = {
   amount: string;
   date: string;
   categoryId: string;
+  paymentMethod: PaymentMethod | "";
   isReimbursable: boolean;
   reimbursementStatus: ReimbursementStatus;
   installmentCurrent: string;
@@ -47,6 +58,7 @@ const emptyForm = (): FormState => ({
   amount: "",
   date: new Date().toISOString().slice(0, 10),
   categoryId: "",
+  paymentMethod: "",
   isReimbursable: false,
   reimbursementStatus: "PENDING",
   installmentCurrent: "",
@@ -62,6 +74,7 @@ function toForm(tx: Transaction): FormState {
     amount: String(tx.amount).replace(".", ","),
     date: tx.occurredAt.slice(0, 10),
     categoryId: tx.categoryId ?? "",
+    paymentMethod: tx.paymentMethod ?? "",
     isReimbursable: tx.isReimbursable,
     reimbursementStatus: tx.reimbursementStatus,
     installmentCurrent: tx.installmentCurrent ? String(tx.installmentCurrent) : "",
@@ -158,6 +171,7 @@ export function TransactionsManager({
       amount,
       occurredAt: form.date,
       categoryId: form.categoryId || null,
+      paymentMethod: form.paymentMethod || null,
       isReimbursable: form.isReimbursable,
       reimbursementStatus: form.isReimbursable ? form.reimbursementStatus : "NONE",
       installmentCurrent: form.installmentCurrent ? Number(form.installmentCurrent) : null,
@@ -511,6 +525,27 @@ export function TransactionsManager({
               {categories.map((category) => (
                 <option key={category.id} value={category.id}>
                   {category.name}
+                </option>
+              ))}
+            </Select>
+          </div>
+
+          <div className="space-y-2">
+            <Label htmlFor="tx-payment-method">Forma de pagamento</Label>
+            <Select
+              id="tx-payment-method"
+              value={form.paymentMethod}
+              onChange={(event) =>
+                setForm((state) => ({
+                  ...state,
+                  paymentMethod: event.target.value as PaymentMethod | "",
+                }))
+              }
+            >
+              <option value="">Não informada</option>
+              {PAYMENT_METHODS.map((method) => (
+                <option key={method} value={method}>
+                  {PAYMENT_METHOD_DESCRIPTIONS[method]}
                 </option>
               ))}
             </Select>

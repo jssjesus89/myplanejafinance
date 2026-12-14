@@ -1,6 +1,7 @@
 import { apiError, clientIpHash, guardRequest, json, readJson, requireApiUser } from "@/lib/api";
 import { rateLimit } from "@/lib/auth/rate-limit";
 import { categorize, detectCity, normalizeMerchantKey } from "@/lib/categorizer";
+import { inferPaymentMethod } from "@/lib/finance/payment-method";
 import { detectReconciliation } from "@/lib/import/reconcile";
 import { sanitizeDescription } from "@/lib/sanitizer";
 import { fingerprint } from "@/lib/crypto";
@@ -13,14 +14,18 @@ import {
   getDebts,
   getMerchantRules,
   getTransactions,
+  importPayslip,
+  reconcilePayslipBankTransactions,
   syncEntitiesFromImport,
   updateDebt,
   upsertMerchantRule,
+  type ImportSyncResult,
+  type PayslipImportResult,
 } from "@/lib/repository";
 import { firstError, importBatchSchema } from "@/lib/validators";
 import { rebuildMonthlySnapshots } from "@/lib/monthly-snapshots";
 import { revalidateFinancialPaths } from "@/lib/revalidate";
-import type { DocumentMetadata } from "@/lib/import/types";
+import type { DocumentMetadata, PayslipMetadata } from "@/lib/import/types";
 import type { SanitizedRow, TransactionType } from "@/lib/types";
 
 export const dynamic = "force-dynamic";
@@ -68,6 +73,69 @@ export async function POST(request: Request) {
   let contractsSaved = 0;
   const learned = new Map<string, { slug: string; reimbursable: boolean }>();
   const errors: string[] = [];
+  const documentType = parsed.data.documentType ?? null;
+
+  // Holerite estruturado: rubricas, bases, FGTS, consignados e competência x
+  // data de caixa são persistidos em Payslip/PayslipItem/PayslipLoan com
+  // substituição automática de provisório por definitivo.
+  const rawPayslip = parsed.data.metadata?.payslip;
+  const structuredPayslip =
+    documentType === "PAYSLIP" &&
+    rawPayslip &&
+    Array.isArray(rawPayslip.items) &&
+    rawPayslip.items.length > 0 &&
+    Boolean(rawPayslip.payDate);
+
+  let payslipResult: PayslipImportResult | null = null;
+  if (structuredPayslip && rawPayslip) {
+    const payslipInput: PayslipMetadata = {
+      baseSalary: rawPayslip.baseSalary ?? null,
+      advance: rawPayslip.advance ?? null,
+      inss: rawPayslip.inss ?? null,
+      irrf: rawPayslip.irrf ?? null,
+      payrollLoans: rawPayslip.payrollLoans ?? null,
+      netRealIncome: rawPayslip.netRealIncome ?? null,
+      referenceMonth: rawPayslip.referenceMonth ?? null,
+      referenceLabel: rawPayslip.referenceLabel ?? null,
+      payDate: rawPayslip.payDate ?? null,
+      kind: rawPayslip.kind,
+      isProvisional: rawPayslip.isProvisional ?? false,
+      grossTotal: rawPayslip.grossTotal ?? null,
+      deductionsTotal: rawPayslip.deductionsTotal ?? null,
+      netTotal: rawPayslip.netTotal ?? null,
+      fgtsMonth: rawPayslip.fgtsMonth ?? null,
+      fgts13: rawPayslip.fgts13 ?? null,
+      fgtsBase: rawPayslip.fgtsBase ?? null,
+      fgts13Base: rawPayslip.fgts13Base ?? null,
+      inssBase: rawPayslip.inssBase ?? null,
+      irBase: rawPayslip.irBase ?? null,
+      inssTotal: rawPayslip.inssTotal ?? null,
+      irrfTotal: rawPayslip.irrfTotal ?? null,
+      consignadoTotal: rawPayslip.consignadoTotal ?? null,
+      items: (rawPayslip.items ?? []).map((item) => ({
+        code: item.code,
+        description: item.description,
+        amount: item.amount,
+        quantity: item.quantity ?? null,
+        kind: item.kind,
+      })),
+      loans: (rawPayslip.loans ?? []).map((loan) => ({
+        bank: loan.bank,
+        contractRef: loan.contractRef,
+        totalAmount: loan.totalAmount,
+        discountedAmount: loan.discountedAmount,
+        outstandingReported: loan.outstandingReported,
+      })),
+    };
+    payslipResult = await importPayslip(auth.user.id, {
+      metadata: payslipInput,
+      source: parsed.data.source,
+    });
+    imported = payslipResult.imported;
+    incomeImported = payslipResult.incomeImported;
+    expenseImported = payslipResult.expenseImported;
+    skipped = payslipResult.skipped;
+  }
 
   // Contratos importados (financiamento/empréstimo) confirmados na revisão.
   const contractInputs = parsed.data.contracts ?? [];
@@ -110,7 +178,7 @@ export async function POST(request: Request) {
     }
   }
 
-  for (const [index, row] of parsed.data.rows.entries()) {
+  for (const [index, row] of (structuredPayslip ? [] : parsed.data.rows).entries()) {
     const sanitized = sanitizeDescription(row.description, { transactionContext: true });
     if (!sanitized.text) {
       skipped += 1;
@@ -150,6 +218,14 @@ export async function POST(request: Request) {
       continue;
     }
 
+    const inferredPaymentMethod =
+      documentType === "PAYSLIP"
+        ? "PAYROLL"
+        : documentType === "CREDIT_CARD"
+          ? "CREDIT_CARD"
+          : row.paymentMethod ??
+            inferPaymentMethod({ documentType, description: sanitized.text });
+
     try {
       await createTransaction(auth.user.id, {
         type,
@@ -163,7 +239,7 @@ export async function POST(request: Request) {
         installmentCurrent: row.installmentCurrent ?? null,
         installmentTotal: row.installmentTotal ?? null,
         source: row.source,
-        paymentMethod: parsed.data.documentType === "CREDIT_CARD" ? "CREDIT_CARD" : null,
+        paymentMethod: inferredPaymentMethod,
         city: detectCity(sanitized.text),
         notes: reconciliation ? reconciliation.label : null,
       });
@@ -194,19 +270,52 @@ export async function POST(request: Request) {
 
   // Sincroniza conta, dívidas e recorrências a partir dos metadados do
   // documento (saldo do extrato, fatura do cartão, financiamento, consignado).
-  const sync = await syncEntitiesFromImport(auth.user.id, {
-    documentType: parsed.data.documentType ?? null,
+  const syncBase = await syncEntitiesFromImport(auth.user.id, {
+    documentType,
     metadata: (parsed.data.metadata as DocumentMetadata | undefined) ?? null,
-    rows: parsed.data.rows.map((row) => ({
-      description: row.description,
-      amount: row.amount,
-      type: row.type,
-    })),
+    rows: structuredPayslip
+      ? []
+      : parsed.data.rows.map((row) => ({
+          description: row.description,
+          amount: row.amount,
+          type: row.type,
+        })),
     skipFinancingDebt: contractInputs.length > 0,
   });
 
+  // Reconciliação Holerite ↔ Extrato: TEDs salariais (adiantamento, líquido e
+  // 1ª parcela do 13º) viram TRANSFER para não duplicar receitas.
+  let bankReconciled = 0;
+  const payslipKeptDefinitive = Boolean(payslipResult?.keptDefinitive);
+  if (
+    !payslipKeptDefinitive &&
+    (documentType === "PAYSLIP" || documentType === "BANK_STATEMENT" || documentType === null)
+  ) {
+    try {
+      bankReconciled = await reconcilePayslipBankTransactions(auth.user.id);
+    } catch (error) {
+      console.warn("[import] reconciliacao holerite/extrato", error);
+    }
+  }
+  const sync: ImportSyncResult = {
+    ...syncBase,
+    payslipId: payslipResult?.payslipId ?? null,
+    payslipReplaced: payslipResult?.replacedProvisional ?? false,
+    payslipKeptDefinitive,
+    payslipBankReconciled: bankReconciled,
+    payslipLoansClosed: payslipResult?.loansClosed ?? 0,
+  };
+  const reconciledTotal = reconciled + bankReconciled;
+  const payslipChanged = Boolean(
+    payslipResult &&
+      !payslipKeptDefinitive &&
+      (payslipResult.imported > 0 ||
+        payslipResult.loansCreated + payslipResult.loansUpdated + payslipResult.loansClosed > 0),
+  );
+
   const batchChanged =
     imported > 0 ||
+    payslipChanged ||
     contractsSaved > 0 ||
     sync.accountUpdated ||
     sync.recurringUpserted > 0 ||
@@ -217,7 +326,7 @@ export async function POST(request: Request) {
     await createImportBatch(auth.user.id, {
       rows: imported,
       source: parsed.data.source,
-      documentType: parsed.data.documentType ?? null,
+      documentType,
       metadata: (parsed.data.metadata as Record<string, unknown> | undefined) ?? null,
     });
     await rebuildMonthlySnapshots(auth.user.id).catch((error) => {
@@ -236,18 +345,29 @@ export async function POST(request: Request) {
       incomeImported,
       expenseImported,
       skipped,
-      reconciled,
+      reconciled: reconciledTotal,
       contractsSaved,
       accountUpdated: sync.accountUpdated,
       debtsCreated: sync.debtsCreated,
       debtsUpdated: sync.debtsUpdated,
       recurringUpserted: sync.recurringUpserted,
       cardPaymentsReconciled: sync.cardPaymentsReconciled,
+      payslipId: sync.payslipId ?? null,
+      payslipReplaced: sync.payslipReplaced ?? false,
+      payslipKeptDefinitive,
+      payslipBankReconciled: bankReconciled,
+      payslipLoansClosed: sync.payslipLoansClosed ?? 0,
       source: parsed.data.source,
-      documentType: parsed.data.documentType ?? null,
+      documentType,
       rulesLearned: learned.size,
     },
   });
+
+  const message = payslipKeptDefinitive
+    ? "Demonstrativo provisório ignorado: o definitivo desta competência já foi importado."
+    : `${imported} lançamento(s) importado(s), ${skipped} ignorado(s), ${reconciledTotal} conciliado(s)${
+        contractsSaved ? `, ${contractsSaved} contrato(s) salvo(s)` : ""
+      }${payslipResult?.replacedProvisional ? ", provisório substituído pelo definitivo" : ""}.`;
 
   return json({
     ok: true,
@@ -255,15 +375,24 @@ export async function POST(request: Request) {
     incomeImported,
     expenseImported,
     skipped,
-    reconciled,
+    reconciled: reconciledTotal,
     contractsSaved,
     sync,
+    payslip: payslipResult
+      ? {
+          id: payslipResult.payslipId,
+          replacedProvisional: payslipResult.replacedProvisional,
+          keptDefinitive: payslipResult.keptDefinitive,
+          loansCreated: payslipResult.loansCreated,
+          loansUpdated: payslipResult.loansUpdated,
+          loansClosed: payslipResult.loansClosed,
+          bankReconciled,
+        }
+      : undefined,
     rulesLearned: learned.size,
-    documentType: parsed.data.documentType ?? null,
+    documentType,
     errors: errors.slice(0, 10),
-    message: `${imported} lançamento(s) importado(s), ${skipped} ignorado(s), ${reconciled} conciliado(s)${
-      contractsSaved ? `, ${contractsSaved} contrato(s) salvo(s)` : ""
-    }.`,
+    message,
   });
 }
 

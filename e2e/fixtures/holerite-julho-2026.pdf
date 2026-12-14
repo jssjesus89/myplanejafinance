@@ -1,0 +1,71 @@
+%PDF-1.4
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [3 0 R] /Count 1 >>
+endobj
+3 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>
+endobj
+4 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>
+endobj
+5 0 obj
+<< /Length 2045 >>
+stream
+BT
+/F1 9 Tf
+1 0 0 1 36 815 Tm (Demonstrativo de Pagamento) Tj
+1 0 0 1 36 803.5 Tm (EMPRESA CNPJ) Tj
+1 0 0 1 36 792 Tm (EMPRESA EXEMPLO LTDA. 00.000.000/0000-00) Tj
+1 0 0 1 36 780.5 Tm (ESTAB CR FUNÇÃO DEP FILH) Tj
+1 0 0 1 36 769 Tm (201 26060 HC TECNICO CONECTIVIDADE PL 0 0) Tj
+1 0 0 1 36 757.5 Tm (NOME MATRÍCULA) Tj
+1 0 0 1 36 746 Tm (NOME DO COLABORADOR 0000) Tj
+1 0 0 1 36 734.5 Tm (REFERÊNCIA BCO AG CONTA) Tj
+1 0 0 1 36 723 Tm (31/julho/2026 033 0347 000000000000) Tj
+1 0 0 1 36 711.5 Tm (DATA DE PAGAMENTO SALÁRIO) Tj
+1 0 0 1 36 700 Tm (30/07/2026 5.929,94/MÊS) Tj
+1 0 0 1 36 688.5 Tm (CONTA QTDE VENCIMENTOS DESCONTOS) Tj
+1 0 0 1 36 677 Tm (0010 Salário Base 200 5.929,94) Tj
+1 0 0 1 36 665.5 Tm (1806 Adic Insalubridade Médio 200 324,20) Tj
+1 0 0 1 36 654 Tm (0240 Desconto eConsignado 1.147,15) Tj
+1 0 0 1 36 642.5 Tm (2821 Adiant Quinzenal 2.501,66) Tj
+1 0 0 1 36 631 Tm (3323 Assist Médica - Dep. Bradesco 504,04) Tj
+1 0 0 1 36 619.5 Tm (5500 IR Retido 479,05) Tj
+1 0 0 1 36 608 Tm (5560 INSS 677,08) Tj
+1 0 0 1 36 596.5 Tm (5610 Vale Refeitório 0.02 2,76) Tj
+1 0 0 1 36 585 Tm (5616 Vale Alimentação 38,00) Tj
+1 0 0 1 36 573.5 Tm (----- BASE / OUTROS ----- ----- -------- --------) Tj
+1 0 0 1 36 562 Tm (5501 Base IR 5.577,06) Tj
+1 0 0 1 36 550.5 Tm (5561 Base INSS 6.254,14) Tj
+1 0 0 1 36 539 Tm (8000 Salario Contribuicao 6.254,14) Tj
+1 0 0 1 36 527.5 Tm (8100 Inss Empregador 20 1.250,83) Tj
+1 0 0 1 36 516 Tm (8101 RAT 557,15) Tj
+1 0 0 1 36 504.5 Tm (1271 Créd. Trabalhador Dados Contr. 1.147,15) Tj
+1 0 0 1 36 493 Tm (1300 Base FGTS RecMes - Remun 6.254,14) Tj
+1 0 0 1 36 481.5 Tm (1330 FGTS RecMes - Remun 500,33) Tj
+1 0 0 1 36 470 Tm (8010 Salário Contribuição INSS Empregado 6.254,14) Tj
+1 0 0 1 36 458.5 Tm (VENCIMENTOS DESCONTOS LÍQUIDO) Tj
+1 0 0 1 36 447 Tm (6.254,14 5.349,74 904,40) Tj
+1 0 0 1 36 435.5 Tm (TOTAIS) Tj
+1 0 0 1 36 424 Tm (Banco Contrato Valor integral Valor descontado Valor devedor) Tj
+1 0 0 1 36 412.5 Tm (908 679591306 619,91 619,91 0,00) Tj
+1 0 0 1 36 401 Tm (908 682371919 527,24 527,24 0,00) Tj
+ET
+endstream
+endobj
+xref
+0 6
+0000000000 65535 f 
+0000000009 00000 n 
+0000000058 00000 n 
+0000000115 00000 n 
+0000000241 00000 n 
+0000000338 00000 n 
+trailer
+<< /Size 6 /Root 1 0 R >>
+startxref
+2435
+%%EOF

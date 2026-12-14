@@ -23,6 +23,9 @@
 14. [Parecer do consultor](#14-parecer-do-consultor)
 15. [Evolução mensal](#15-evolução-mensal)
 16. [Cartão de crédito](#16-cartão-de-crédito)
+17. [Holerite e descontos trabalhistas](#17-holerite-e-descontos-trabalhistas)
+18. [Detalhamento de gastos por categoria](#18-detalhamento-de-gastos-por-categoria)
+19. [Despesas de trabalho e prestação de contas](#19-despesas-de-trabalho-e-prestação-de-contas)
 
 ---
 
@@ -41,7 +44,8 @@ dívidas, patrimônio, câmbio e investimentos. O diferencial é a **privacidade
 
 | Área | Para que serve |
 | --- | --- |
-| Dashboard | Visão consolidada da conta corrente, cheque especial, entradas, saídas e filtros de período. |
+| Dashboard | Painéis **Conta corrente**, **Cartão de crédito**, **Despesas de trabalho** e **Holerite**, com filtros de período, drill-down de categorias, reembolsos e prestação de contas. |
+| Holerite | Vencimentos, descontos com base legal trabalhista, FGTS informativo, bases, consignados e indicadores do último holerite. |
 | Cartão de crédito | Fatura, ciclo, limites, categorias e compras detalhadas do cartão. |
 | Lançamentos | Cadastro, edição e exclusão manual de receitas e despesas. |
 | Importar extrato | Leitura local de extratos, holerites, faturas, financiamentos, boletos e imagens (OCR) com pré-visualização e selo de privacidade. |
@@ -216,8 +220,22 @@ A tabela abaixo dos gráficos lista todas as entradas e saídas do período, com
 - **Despesas recorrentes:** seguros, assinaturas e doações, com nível de alerta.
 - **Reembolsos:** pendências e valores já recebidos.
 
+### 4.5 Painéis internos e drill-down
+
+Na barra de navegação interna do Dashboard você alterna entre **Conta corrente**, **Cartão de crédito**,
+**Despesas de trabalho** e **Holerite** sem perder o filtro de período ativo (`Mês atual`, `Último mês`,
+mês específico ou janela em dias).
+
+- No card **Gastos por categoria**, clique em uma fatia, na legenda ou no botão **Detalhar gastos** para
+  abrir o detalhamento da categoria com tabela, forma de pagamento, flag editável
+  **Pessoal/Profissional** e totalizadores. Veja a seção 18.
+- A aba **Despesas de trabalho** consolida gastos corporativos, reembolsos e prestação de contas. Veja a
+  seção 19.
+- A aba **Holerite** mostra o último demonstrativo importado com receitas, descontos, leis
+  trabalhistas e indicadores. Veja a seção 17.
+
 > Todos os valores são recalculados a cada importação ou lançamento. Use o atalho **Cartão de crédito**
-> no topo para abrir o painel dedicado da fatura.
+> no topo para abrir o painel dedicado da fatura (ou a aba interna de mesmo nome).
 
 ---
 
@@ -228,9 +246,11 @@ A tabela abaixo dos gráficos lista todas as entradas e saídas do período, com
 1. Abra **Lançamentos** e clique em **Novo lançamento**.
 2. Escolha o tipo: receita, despesa, reembolso ou transferência.
 3. Preencha descrição, valor, data e categoria.
-4. Marque **Reembolsável** quando a despesa for corporativa.
-5. Se for parcelado, informe parcela atual e total.
-6. Salve.
+4. Escolha a **Forma de pagamento** (Pix, Crédito, Débito, Débito Automático, Boleto, TED/DOC, Folha,
+   Saque ou Outro) — opcional; importações preenchem automaticamente.
+5. Marque **Reembolsável** quando a despesa for corporativa (escopo **Profissional**).
+6. Se for parcelado, informe parcela atual e total.
+7. Salve.
 
 ### 5.2 Editar e excluir
 
@@ -274,7 +294,7 @@ parser e os metadados extraídos mudam conforme o tipo.
 | Tipo | O que é extraído |
 | --- | --- |
 | Extrato bancário | Saldos, limite e uso do cheque especial, entradas recorrentes e extras, Pix, débitos automáticos, seguros, assinaturas, juros de limite e IOF. |
-| Folha de pagamento / holerite | Salário base, adiantamentos, INSS, IRRF, consignados e a **Renda Líquida Real**. |
+| Folha de pagamento / holerite | Vencimentos e descontos detalhados com base legal, INSS/IRRF, adiantamento (transferência), PLR, férias/1/3/abono, FGTS informativo, bases, consignados, competência x data de pagamento e a **Renda Líquida Real**. |
 | Fatura de cartão de crédito | Compras à vista, parcelas `XX/YY`, saldo futuro comprometido, estornos compensados, limite/CET e compras parceladas das próximas faturas. |
 | Financiamento de veículo | Sistema PRICE/SAC, parcela, CET mensal e anual, parcelas pagas/restantes, saldo presente, saldo a prazo e economia na quitação. |
 | Financiamento imobiliário | Os mesmos campos do financiamento de veículo, com foco em saldo presente vs. a prazo. |
@@ -379,7 +399,12 @@ Ao confirmar a importação, o app atualiza automaticamente o que alimenta o Das
 
 - **Extrato:** saldo e limite da conta, além de seguros, assinaturas, débitos automáticos e doações
   recorrentes.
-- **Holerite:** receitas na categoria Salário e contrato de consignado, quando houver desconto.
+- **Holerite:** todas as rubricas de vencimento viram receitas na categoria Salário lançadas na data
+  de pagamento, os descontos viram despesas e o adiantamento quinzenal vira transferência (compensação).
+  Contratos de consignado são controlados por banco + hash do contrato: a folha de férias preserva os
+  contratos ativos e, quando uma nova folha mensal deixa de listar um contrato antigo, ele é marcado
+  como encerrado/refinanciado. TEDs salariais do extrato (adiantamento, líquido e 1ª parcela do 13º)
+  são conciliadas automaticamente como transferência para não duplicar receitas.
 - **Fatura:** dívida consolidada do cartão com fatura, parcelas futuras, limite e CET. Compras em
   duas colunas (como faturas Itaú) são separadas corretamente.
 - **Financiamento:** contrato com saldo presente, saldo a prazo, parcelas, PRICE/SAC e CET.
@@ -389,6 +414,45 @@ Ao confirmar a importação, o app atualiza automaticamente o que alimenta o Das
 
 Ao final, você vê um resumo com receitas, despesas, saldo atualizado, contratos e recorrências
 sincronizados, além do botão **Ver no Dashboard**.
+
+### 6.14 Holerite detalhado (definitivo x provisório)
+
+- O parser reconhece **Demonstrativo de Pagamento** e **Demonstrativo de Pagamento Provisório**,
+  inclusive PDFs com acentos corrompidos pelo ERP (mojibake), reparados no navegador.
+- **Competência x caixa:** a `REFERÊNCIA` (ex.: `31/janeiro/2027` → `01/2027`) é guardada como
+  competência; os lançamentos usam a `DATA DE PAGAMENTO` (ex.: `30/12/2026`).
+- **Rubricas:** vencimentos (`0010 Salário Base`, `1806 Adic Insalubridade Médio`, `0040 PLR`,
+  `2760 Férias`, `0590 1/3`, `2730 Abono Pecuniário`, `4780 1/3 Abono`) viram receitas; descontos
+  (`0240 eConsignado`, `3323 Assistência Médica`, `3540 Coparticipação`, `5500 IR Retido`,
+  `5560 INSS`, `5580 INSS Férias`, `7520 IR Férias`, `5610 Vale Refeitório`, `5616 Vale Alimentação`)
+  viram despesas; `2821 Adiant Quinzenal` vira transferência.
+- **BASE / OUTROS nunca é desconto:** bases de INSS/IR, INSS patronal/RAT e FGTS (`1300`, `1301`,
+  `1330`, `1331`) são exibidos apenas como indicadores informativos.
+- **Provisório → definitivo:** ao importar o definitivo da mesma competência e tipo (folha mensal ou
+  férias), o provisório é substituído automaticamente sem duplicar lançamentos. Um provisório
+  importado depois do definitivo é ignorado.
+- **Consignados:** o rodapé é lido como Banco + hash do contrato (o número completo nunca sai do
+  navegador). O `Valor devedor 0,00` significa apenas que a parcela do mês não deixou saldo em aberto
+  naquele mês — ele **nunca zera o saldo total de quitação**. Quando uma nova folha deixa de listar
+  contratos antigos (ex.: Banco 908 → Banco 341), eles são encerrados/refinanciados.
+- **Privacidade:** nome, matrícula, CNPJ do empregador, banco/agência/conta e contratos completos são
+  descartados localmente antes de qualquer envio.
+
+### 6.15 Forma de pagamento automática
+
+O campo `paymentMethod` é inferido por tipo de documento e descrição:
+
+| Origem | Forma de pagamento |
+| --- | --- |
+| Holerite | `PAYROLL` (Folha) |
+| Fatura de cartão | `CREDIT_CARD` (Crédito) |
+| Extrato/CSV/Excel/OFX com Pix | `PIX` |
+| Compra débito / cartão de débito | `DEBIT_CARD` |
+| Débito automático / recorrente | `AUTO_DEBIT` |
+| Boleto / pagamento de fatura | `BOLETO` |
+| TED / DOC / transferência | `TED_DOC` |
+| Saque / caixa eletrônico | `CASH` |
+| Demais lançamentos | `OTHER` |
 
 ---
 
@@ -716,6 +780,86 @@ Dashboard) mostra a fatura selecionada e o ciclo completo.
 
 > O ciclo é persistido por fatura; reimportar o mesmo documento atualiza a fatura existente sem
 > duplicar compras.
+
+---
+
+## 17. Holerite e descontos trabalhistas
+
+Abra **Dashboard → Holerite** (`/dashboard?view=payslip`) para ver o último holerite importado.
+
+### 17.1 Cards
+
+- **Salário bruto (vencimentos):** soma de todas as rubricas de vencimento da competência.
+- **Total de descontos:** inclui descontos legais e o adiantamento compensado, sem somar bases/FGTS.
+- **Salário líquido recebido:** valor líquido pago na data de caixa.
+- **FGTS depositado (8% — informativo):** depósito do mês + 13º (quando houver), com a base informada.
+- **Carga tributária efetiva (INSS + IRRF %):** percentual de INSS + IRRF sobre os vencimentos.
+- **Comprometimento consignável (% da margem legal):** percentual dos vencimentos comprometido com
+  consignado, barra de uso e margem legal de 35% disponível.
+
+### 17.2 Tabelas e base legal
+
+- **Receitas / Vencimentos** e **Descontos detalhados** listam código, descrição, quantidade (quando
+  houver), fundamentação legal e valor.
+- O texto de fundamentação segue as leis trabalhistas e tributárias brasileiras: INSS (Art. 195, II
+  da CF/88 e Lei nº 8.212/1991), IRRF (Lei nº 7.713/1988 e Decreto nº 9.580/2018), adiantamento
+  (Art. 462 da CLT), consignado (Lei nº 10.820/2003, margem de 35%), saúde/coparticipação (Art. 462
+  da CLT, Súmula 342 do TST e ANS), VR/VA/PAT (Lei nº 6.321/1976 e Art. 458, § 2º, III da CLT),
+  insalubridade (Arts. 189 e 192 da CLT e NR-15), férias/1/3/abono (Arts. 129, 142 e 143 da CLT e
+  Art. 7º, XVII da CF/88) e PLR (Art. 7º, XI da CF/88 e Lei nº 10.101/2000).
+- Os **indicadores informativos** mostram FGTS do mês e 13º, bases FGTS/13º/INSS/IR e os contratos de
+  consignado detectados (banco, hash do contrato, valores). Veja também a pré-visualização na tela
+  **Importar extrato** antes de enviar.
+
+> Um demonstrativo **provisório** exibe o selo laranja e um aviso; ao importar o **definitivo** da
+> mesma competência/tipo ele é substituído automaticamente, sem duplicar lançamentos.
+
+---
+
+## 18. Detalhamento de gastos por categoria
+
+No card **Gastos por categoria** do Dashboard:
+
+1. Clique em uma fatia do gráfico, na legenda ou no botão **Detalhar gastos**. O filtro de período
+   ativo é preservado.
+2. No diálogo, use as categorias no topo para filtrar ou escolher **Todas as categorias**.
+3. A tabela exibe **Data**, **Estabelecimento** (sanitizado), **Categoria**, **Forma de pagamento**
+   (`Pix`, `Crédito`, `Débito`, `Débito Automático`, `Boleto`, `TED/DOC`, `Folha`, `Saque`), a flag
+   editável **Pessoal/Profissional** e o **Valor**.
+4. Clique na flag para alternar instantaneamente entre **Pessoal** e **Profissional**. Marque
+   **Memorizar regra para este estabelecimento** antes de alternar para gravar a regra em
+   `MerchantRule` e aplicar automaticamente nos próximos lançamentos do mesmo estabelecimento.
+5. Os totalizadores no topo e no rodapé mostram **Subtotal Pessoal**, **Subtotal Profissional** e
+   **Total da Categoria**, com `Pessoal + Profissional = Total` batendo centavo a centavo com o valor
+   da categoria no gráfico.
+
+---
+
+## 19. Despesas de trabalho e prestação de contas
+
+Abra **Dashboard → Despesas de trabalho** (`/dashboard?view=work`). A aba é sincronizada com os
+filtros de período superiores.
+
+### 19.1 Cards e gráficos
+
+- **Total de despesas de trabalho no período** (lançamentos marcados como `Profissional`).
+- **A receber (pendentes)** e **Já reembolsado (cofre)** com o saldo do cofre blindado.
+- **% sobre os gastos totais** do período.
+- Gráficos por **categoria** e por **forma de pagamento**.
+
+### 19.2 Tabela e ações
+
+- A tabela lista data, estabelecimento, categoria, forma de pagamento, flag **Profissional** (clique
+  para reclassificar como **Pessoal**), status do reembolso com botão **Confirmar recebimento** e
+  valor.
+- **Confirmar recebimento** marca a despesa como recebida e credita o valor no cofre blindado.
+- **Vincular Reembolso Recebido** abre um diálogo para escolher um crédito do empregador identificado
+  no extrato (Pix/TED que não seja folha de pagamento) e uma ou mais despesas pendentes cujo total não
+  exceda o crédito disponível; ao confirmar, as despesas recebem baixa e o valor é creditado no cofre.
+- **Exportar Relatório de Reembolso (CSV/PDF)** gera um relatório **anonimizado** (sem nome, e-mail,
+  CPF, conta ou identificadores pessoais) para prestação de contas na empresa: baixe o CSV ou gere a
+  versão PDF para impressão/salvar como PDF. O relatório inclui data, estabelecimento, categoria,
+  forma de pagamento, status, valor e totalizadores (Total, Pendente, Recebido).
 
 ---
 

@@ -35,6 +35,93 @@ export type DocumentLayout = {
 type Row = { y: number; items: PdfTextItem[] };
 
 const DEFAULT_TOLERANCE = 3;
+
+// ---------------------------------------------------------------------------
+// Reparo de mojibake CP437/CP850 → UTF-8
+// ---------------------------------------------------------------------------
+// Holerites gerados por ERPs antigos codificam os bytes UTF-8 dos acentos como
+// se fossem caracteres CP850/CP437 ("Sal├írio" → "Salário", "REFER├èNCIA" →
+// "REFERÊNCIA", "M├®dio" → "Médio"). A tabela inversa reconstrói os bytes e
+// tenta decodificá-los como UTF-8 estrito, mantendo o texto original quando
+// não há sequência válida.
+
+const CP437_HIGH_ROWS = [
+  "ÇüéâäàåçêëèïîìÄÅ", // 80–8F
+  "ÉæÆôöòûùÿÖÜ¢£¥₧ƒ", // 90–9F
+  "áíóúñÑªº¿⌐¬½¼¡«»", // A0–AF
+  "░▒▓│┤╡╢╖╕╣║╗╝╜╛┐", // B0–BF
+  "└┴┬├─┼╞╟╚╔╩╦╠═╬╧", // C0–CF
+  "╨╤╥╙╘╒╓╫╪┘┌█▄▌▐▀", // D0–DF
+  "αßΓπΣσµτΦΘΩδ∞φε∩", // E0–EF
+  "≡±≥≤⌠⌡÷≈°∙·√ⁿ²■\u00a0", // F0–FF
+];
+
+// Variantes exclusivas do CP850 para os mesmos bytes.
+const CP850_OVERRIDES: Record<string, number> = {
+  "®": 0xa9,
+  "ø": 0x9b,
+  "Ø": 0x9d,
+  "×": 0x9e,
+  "Á": 0xb5,
+  "Â": 0xb6,
+  "À": 0xb7,
+  "©": 0xb8,
+};
+
+const CP_MOJIBAKE_BYTES: Record<string, number> = (() => {
+  const map: Record<string, number> = {};
+  CP437_HIGH_ROWS.forEach((row, rowIndex) => {
+    const chars = Array.from(row);
+    chars.forEach((char, index) => {
+      if (!(char in map)) map[char] = 0x80 + rowIndex * 16 + index;
+    });
+  });
+  for (const [char, byte] of Object.entries(CP850_OVERRIDES)) {
+    if (!(char in map)) map[char] = byte;
+  }
+  return map;
+})();
+
+function tryDecodeUtf8(bytes: number[]): string | null {
+  if (bytes.length < 2) return null;
+  try {
+    const decoded = new TextDecoder("utf-8", { fatal: true }).decode(new Uint8Array(bytes));
+    // Só aceita quando realmente há caracteres multibyte decodificados.
+    if (/[^\x00-\x7F]/.test(decoded)) return decoded;
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+/** Repara acentos corrompidos por CP437/CP850 (idempotente em texto normal). */
+export function repairMojibake(input: string): string {
+  if (!input) return input;
+  const chars = Array.from(input);
+  let output = "";
+  let index = 0;
+  while (index < chars.length) {
+    const byte = CP_MOJIBAKE_BYTES[chars[index]];
+    if (byte === undefined) {
+      output += chars[index];
+      index += 1;
+      continue;
+    }
+    const bytes: number[] = [];
+    let end = index;
+    while (end < chars.length) {
+      const next = CP_MOJIBAKE_BYTES[chars[end]];
+      if (next === undefined) break;
+      bytes.push(next);
+      end += 1;
+    }
+    const segment = chars.slice(index, end).join("");
+    const decoded = tryDecodeUtf8(bytes);
+    output += decoded !== null && decoded !== segment ? decoded : segment;
+    index = end;
+  }
+  return output;
+}
 const DATE_START = /^\s*\d{1,2}[/.-]\d{1,2}(?:[/.-]\d{2,4})?\b/;
 
 function hasLetter(value: string) {

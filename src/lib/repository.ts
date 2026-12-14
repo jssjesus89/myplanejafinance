@@ -12,6 +12,9 @@ import {
   resolveBankPeriod,
   summarizeTransactions,
 } from "@/lib/finance/periods";
+import { getLaborLawForRubric, payslipDeductionCategorySlug } from "@/lib/finance/labor-law";
+import { normalizePaymentMethod } from "@/lib/finance/payment-method";
+import { sanitizeDescription } from "@/lib/sanitizer";
 import { env } from "@/lib/env";
 import { clearExpiredLock, isLockActive, nextFailureState } from "@/lib/auth/login-lock";
 import { generateRecoveryCodes, hashRecoveryCode } from "@/lib/auth/recovery";
@@ -36,11 +39,18 @@ import type {
   Investment,
   InvestmentKind,
   MonthlySnapshot,
+  PaymentMethod,
+  Payslip,
+  PayslipItem,
+  PayslipItemKind,
+  PayslipKind,
+  PayslipLoan,
   RecurringExpense,
   ReimbursementStatus,
   Transaction,
   TransactionType,
 } from "@/lib/types";
+import type { PayslipLoanItem, PayslipMetadata, PayslipRubricItem } from "@/lib/import/types";
 import { normalizeText, monthKey } from "@/lib/utils";
 
 export const isDemoMode = () => env.demoMode;
@@ -123,8 +133,9 @@ function mapTransaction(tx: any): Transaction {
     installmentCurrent: tx.installmentCurrent ?? null,
     installmentTotal: tx.installmentTotal ?? null,
     source: tx.source ?? "MANUAL",
-    paymentMethod: tx.paymentMethod ?? null,
+    paymentMethod: normalizePaymentMethod(tx.paymentMethod),
     statementId: tx.statementId ?? null,
+    payslipId: tx.payslipId ?? null,
     city: tx.city ?? null,
     notes: tx.notesEncrypted ? decryptSensitive(tx.notesEncrypted) : tx.notes ?? null,
     createdAt: iso(tx.createdAt) ?? new Date().toISOString(),
@@ -148,6 +159,7 @@ function mapDebt(debt: any): Debt {
     amortizationSystem: debt.amortizationSystem ?? null,
     cetMonthly: debt.cetMonthly == null ? null : n(debt.cetMonthly),
     cetAnnual: debt.cetAnnual == null ? null : n(debt.cetAnnual),
+    externalRef: debt.externalRef ?? null,
   };
 }
 
@@ -165,6 +177,8 @@ export type DebtInput = {
   amortizationSystem?: "PRICE" | "SAC" | null;
   cetMonthly?: number | null;
   cetAnnual?: number | null;
+  externalRef?: string | null;
+  isActive?: boolean;
 };
 
 export async function createDebt(userId: string, input: DebtInput): Promise<Debt> {
@@ -182,10 +196,11 @@ export async function createDebt(userId: string, input: DebtInput): Promise<Debt
       totalInstallments: input.totalInstallments ?? null,
       paidInstallments: input.paidInstallments ?? 0,
       creditLimit: input.creditLimit ?? null,
-      isActive: true,
+      isActive: input.isActive ?? true,
       amortizationSystem: input.amortizationSystem ?? null,
       cetMonthly: input.cetMonthly ?? null,
       cetAnnual: input.cetAnnual ?? null,
+      externalRef: input.externalRef ?? null,
     };
     state.debts.unshift(debt);
     return { ...debt };
@@ -207,6 +222,8 @@ export async function createDebt(userId: string, input: DebtInput): Promise<Debt
       amortizationSystem: input.amortizationSystem ?? null,
       cetMonthly: input.cetMonthly ?? null,
       cetAnnual: input.cetAnnual ?? null,
+      externalRef: input.externalRef ?? null,
+      isActive: input.isActive ?? true,
     },
   });
   return mapDebt(row);
@@ -235,6 +252,8 @@ export async function updateDebt(
     if (input.amortizationSystem !== undefined) debt.amortizationSystem = input.amortizationSystem;
     if (input.cetMonthly !== undefined) debt.cetMonthly = input.cetMonthly;
     if (input.cetAnnual !== undefined) debt.cetAnnual = input.cetAnnual;
+    if (input.externalRef !== undefined) debt.externalRef = input.externalRef;
+    if (input.isActive !== undefined) debt.isActive = input.isActive;
     return { ...debt };
   }
 
@@ -252,6 +271,8 @@ export async function updateDebt(
   if (input.amortizationSystem !== undefined) data.amortizationSystem = input.amortizationSystem;
   if (input.cetMonthly !== undefined) data.cetMonthly = input.cetMonthly;
   if (input.cetAnnual !== undefined) data.cetAnnual = input.cetAnnual;
+  if (input.externalRef !== undefined) data.externalRef = input.externalRef;
+  if (input.isActive !== undefined) data.isActive = input.isActive;
 
   const row = await db().debt.update({ where: { id, userId }, data });
   return mapDebt(row);
@@ -949,8 +970,9 @@ export type TransactionInput = {
   installmentCurrent?: number | null;
   installmentTotal?: number | null;
   source?: ImportSource;
-  paymentMethod?: string | null;
+  paymentMethod?: PaymentMethod | null;
   statementId?: string | null;
+  payslipId?: string | null;
   city?: string | null;
   notes?: string | null;
 };
@@ -974,8 +996,9 @@ export async function createTransaction(userId: string, input: TransactionInput)
       installmentCurrent: input.installmentCurrent ?? null,
       installmentTotal: input.installmentTotal ?? null,
       source: input.source ?? "MANUAL",
-      paymentMethod: input.paymentMethod ?? null,
+      paymentMethod: normalizePaymentMethod(input.paymentMethod),
       statementId: input.statementId ?? null,
+      payslipId: input.payslipId ?? null,
       city: input.city ?? null,
       notes: input.notes ?? null,
       createdAt: new Date().toISOString(),
@@ -997,8 +1020,9 @@ export async function createTransaction(userId: string, input: TransactionInput)
       installmentCurrent: input.installmentCurrent ?? null,
       installmentTotal: input.installmentTotal ?? null,
       source: (input.source ?? "MANUAL") as any,
-      paymentMethod: input.paymentMethod ?? null,
+      paymentMethod: (normalizePaymentMethod(input.paymentMethod) ?? null) as any,
       statementId: input.statementId ?? null,
+      payslipId: input.payslipId ?? null,
       city: input.city ?? null,
       notesEncrypted: input.notes ? encryptSensitive(input.notes) : null,
     },
@@ -1024,8 +1048,10 @@ export async function updateTransaction(
       tx.categoryId = input.categoryId;
       tx.category = state.categories.find((c) => c.id === input.categoryId) ?? null;
     }
+    if (input.type !== undefined) tx.type = input.type;
     if (input.isReimbursable !== undefined) tx.isReimbursable = input.isReimbursable;
     if (input.reimbursementStatus !== undefined) tx.reimbursementStatus = input.reimbursementStatus;
+    if (input.paymentMethod !== undefined) tx.paymentMethod = normalizePaymentMethod(input.paymentMethod);
     if (input.notes !== undefined) tx.notes = input.notes;
     return { ...tx };
   }
@@ -1038,6 +1064,9 @@ export async function updateTransaction(
   if (input.isReimbursable !== undefined) data.isReimbursable = input.isReimbursable;
   if (input.reimbursementStatus !== undefined) data.reimbursementStatus = input.reimbursementStatus as any;
   if (input.type !== undefined) data.type = input.type as any;
+  if (input.paymentMethod !== undefined) {
+    data.paymentMethod = normalizePaymentMethod(input.paymentMethod) as any;
+  }
   if (input.notes !== undefined) data.notesEncrypted = input.notes ? encryptSensitive(input.notes) : null;
   const row = await db().transaction.update({
     where: { id, userId },
@@ -1267,6 +1296,735 @@ export async function getCreditCardStatementTransactions(
   return rows.map(mapTransaction);
 }
 
+// ---------------------------------------------------------------------------
+// Holerites: persistência, substituição provisório → definitivo, consignados
+// e reconciliação com TEDs salariais do extrato.
+// ---------------------------------------------------------------------------
+
+function mapPayslipItem(row: any): PayslipItem {
+  return {
+    code: row.code,
+    description: row.description,
+    amount: n(row.amount),
+    quantity: row.quantity == null ? null : n(row.quantity),
+    kind: row.kind as PayslipItemKind,
+  };
+}
+
+function mapPayslipLoan(row: any): PayslipLoan {
+  return {
+    bank: row.bank,
+    contractRef: row.contractRef,
+    totalAmount: n(row.totalAmount),
+    discountedAmount: n(row.discountedAmount),
+    outstandingReported: n(row.outstandingReported),
+  };
+}
+
+function mapPayslip(row: any): Payslip {
+  const items: PayslipItem[] = Array.isArray(row.items)
+    ? row.items
+        .slice()
+        .sort((a: any, b: any) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0))
+        .map(mapPayslipItem)
+    : [];
+  const loans: PayslipLoan[] = Array.isArray(row.loans) ? row.loans.map(mapPayslipLoan) : [];
+  return {
+    id: row.id,
+    referenceMonth: row.referenceMonth,
+    referenceLabel: row.referenceLabel ?? null,
+    kind: (row.kind ?? "MONTHLY") as PayslipKind,
+    isProvisional: Boolean(row.isProvisional),
+    payDate: iso(row.payDate) ?? new Date().toISOString(),
+    grossTotal: n(row.grossTotal),
+    deductionsTotal: n(row.deductionsTotal),
+    netTotal: n(row.netTotal),
+    fgtsMonth: row.fgtsMonth == null ? null : n(row.fgtsMonth),
+    fgts13: row.fgts13 == null ? null : n(row.fgts13),
+    fgtsBase: row.fgtsBase == null ? null : n(row.fgtsBase),
+    fgts13Base: row.fgts13Base == null ? null : n(row.fgts13Base),
+    inssBase: row.inssBase == null ? null : n(row.inssBase),
+    irBase: row.irBase == null ? null : n(row.irBase),
+    inssTotal: row.inssTotal == null ? null : n(row.inssTotal),
+    irrfTotal: row.irrfTotal == null ? null : n(row.irrfTotal),
+    consignadoTotal: row.consignadoTotal == null ? null : n(row.consignadoTotal),
+    items,
+    loans,
+    createdAt: iso(row.createdAt) ?? new Date().toISOString(),
+  };
+}
+
+function sortPayslips(list: Payslip[]): Payslip[] {
+  return list
+    .slice()
+    .sort(
+      (a, b) =>
+        b.payDate.localeCompare(a.payDate) ||
+        b.referenceMonth.localeCompare(a.referenceMonth) ||
+        b.createdAt.localeCompare(a.createdAt),
+    )
+    .map((payslip) => ({
+      ...payslip,
+      items: payslip.items.map((item) => ({ ...item })),
+      loans: payslip.loans.map((loan) => ({ ...loan })),
+    }));
+}
+
+export async function getPayslips(userId: string, limit = 24): Promise<Payslip[]> {
+  if (isDemoMode()) {
+    const state = await getDemoState();
+    return sortPayslips(state.payslips).slice(0, limit);
+  }
+  const rows = await db().payslip.findMany({
+    where: { userId },
+    include: { items: true, loans: true },
+    orderBy: [{ payDate: "desc" }, { referenceMonth: "desc" }, { createdAt: "desc" }],
+    take: limit,
+  });
+  return rows.map(mapPayslip);
+}
+
+export async function getLatestPayslip(userId: string): Promise<Payslip | null> {
+  const list = await getPayslips(userId, 1);
+  return list[0] ?? null;
+}
+
+export type PayslipImportInput = {
+  metadata: PayslipMetadata;
+  source: ImportSource;
+};
+
+export type PayslipImportResult = {
+  payslipId: string | null;
+  replacedProvisional: boolean;
+  keptDefinitive: boolean;
+  imported: number;
+  incomeImported: number;
+  expenseImported: number;
+  transferImported: number;
+  skipped: number;
+  loansCreated: number;
+  loansUpdated: number;
+  loansClosed: number;
+  bankReconciled: number;
+};
+
+type PayslipPlan = {
+  referenceMonth: string;
+  referenceLabel: string;
+  kind: PayslipKind;
+  isProvisional: boolean;
+  payDate: string;
+  grossTotal: number;
+  deductionsTotal: number;
+  netTotal: number;
+  fgtsMonth: number | null;
+  fgts13: number | null;
+  fgtsBase: number | null;
+  fgts13Base: number | null;
+  inssBase: number | null;
+  irBase: number | null;
+  inssTotal: number | null;
+  irrfTotal: number | null;
+  consignadoTotal: number | null;
+  source: ImportSource;
+  items: PayslipRubricItem[];
+  loans: PayslipLoanItem[];
+  reconcileLoans: boolean;
+  transactions: Array<{
+    type: TransactionType;
+    description: string;
+    amount: number;
+    categorySlug: string | null;
+  }>;
+};
+
+function buildPayslipPlan(input: PayslipImportInput): PayslipPlan {
+  const meta = input.metadata;
+  const items = (meta.items ?? [])
+    .filter((item) => item.kind !== "INFO")
+    .map((item) => {
+      const sanitized = sanitizeDescription(item.description, { transactionContext: false }).text;
+      return {
+        code: item.code,
+        description: (sanitized || item.description).slice(0, 80),
+        amount: round2(item.amount),
+        quantity: item.quantity ?? null,
+        kind: item.kind,
+      } satisfies PayslipRubricItem;
+    });
+
+  const loans: PayslipLoanItem[] = (meta.loans ?? []).map((loan) => ({
+    bank: loan.bank,
+    contractRef: loan.contractRef,
+    totalAmount: round2(loan.totalAmount),
+    discountedAmount: round2(loan.discountedAmount),
+    outstandingReported: round2(loan.outstandingReported),
+  }));
+
+  const kind: PayslipKind = meta.kind === "VACATION" ? "VACATION" : "MONTHLY";
+  const payDate =
+    meta.payDate && /^\d{4}-\d{2}-\d{2}$/.test(meta.payDate)
+      ? meta.payDate
+      : new Date().toISOString().slice(0, 10);
+  const referenceMonth =
+    meta.referenceMonth && /^\d{4}-\d{2}$/.test(meta.referenceMonth)
+      ? meta.referenceMonth
+      : payDate.slice(0, 7);
+  const referenceLabel =
+    meta.referenceLabel ?? `${referenceMonth.slice(5, 7)}/${referenceMonth.slice(0, 4)}`;
+
+  const earnings = items.filter((item) => item.kind === "EARNING");
+  const deductions = items.filter((item) => item.kind === "DEDUCTION");
+  const transfers = items.filter((item) => item.kind === "TRANSFER");
+
+  const grossTotal = round2(
+    meta.grossTotal ?? earnings.reduce((acc, item) => acc + item.amount, 0),
+  );
+  const deductionsTotal = round2(
+    meta.deductionsTotal ??
+      deductions.reduce((acc, item) => acc + item.amount, 0) +
+        transfers.reduce((acc, item) => acc + item.amount, 0),
+  );
+  const netTotal = round2(meta.netTotal ?? grossTotal - deductionsTotal);
+
+  const transactions: PayslipPlan["transactions"] = items.map((item) => {
+    const description = `${item.code} ${item.description}`.slice(0, 120);
+    if (item.kind === "EARNING") {
+      return { type: "INCOME" as const, description, amount: item.amount, categorySlug: "salario" };
+    }
+    if (item.kind === "TRANSFER") {
+      return { type: "TRANSFER" as const, description, amount: item.amount, categorySlug: null };
+    }
+    return {
+      type: "EXPENSE" as const,
+      description,
+      amount: item.amount,
+      categorySlug: payslipDeductionCategorySlug(item),
+    };
+  });
+
+  return {
+    referenceMonth,
+    referenceLabel,
+    kind,
+    isProvisional: Boolean(meta.isProvisional),
+    payDate,
+    grossTotal,
+    deductionsTotal,
+    netTotal,
+    fgtsMonth: meta.fgtsMonth == null ? null : round2(meta.fgtsMonth),
+    fgts13: meta.fgts13 == null ? null : round2(meta.fgts13),
+    fgtsBase: meta.fgtsBase == null ? null : round2(meta.fgtsBase),
+    fgts13Base: meta.fgts13Base == null ? null : round2(meta.fgts13Base),
+    inssBase: meta.inssBase == null ? null : round2(meta.inssBase),
+    irBase: meta.irBase == null ? null : round2(meta.irBase),
+    inssTotal: meta.inssTotal == null ? null : round2(meta.inssTotal),
+    irrfTotal: meta.irrfTotal == null ? null : round2(meta.irrfTotal),
+    consignadoTotal: meta.consignadoTotal == null ? null : round2(meta.consignadoTotal),
+    source: input.source,
+    items,
+    loans,
+    reconcileLoans: kind === "MONTHLY" && (meta.loans !== undefined || meta.consignadoTotal !== undefined),
+    transactions,
+  };
+}
+
+function payslipData(plan: PayslipPlan) {
+  return {
+    referenceLabel: plan.referenceLabel,
+    isProvisional: plan.isProvisional,
+    payDate: new Date(`${plan.payDate}T12:00:00`),
+    grossTotal: plan.grossTotal,
+    deductionsTotal: plan.deductionsTotal,
+    netTotal: plan.netTotal,
+    fgtsMonth: plan.fgtsMonth,
+    fgts13: plan.fgts13,
+    fgtsBase: plan.fgtsBase,
+    fgts13Base: plan.fgts13Base,
+    inssBase: plan.inssBase,
+    irBase: plan.irBase,
+    inssTotal: plan.inssTotal,
+    irrfTotal: plan.irrfTotal,
+    consignadoTotal: plan.consignadoTotal,
+  };
+}
+
+function consignadoEstimateValues(discountedAmount: number) {
+  const estimate = round2(discountedAmount * 12);
+  return {
+    outstandingBalance: estimate,
+    payoffBalance: estimate,
+    onTimeBalance: estimate,
+    monthlyRate: 0.02,
+    totalInstallments: 12,
+    paidInstallments: 0,
+    cetMonthly: 0.02,
+    cetAnnual: Number((Math.pow(1.02, 12) - 1).toFixed(6)),
+  };
+}
+
+/**
+ * Persiste o holerite estruturado (itens, loans, transações e dívidas de
+ * consignado). Um definitivo substitui o provisório da mesma competência/tipo
+ * sem duplicar lançamentos; um provisório nunca sobrescreve um definitivo.
+ */
+export async function importPayslip(
+  userId: string,
+  input: PayslipImportInput,
+): Promise<PayslipImportResult> {
+  const plan = buildPayslipPlan(input);
+  const baseResult: PayslipImportResult = {
+    payslipId: null,
+    replacedProvisional: false,
+    keptDefinitive: false,
+    imported: 0,
+    incomeImported: 0,
+    expenseImported: 0,
+    transferImported: 0,
+    skipped: 0,
+    loansCreated: 0,
+    loansUpdated: 0,
+    loansClosed: 0,
+    bankReconciled: 0,
+  };
+
+  if (isDemoMode()) {
+    const state = await getDemoState();
+    if (!state.users.some((user) => user.id === userId)) {
+      throw new Error("Conta não encontrada.");
+    }
+    const existing = state.payslips.find(
+      (payslip) =>
+        payslip.referenceMonth === plan.referenceMonth && payslip.kind === plan.kind,
+    );
+    if (existing && !existing.isProvisional && plan.isProvisional) {
+      return {
+        ...baseResult,
+        payslipId: existing.id,
+        keptDefinitive: true,
+        skipped: plan.transactions.length,
+      };
+    }
+
+    const now = new Date().toISOString();
+    const replacedProvisional = Boolean(existing && existing.isProvisional && !plan.isProvisional);
+    const payslipId = existing?.id ?? `payslip-${randomUUID()}`;
+    const items: PayslipItem[] = plan.items.map((item) => ({
+      code: item.code,
+      description: item.description,
+      amount: item.amount,
+      quantity: item.quantity ?? null,
+      kind: item.kind,
+    }));
+    const loans: PayslipLoan[] = plan.loans.map((loan) => ({ ...loan }));
+    const record: Payslip = {
+      id: payslipId,
+      referenceMonth: plan.referenceMonth,
+      referenceLabel: plan.referenceLabel,
+      kind: plan.kind,
+      isProvisional: plan.isProvisional,
+      payDate: `${plan.payDate}T12:00:00.000Z`,
+      grossTotal: plan.grossTotal,
+      deductionsTotal: plan.deductionsTotal,
+      netTotal: plan.netTotal,
+      fgtsMonth: plan.fgtsMonth,
+      fgts13: plan.fgts13,
+      fgtsBase: plan.fgtsBase,
+      fgts13Base: plan.fgts13Base,
+      inssBase: plan.inssBase,
+      irBase: plan.irBase,
+      inssTotal: plan.inssTotal,
+      irrfTotal: plan.irrfTotal,
+      consignadoTotal: plan.consignadoTotal,
+      items,
+      loans,
+      createdAt: existing?.createdAt ?? now,
+    };
+
+    if (existing) {
+      state.transactions = state.transactions.filter((tx) => tx.payslipId !== existing.id);
+      const index = state.payslips.findIndex((payslip) => payslip.id === existing.id);
+      if (index >= 0) state.payslips[index] = record;
+      else state.payslips.push(record);
+    } else {
+      state.payslips.push(record);
+    }
+
+    const categoryBySlug = new Map(state.categories.map((category) => [category.slug, category]));
+    let incomeImported = 0;
+    let expenseImported = 0;
+    let transferImported = 0;
+    for (const row of plan.transactions) {
+      const category =
+        row.type === "INCOME"
+          ? categoryBySlug.get("salario") ?? null
+          : row.categorySlug
+            ? categoryBySlug.get(row.categorySlug) ?? categoryBySlug.get("compras-outros") ?? null
+            : null;
+      const tx: Transaction = {
+        id: `txn-${randomUUID()}`,
+        type: row.type,
+        description: row.description,
+        merchant: null,
+        amount: row.amount,
+        occurredAt: `${plan.payDate}T12:00:00.000Z`,
+        categoryId: category?.id ?? null,
+        category,
+        isReimbursable: false,
+        reimbursementStatus: "NONE",
+        installmentCurrent: null,
+        installmentTotal: null,
+        source: plan.source,
+        paymentMethod: "PAYROLL",
+        statementId: null,
+        payslipId,
+        city: null,
+        notes: null,
+        createdAt: now,
+      };
+      state.transactions.unshift(tx);
+      if (row.type === "INCOME") incomeImported += 1;
+      else if (row.type === "EXPENSE") expenseImported += 1;
+      else if (row.type === "TRANSFER") transferImported += 1;
+    }
+
+    let loansCreated = 0;
+    let loansUpdated = 0;
+    let loansClosed = 0;
+    const activeLoans = state.debts.filter((debt) => debt.isActive && debt.kind === "PAYROLL_LOAN");
+    const matched = new Set<string>();
+    for (const loan of plan.loans) {
+      let existingDebt = activeLoans.find(
+        (debt) => debt.externalRef === loan.contractRef && !matched.has(debt.id),
+      );
+      if (!existingDebt) {
+        existingDebt = activeLoans.find(
+          (debt) =>
+            !debt.externalRef &&
+            !matched.has(debt.id) &&
+            (debt.name.includes(loan.bank) ||
+              Math.abs((debt.installmentAmount ?? 0) - loan.discountedAmount) < 0.02),
+        );
+      }
+      if (existingDebt) {
+        matched.add(existingDebt.id);
+        existingDebt.installmentAmount = loan.discountedAmount;
+        existingDebt.externalRef = loan.contractRef;
+        existingDebt.isActive = true;
+        loansUpdated += 1;
+      } else {
+        const debt: Debt = {
+          id: `debt-${randomUUID()}`,
+          name: `Empréstimo consignado (Banco ${loan.bank})`,
+          kind: "PAYROLL_LOAN",
+          ...consignadoEstimateValues(loan.discountedAmount),
+          installmentAmount: loan.discountedAmount,
+          creditLimit: null,
+          isActive: true,
+          amortizationSystem: null,
+          externalRef: loan.contractRef,
+        };
+        state.debts.push(debt);
+        matched.add(debt.id);
+        loansCreated += 1;
+      }
+    }
+    if (plan.reconcileLoans) {
+      for (const debt of activeLoans) {
+        if (matched.has(debt.id)) continue;
+        debt.isActive = false;
+        loansClosed += 1;
+      }
+    }
+
+    return {
+      ...baseResult,
+      payslipId,
+      replacedProvisional,
+      imported: plan.transactions.length,
+      incomeImported,
+      expenseImported,
+      transferImported,
+      loansCreated,
+      loansUpdated,
+      loansClosed,
+    };
+  }
+
+  return db().$transaction(async (tx) => {
+    const categories = await tx.category.findMany({ where: { userId } });
+    const bySlug = new Map(categories.map((category: any) => [category.slug as string, category.id as string]));
+    const existing = await tx.payslip.findUnique({
+      where: {
+        userId_referenceMonth_kind: {
+          userId,
+          referenceMonth: plan.referenceMonth,
+          kind: plan.kind,
+        },
+      },
+    });
+
+    if (existing && !existing.isProvisional && plan.isProvisional) {
+      return {
+        ...baseResult,
+        payslipId: existing.id,
+        keptDefinitive: true,
+        skipped: plan.transactions.length,
+      };
+    }
+
+    const replacedProvisional = Boolean(existing && existing.isProvisional && !plan.isProvisional);
+    const data = payslipData(plan);
+    let payslipId: string;
+    if (existing) {
+      await tx.transaction.deleteMany({ where: { userId, payslipId: existing.id } });
+      await tx.payslipItem.deleteMany({ where: { payslipId: existing.id } });
+      await tx.payslipLoan.deleteMany({ where: { payslipId: existing.id } });
+      await tx.payslip.update({ where: { id: existing.id }, data });
+      payslipId = existing.id;
+    } else {
+      const created = await tx.payslip.create({
+        data: {
+          userId,
+          referenceMonth: plan.referenceMonth,
+          kind: plan.kind,
+          ...data,
+        },
+      });
+      payslipId = created.id;
+    }
+
+    if (plan.items.length > 0) {
+      await tx.payslipItem.createMany({
+        data: plan.items.map((item, index) => ({
+          payslipId,
+          code: item.code,
+          description: item.description,
+          amount: item.amount,
+          quantity: item.quantity ?? null,
+          kind: item.kind as any,
+          sortOrder: index,
+        })),
+      });
+    }
+    if (plan.loans.length > 0) {
+      await tx.payslipLoan.createMany({
+        data: plan.loans.map((loan) => ({
+          payslipId,
+          bank: loan.bank,
+          contractRef: loan.contractRef,
+          totalAmount: loan.totalAmount,
+          discountedAmount: loan.discountedAmount,
+          outstandingReported: loan.outstandingReported,
+        })),
+      });
+    }
+
+    let incomeImported = 0;
+    let expenseImported = 0;
+    let transferImported = 0;
+    for (const row of plan.transactions) {
+      const categoryId =
+        row.type === "INCOME"
+          ? bySlug.get("salario") ?? null
+          : row.categorySlug
+            ? bySlug.get(row.categorySlug) ?? bySlug.get("compras-outros") ?? null
+            : null;
+      await tx.transaction.create({
+        data: {
+          userId,
+          type: row.type as any,
+          description: row.description,
+          merchant: null,
+          amount: row.amount,
+          occurredAt: new Date(`${plan.payDate}T12:00:00`),
+          categoryId,
+          isReimbursable: false,
+          reimbursementStatus: "NONE",
+          installmentCurrent: null,
+          installmentTotal: null,
+          source: plan.source as any,
+          paymentMethod: "PAYROLL" as any,
+          payslipId,
+          city: null,
+        },
+      });
+      if (row.type === "INCOME") incomeImported += 1;
+      else if (row.type === "EXPENSE") expenseImported += 1;
+      else if (row.type === "TRANSFER") transferImported += 1;
+    }
+
+    let loansCreated = 0;
+    let loansUpdated = 0;
+    let loansClosed = 0;
+    const activeLoans = await tx.debt.findMany({
+      where: { userId, kind: "PAYROLL_LOAN", isActive: true },
+    });
+    const matched = new Set<string>();
+    for (const loan of plan.loans) {
+      let existingDebt = activeLoans.find(
+        (debt: any) => debt.externalRef === loan.contractRef && !matched.has(debt.id),
+      );
+      if (!existingDebt) {
+        existingDebt = activeLoans.find(
+          (debt: any) =>
+            !debt.externalRef &&
+            !matched.has(debt.id) &&
+            (String(debt.name ?? "").includes(loan.bank) ||
+              Math.abs(Number(debt.installmentAmount ?? 0) - loan.discountedAmount) < 0.02),
+        );
+      }
+      if (existingDebt) {
+        matched.add(existingDebt.id);
+        await tx.debt.update({
+          where: { id: existingDebt.id },
+          data: {
+            installmentAmount: loan.discountedAmount,
+            externalRef: loan.contractRef,
+            isActive: true,
+          },
+        });
+        loansUpdated += 1;
+      } else {
+        const createdDebt = await tx.debt.create({
+          data: {
+            userId,
+            name: `Empréstimo consignado (Banco ${loan.bank})`,
+            kind: "PAYROLL_LOAN" as any,
+            ...consignadoEstimateValues(loan.discountedAmount),
+            installmentAmount: loan.discountedAmount,
+            externalRef: loan.contractRef,
+            isActive: true,
+          },
+        });
+        matched.add(createdDebt.id);
+        loansCreated += 1;
+      }
+    }
+    if (plan.reconcileLoans) {
+      for (const debt of activeLoans) {
+        if (matched.has(debt.id)) continue;
+        await tx.debt.update({ where: { id: debt.id }, data: { isActive: false } });
+        loansClosed += 1;
+      }
+    }
+
+    return {
+      ...baseResult,
+      payslipId,
+      replacedProvisional,
+      imported: plan.transactions.length,
+      incomeImported,
+      expenseImported,
+      transferImported,
+      loansCreated,
+      loansUpdated,
+      loansClosed,
+    };
+  });
+}
+
+const SALARY_CREDIT_HINTS = /\b(ted|doc|pix|transferencia|salario|remuneracao|folha|adiantamento|decimo|13|ferias)\b/;
+
+function payslipReconcileTargets(payslip: Payslip): number[] {
+  const targets: number[] = [];
+  const advance = round2(
+    payslip.items
+      .filter((item) => item.kind === "TRANSFER")
+      .reduce((acc, item) => acc + item.amount, 0),
+  );
+  if (advance > 0) targets.push(advance);
+  if (payslip.netTotal > 0 && !targets.includes(round2(payslip.netTotal))) {
+    targets.push(round2(payslip.netTotal));
+  }
+  if (
+    payslip.fgts13Base &&
+    payslip.fgts13Base > 0 &&
+    !targets.includes(round2(payslip.fgts13Base))
+  ) {
+    targets.push(round2(payslip.fgts13Base));
+  }
+  return targets;
+}
+
+function isSalaryTEDCandidate(transaction: Transaction, targets: number[], payDate: string) {
+  if (transaction.type !== "INCOME" || transaction.payslipId) return false;
+  if (normalizePaymentMethod(transaction.paymentMethod) === "PAYROLL") return false;
+  if (!targets.some((target) => Math.abs(transaction.amount - target) <= 0.01)) return false;
+  const description = normalizeText(transaction.description);
+  if (!SALARY_CREDIT_HINTS.test(description)) return false;
+  const when = new Date(transaction.occurredAt).getTime();
+  const pay = new Date(`${payDate.slice(0, 10)}T12:00:00`).getTime();
+  return Math.abs(when - pay) <= 45 * 86_400_000;
+}
+
+/**
+ * Detecta TEDs/Pix salariais no extrato (adiantamento, líquido e 1ª parcela do
+ * 13º, base 1301) e os converte em TRANSFER para não duplicar receitas.
+ */
+export async function reconcilePayslipBankTransactions(userId: string): Promise<number> {
+  if (isDemoMode()) {
+    const state = await getDemoState();
+    const payslips = sortPayslips(state.payslips).reverse();
+    if (payslips.length === 0) return 0;
+    const used = new Set<string>();
+    let reconciled = 0;
+    for (const payslip of payslips) {
+      const targets = payslipReconcileTargets(payslip);
+      if (targets.length === 0) continue;
+      for (const transaction of state.transactions) {
+        if (used.has(transaction.id)) continue;
+        const normalizedTx = {
+          ...transaction,
+          paymentMethod: normalizePaymentMethod(transaction.paymentMethod),
+        };
+        if (!isSalaryTEDCandidate(normalizedTx, targets, payslip.payDate)) continue;
+        transaction.type = "TRANSFER";
+        transaction.isReimbursable = false;
+        transaction.reimbursementStatus = "NONE";
+        used.add(transaction.id);
+        reconciled += 1;
+      }
+    }
+    return reconciled;
+  }
+
+  const client = db();
+  const rows = await client.payslip.findMany({
+    where: { userId },
+    include: { items: true, loans: true },
+    orderBy: { payDate: "asc" },
+  });
+  if (rows.length === 0) return 0;
+  const payslips = rows.map(mapPayslip);
+  const candidates = await client.transaction.findMany({
+    where: { userId, type: "INCOME", payslipId: null },
+    orderBy: { occurredAt: "asc" },
+    include: { category: true },
+  });
+  const used = new Set<string>();
+  const ids: string[] = [];
+  for (const payslip of payslips) {
+    const targets = payslipReconcileTargets(payslip);
+    if (targets.length === 0) continue;
+    for (const candidate of candidates) {
+      if (used.has(candidate.id)) continue;
+      const mapped = mapTransaction(candidate);
+      if (!isSalaryTEDCandidate(mapped, targets, payslip.payDate)) continue;
+      used.add(candidate.id);
+      ids.push(candidate.id);
+    }
+  }
+  if (ids.length > 0) {
+    await client.transaction.updateMany({
+      where: { id: { in: ids }, userId },
+      data: { type: "TRANSFER", isReimbursable: false, reimbursementStatus: "NONE" },
+    });
+  }
+  return ids.length;
+}
+
 export type ResetFinancialCounts = {
   transactions: number;
   debts: number;
@@ -1276,6 +2034,7 @@ export type ResetFinancialCounts = {
   investments: number;
   snapshots: number;
   creditCardStatements: number;
+  payslips: number;
   refundPocket: number;
   accounts: number;
 };
@@ -1304,6 +2063,7 @@ export async function resetFinancialData(
       investments: state.investments.length,
       snapshots: state.monthlySnapshots.length,
       creditCardStatements: state.creditCardStatements.length,
+      payslips: state.payslips.length,
       refundPocket: state.refundPockets.has(userId) ? 1 : 0,
       accounts: state.accounts.filter((account) => account.balance !== 0).length,
     };
@@ -1315,6 +2075,7 @@ export async function resetFinancialData(
     state.investments = [];
     state.monthlySnapshots = [];
     state.creditCardStatements = [];
+    state.payslips = [];
     state.refundPockets.set(userId, 0);
     for (const account of state.accounts) account.balance = 0;
     return counts;
@@ -1335,6 +2096,7 @@ export async function resetFinancialData(
     const investments = await tx.investment.deleteMany({ where: { userId } });
     const snapshots = await tx.monthlySnapshot.deleteMany({ where: { userId } });
     const creditCardStatements = await tx.creditCardStatement.deleteMany({ where: { userId } });
+    const payslips = await tx.payslip.deleteMany({ where: { userId } });
     await tx.refundPocket.upsert({
       where: { userId },
       create: { userId, balance: 0 },
@@ -1351,6 +2113,7 @@ export async function resetFinancialData(
       investments: investments.count,
       snapshots: snapshots.count,
       creditCardStatements: creditCardStatements.count,
+      payslips: payslips.count,
       refundPocket: pocketBefore ? 1 : 0,
       accounts: accountsWithBalance,
     };
@@ -1427,7 +2190,7 @@ export async function getAccounts(userId: string): Promise<Account[]> {
 export async function getDebts(userId: string): Promise<Debt[]> {
   if (isDemoMode()) {
     const state = await getDemoState();
-    return state.debts.map((d) => ({ ...d }));
+    return state.debts.filter((debt) => debt.isActive).map((d) => ({ ...d }));
   }
   const rows = await db().debt.findMany({ where: { userId, isActive: true } });
   return rows.map(mapDebt);
@@ -1548,6 +2311,11 @@ export type ImportSyncResult = {
   debtsUpdated: number;
   cardPaymentsReconciled: number;
   creditCardStatementId: string | null;
+  payslipId?: string | null;
+  payslipReplaced?: boolean;
+  payslipKeptDefinitive?: boolean;
+  payslipBankReconciled?: number;
+  payslipLoansClosed?: number;
 };
 
 type CardStatementPlan = {
@@ -1664,7 +2432,10 @@ function buildImportSyncPlan(input: ImportSyncInput): SyncPlan {
   }
 
   if (documentType === "PAYSLIP" && metadata.payslip) {
-    const loans = metadata.payslip.payrollLoans ?? 0;
+    // Holerites estruturados têm os consignados sincronizados por contrato
+    // (banco + hash) em importPayslip; aqui fica apenas o fallback legado.
+    const structuredLoans = Array.isArray(metadata.payslip.loans);
+    const loans = structuredLoans ? 0 : metadata.payslip.payrollLoans ?? 0;
     if (loans > 0) {
       const monthlyRate = 0.02;
       plan.debts.push({
@@ -2209,9 +2980,10 @@ export async function getDashboardData(
     const transactions = state.transactions.slice().sort((a, b) => b.occurredAt.localeCompare(a.occurredAt));
     const refundPocket = state.refundPockets.get(user?.id ?? userId) ?? 0;
     const investments = state.investments.filter((investment) => investment.isActive);
+    const activeDebts = state.debts.filter((debt) => debt.isActive);
     const metrics = computeMetrics({
       transactions,
-      debts: state.debts,
+      debts: activeDebts,
       accounts: state.accounts,
       recurring: state.recurring,
       refundPocket,
@@ -2226,7 +2998,7 @@ export async function getDashboardData(
       transactions,
       categories: state.categories,
       accounts: state.accounts,
-      debts: state.debts,
+      debts: activeDebts,
       recurring: state.recurring,
       refundPocket,
       referenceMonth,
@@ -2234,32 +3006,48 @@ export async function getDashboardData(
       period,
       periodSummary,
       periodTransactions: periodRows,
+      latestPayslip: sortPayslips(state.payslips)[0] ?? null,
       series: {
         byCategory: buildCategoryBreakdownFor(periodRows, state.categories),
         cashflow: buildPeriodCashflow(periodRows),
-        debtCurve: buildDebtCurve(state.debts),
+        debtCurve: buildDebtCurve(activeDebts),
       },
       isDemo: true,
     };
   }
 
   const client = db();
-  const [user, transactions, categories, accounts, debts, recurring, pocket, investments] =
-    await Promise.all([
-      client.user.findUnique({ where: { id: userId } }),
-      client.transaction.findMany({
-        where: { userId },
-        include: { category: true },
-        orderBy: { occurredAt: "desc" },
-        take: 500,
-      }),
-      client.category.findMany({ where: { userId }, orderBy: { name: "asc" } }),
-      client.account.findMany({ where: { userId } }),
-      client.debt.findMany({ where: { userId, isActive: true } }),
-      client.recurringExpense.findMany({ where: { userId, isActive: true } }),
-      client.refundPocket.findUnique({ where: { userId } }),
-      client.investment.findMany({ where: { userId, isActive: true } }),
-    ]);
+  const [
+    user,
+    transactions,
+    categories,
+    accounts,
+    debts,
+    recurring,
+    pocket,
+    investments,
+    payslipRows,
+  ] = await Promise.all([
+    client.user.findUnique({ where: { id: userId } }),
+    client.transaction.findMany({
+      where: { userId },
+      include: { category: true },
+      orderBy: { occurredAt: "desc" },
+      take: 2000,
+    }),
+    client.category.findMany({ where: { userId }, orderBy: { name: "asc" } }),
+    client.account.findMany({ where: { userId } }),
+    client.debt.findMany({ where: { userId, isActive: true } }),
+    client.recurringExpense.findMany({ where: { userId, isActive: true } }),
+    client.refundPocket.findUnique({ where: { userId } }),
+    client.investment.findMany({ where: { userId, isActive: true } }),
+    client.payslip.findMany({
+      where: { userId },
+      include: { items: true, loans: true },
+      orderBy: [{ payDate: "desc" }, { referenceMonth: "desc" }, { createdAt: "desc" }],
+      take: 1,
+    }),
+  ]);
 
   if (!user) throw new Error("Usuário não encontrado.");
 
@@ -2296,6 +3084,7 @@ export async function getDashboardData(
     period,
     periodSummary,
     periodTransactions: periodRows,
+    latestPayslip: payslipRows[0] ? mapPayslip(payslipRows[0]) : null,
     series: {
       byCategory: buildCategoryBreakdownFor(periodRows, mappedCategories),
       cashflow: buildPeriodCashflow(periodRows),
@@ -2318,6 +3107,7 @@ export async function exportUserData(userId: string) {
     investments,
     monthlySnapshots,
     creditCardStatements,
+    payslips,
   ] = await Promise.all([
     findUserById(userId),
     getCategories(userId),
@@ -2330,13 +3120,14 @@ export async function exportUserData(userId: string) {
     getInvestments(userId),
     getMonthlySnapshots(userId, 120),
     getCreditCardStatements(userId, 24),
+    getPayslips(userId, 120),
   ]);
 
   if (!user) throw new Error("Conta não encontrada.");
 
   return {
     exportedAt: new Date().toISOString(),
-    formatVersion: 2,
+    formatVersion: 3,
     user: {
       id: user.id,
       firstName: user.firstName,
@@ -2355,6 +3146,7 @@ export async function exportUserData(userId: string) {
     investments,
     monthlySnapshots,
     creditCardStatements,
+    payslips,
   };
 }
 

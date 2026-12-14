@@ -14,6 +14,20 @@ export type TransactionType = "INCOME" | "EXPENSE" | "REFUND" | "TRANSFER";
 export type ReimbursementStatus = "NONE" | "PENDING" | "RECEIVED" | "REJECTED";
 export type ImportSource = "MANUAL" | "CSV" | "OFX" | "PDF" | "IMAGE";
 
+export const PAYMENT_METHOD_VALUES = [
+  "PIX",
+  "CREDIT_CARD",
+  "DEBIT_CARD",
+  "AUTO_DEBIT",
+  "BOLETO",
+  "TED_DOC",
+  "PAYROLL",
+  "CASH",
+  "OTHER",
+] as const;
+
+export type PaymentMethod = (typeof PAYMENT_METHOD_VALUES)[number];
+
 export const IMPORT_DOCUMENT_TYPES = [
   "BANK_STATEMENT",
   "PAYSLIP",
@@ -40,10 +54,56 @@ export type Transaction = {
   installmentCurrent: number | null;
   installmentTotal: number | null;
   source: ImportSource;
-  paymentMethod?: string | null;
+  paymentMethod?: PaymentMethod | null;
   statementId?: string | null;
+  payslipId?: string | null;
   city?: string | null;
   notes?: string | null;
+  createdAt: string;
+};
+
+export type PayslipKind = "MONTHLY" | "VACATION";
+export type PayslipItemKind = "EARNING" | "DEDUCTION" | "TRANSFER" | "INFO";
+
+export type PayslipItem = {
+  code: string;
+  description: string;
+  amount: number;
+  quantity: number | null;
+  kind: PayslipItemKind;
+};
+
+export type PayslipLoan = {
+  bank: string;
+  /** Hash estável do contrato — o número completo nunca é persistido. */
+  contractRef: string;
+  totalAmount: number;
+  discountedAmount: number;
+  /** "Valor devedor" informado no rodapé (saldo não descontado da parcela). */
+  outstandingReported: number;
+};
+
+export type Payslip = {
+  id: string;
+  referenceMonth: string; // YYYY-MM (competência)
+  referenceLabel: string | null; // MM/YYYY
+  kind: PayslipKind;
+  isProvisional: boolean;
+  payDate: string; // YYYY-MM-DD (data de caixa)
+  grossTotal: number;
+  deductionsTotal: number;
+  netTotal: number;
+  fgtsMonth: number | null;
+  fgts13: number | null;
+  fgtsBase: number | null;
+  fgts13Base: number | null;
+  inssBase: number | null;
+  irBase: number | null;
+  inssTotal: number | null;
+  irrfTotal: number | null;
+  consignadoTotal: number | null;
+  items: PayslipItem[];
+  loans: PayslipLoan[];
   createdAt: string;
 };
 
@@ -81,6 +141,8 @@ export type Debt = {
   amortizationSystem?: "PRICE" | "SAC" | null;
   cetMonthly?: number | null;
   cetAnnual?: number | null;
+  /** Hash estável do contrato (ex.: consignado) — nunca o número completo. */
+  externalRef?: string | null;
   hasPrestamista?: boolean;
   institution?: string | null;
 };
@@ -139,6 +201,8 @@ export type DashboardData = {
   period: { key: string; start: string; end: string; label: string; days?: number; range?: string };
   periodSummary: { income: number; expenses: number; net: number };
   periodTransactions: Transaction[];
+  /** Último holerite importado (cards, indicadores e tabela detalhada). */
+  latestPayslip: Payslip | null;
   series: {
     byCategory: { name: string; value: number; color: string }[];
     cashflow: { month: string; receitas: number; despesas: number; trabalho: number }[];
@@ -307,6 +371,7 @@ export type SanitizedRow = {
   categoryName?: string;
   isReimbursable: boolean;
   source: ImportSource;
+  paymentMethod?: PaymentMethod | null;
   reconciliationKind?: ReconciliationKind | null;
   reconciliationLabel?: string | null;
   rawPreview?: string;

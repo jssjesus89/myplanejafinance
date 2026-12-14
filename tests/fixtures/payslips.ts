@@ -1,0 +1,310 @@
+/**
+ * Fixtures dos 7 holerites reais (Jul–Dez/2026 + Férias Jan/2027).
+ *
+ * Os dados pessoais do cabeçalho (nome, matrícula, CNPJ, banco/agência/conta)
+ * foram substituídos por placeholders; códigos, descrições, datas, valores,
+ * bases e contratos de consignado refletem exatamente os documentos reais.
+ */
+
+export const PAYSLIP_JUL_2026 = `Demonstrativo de Pagamento
+EMPRESA CNPJ
+EMPRESA EXEMPLO LTDA. 00.000.000/0000-00
+ESTAB CR FUNÇÃO DEP FILH
+201 26060 HC TECNICO CONECTIVIDADE PL 0 0
+NOME MATRÍCULA
+NOME DO COLABORADOR 0000
+REFERÊNCIA BCO AG CONTA
+31/julho/2026 033 0347 000000000000
+DATA DE PAGAMENTO SALÁRIO
+30/07/2026 5.929,94/MÊS
+CONTA QTDE VENCIMENTOS DESCONTOS
+0010 Salário Base 200 5.929,94
+1806 Adic Insalubridade Médio 200 324,20
+0240 Desconto eConsignado 1.147,15
+2821 Adiant Quinzenal 2.501,66
+3323 Assist Médica - Dep. Bradesco 504,04
+5500 IR Retido 479,05
+5560 INSS 677,08
+5610 Vale Refeitório 0.02 2,76
+5616 Vale Alimentação 38,00
+----- BASE / OUTROS ----- ----- -------- --------
+5501 Base IR 5.577,06
+5561 Base INSS 6.254,14
+8000 Salario Contribuicao 6.254,14
+8002 Contribuição - Trib. Salário 6.254,14
+8100 Inss Empregador 20 1.250,83
+8101 RAT 557,15
+1271 Créd. Trabalhador Dados Contr. 1.147,15
+1300 Base FGTS RecMes - Remun 6.254,14
+1330 FGTS RecMes - Remun 500,33
+8010 Salário Contribuição INSS Empregado 6.254,14
+VENCIMENTOS DESCONTOS LÍQUIDO
+6.254,14 5.349,74 904,40
+TOTAIS
+Banco Contrato Valor integral Valor descontado Valor devedor
+908 679591306 619,91 619,91 0,00
+908 682371919 527,24 527,24 0,00`;
+
+export const PAYSLIP_AGO_2026 = `Demonstrativo de Pagamento
+EMPRESA CNPJ
+EMPRESA EXEMPLO LTDA. 00.000.000/0000-00
+ESTAB CR FUNÇÃO DEP FILH
+201 26060 HC TECNICO CONECTIVIDADE PL 0 0
+NOME MATRÍCULA
+NOME DO COLABORADOR 0000
+REFERÊNCIA BCO AG CONTA
+31/agosto/2026 033 0347 000000000000
+DATA DE PAGAMENTO SALÁRIO
+28/08/2026 5.929,94/MÊS
+CONTA QTDE VENCIMENTOS DESCONTOS
+0010 Salário Base 200 5.929,94
+0040 Participação Lucros ou Resultados 3.675,00
+1806 Adic Insalubridade Médio 200 324,20
+0240 Desconto eConsignado 1.147,15
+2821 Adiant Quinzenal 2.501,66
+3323 Assist Médica - Dep. Bradesco 504,04
+3540 Co-Partic Bradesco 34,76
+5500 IR Retido 479,05
+5560 INSS 677,08
+5616 Vale Alimentação 38,00
+----- BASE / OUTROS ----- ----- -------- --------
+5501 Base IR 5.577,06
+5551 Base IR Part Lucros 3.675,00
+5561 Base INSS 6.254,14
+8000 Salario Contribuicao 6.254,14
+1330 FGTS RecMes - Remun 500,33
+VENCIMENTOS DESCONTOS LÍQUIDO
+9.929,14 5.381,74 4.547,40
+TOTAIS
+Banco Contrato Valor integral Valor descontado Valor devedor
+908 679591306 619,91 619,91 0,00
+908 682371919 527,24 527,24 0,00`;
+
+export const PAYSLIP_SET_2026 = `Demonstrativo de Pagamento
+EMPRESA CNPJ
+EMPRESA EXEMPLO LTDA. 00.000.000/0000-00
+ESTAB CR FUNÇÃO DEP FILH
+201 26060 HC TECNICO CONECTIVIDADE PL 0 0
+NOME MATRÍCULA
+NOME DO COLABORADOR 0000
+REFERÊNCIA BCO AG CONTA
+30/setembro/2026 033 0347 000000000000
+DATA DE PAGAMENTO SALÁRIO
+30/09/2026 5.929,94/MÊS
+CONTA QTDE VENCIMENTOS DESCONTOS
+0010 Salário Base 200 5.929,94
+1806 Adic Insalubridade Médio 200 324,20
+0240 Desconto eConsignado 1.147,15
+2821 Adiant Quinzenal 2.501,66
+3323 Assist Médica - Dep. Bradesco 504,04
+3540 Co-Partic Bradesco 28,00
+5500 IR Retido 479,05
+5560 INSS 677,08
+5610 Vale Refeitório 0.01 1,38
+5616 Vale Alimentação 38,00
+----- BASE / OUTROS ----- ----- -------- --------
+5501 Base IR 5.577,06
+5561 Base INSS 6.254,14
+1300 Base FGTS RecMes - Remun 6.254,14
+1330 FGTS RecMes - Remun 500,33
+VENCIMENTOS DESCONTOS LÍQUIDO
+6.254,14 5.376,36 877,78
+TOTAIS
+Banco Contrato Valor integral Valor descontado Valor devedor
+908 679591306 619,91 619,91 0,00
+908 682371919 527,24 527,24 0,00`;
+
+export const PAYSLIP_OUT_2026 = `Demonstrativo de Pagamento
+EMPRESA CNPJ
+EMPRESA EXEMPLO LTDA. 00.000.000/0000-00
+ESTAB CR FUNÇÃO DEP FILH
+201 26060 HC TECNICO CONECTIVIDADE PL 0 0
+NOME MATRÍCULA
+NOME DO COLABORADOR 0000
+REFERÊNCIA BCO AG CONTA
+31/outubro/2026 033 0347 000000000000
+DATA DE PAGAMENTO SALÁRIO
+30/10/2026 5.929,94/MÊS
+CONTA QTDE VENCIMENTOS DESCONTOS
+0010 Salário Base 200 5.929,94
+1806 Adic Insalubridade Médio 200 324,20
+0240 Desconto eConsignado 1.147,15
+2821 Adiant Quinzenal 2.501,66
+3323 Assist Médica - Dep. Bradesco 533,69
+5500 IR Retido 479,05
+5560 INSS 677,08
+5616 Vale Alimentação 38,00
+----- BASE / OUTROS ----- ----- -------- --------
+5501 Base IR 5.577,06
+5561 Base INSS 6.254,14
+1300 Base FGTS RecMes - Remun 6.254,14
+1330 FGTS RecMes - Remun 500,33
+VENCIMENTOS DESCONTOS LÍQUIDO
+6.254,14 5.376,63 877,51
+TOTAIS
+Banco Contrato Valor integral Valor descontado Valor devedor
+908 679591306 619,91 619,91 0,00
+908 682371919 527,24 527,24 0,00`;
+
+export const PAYSLIP_NOV_2026 = `Demonstrativo de Pagamento
+EMPRESA CNPJ
+EMPRESA EXEMPLO LTDA. 00.000.000/0000-00
+ESTAB CR FUNÇÃO DEP FILH
+201 26060 HC TECNICO CONECTIVIDADE PL 0 0
+NOME MATRÍCULA
+NOME DO COLABORADOR 0000
+REFERÊNCIA BCO AG CONTA
+30/novembro/2026 033 0347 000000000000
+DATA DE PAGAMENTO SALÁRIO
+30/11/2026 5.929,94/MÊS
+CONTA QTDE VENCIMENTOS DESCONTOS
+0010 Salário Base 200 5.929,94
+1806 Adic Insalubridade Médio 200 324,20
+0240 Desconto eConsignado 637,15
+2821 Adiant Quinzenal 2.501,66
+3323 Assist Médica - Dep. Bradesco 533,69
+3540 Co-Partic Bradesco 67,59
+5500 IR Retido 479,05
+5560 INSS 677,08
+5610 Vale Refeitório 0.02 2,76
+5616 Vale Alimentação 38,00
+----- BASE / OUTROS ----- ----- -------- --------
+5501 Base IR 5.577,06
+5561 Base INSS 6.254,14
+8000 Salario Contribuicao 6.254,14
+8100 Inss Empregador 20 1.250,83
+8101 RAT 557,15
+1271 Créd. Trabalhador Dados Contr. 637,15
+1300 Base FGTS RecMes - Remun 6.254,14
+1301 Base FGTS RecMes - 13Sal 3.127,07
+1330 FGTS RecMes - Remun 500,33
+1331 FGTS RecMes - 13Sal 250,16
+8010 Salário Contribuição INSS Empregado 6.254,14
+VENCIMENTOS DESCONTOS LÍQUIDO
+6.254,14 4.936,98 1.317,16
+TOTAIS
+Banco Contrato Valor integral Valor descontado Valor devedor
+341 3331183768 637,15 637,15 0,00`;
+
+export const PAYSLIP_DEZ_2026_PROVISIONAL = `Demonstrativo de Pagamento
+Provisório
+EMPRESA CNPJ
+EMPRESA EXEMPLO LTDA. 00.000.000/0000-00
+ESTAB CR FUNÇÃO DEP FILH
+201 26060 HC TECNICO CONECTIVIDADE PL 0 0
+NOME MATRÍCULA
+NOME DO COLABORADOR 0000
+REFERÊNCIA BCO AG CONTA
+31/dezembro/2026 033 0347 000000000000
+DATA DE PAGAMENTO SALÁRIO
+30/12/2026 5.929,94/MÊS
+CONTA QTDE VENCIMENTOS DESCONTOS
+0010 Salário Base 200 5.929,94
+1806 Adic Insalubridade Médio 200 324,20
+0240 Desconto eConsignado 637,15
+3323 Assist Médica - Dep. Bradesco 533,69
+5500 IR Retido 479,05
+5560 INSS 677,08
+5616 Vale Alimentação 38,00
+----- BASE / OUTROS ----- ----- -------- --------
+5501 Base IR 5.577,06
+5561 Base INSS 6.254,14
+8000 Salario Contribuicao 6.254,14
+8100 Inss Empregador 20 1.250,83
+8101 RAT 557,15
+1271 Créd. Trabalhador Dados Contr. 637,15
+1300 Base FGTS RecMes - Remun 6.254,14
+1330 FGTS RecMes - Remun 500,33
+8010 Salário Contribuição INSS Empregado 6.254,14
+VENCIMENTOS DESCONTOS LÍQUIDO
+6.254,14 2.364,97 3.889,17
+TOTAIS
+Banco Contrato Valor integral Valor descontado Valor devedor
+341 3331183768 637,15 637,15 0,00
+Os valores apresentados podem sofrer alterações até o fechamento definitivo da folha de pagamento.`;
+
+export const PAYSLIP_DEZ_2026_DEFINITIVE = `Demonstrativo de Pagamento
+EMPRESA CNPJ
+EMPRESA EXEMPLO LTDA. 00.000.000/0000-00
+ESTAB CR FUNÇÃO DEP FILH
+201 26060 HC TECNICO CONECTIVIDADE PL 0 0
+NOME MATRÍCULA
+NOME DO COLABORADOR 0000
+REFERÊNCIA BCO AG CONTA
+31/dezembro/2026 033 0347 000000000000
+DATA DE PAGAMENTO SALÁRIO
+30/12/2026 5.929,94/MÊS
+CONTA QTDE VENCIMENTOS DESCONTOS
+0010 Salário Base 200 5.929,94
+1806 Adic Insalubridade Médio 200 324,20
+0240 Desconto eConsignado 637,15
+2821 Adiant Quinzenal 2.501,66
+3323 Assist Médica - Dep. Bradesco 533,69
+3540 Co-Partic Bradesco 28,00
+5500 IR Retido 479,05
+5560 INSS 677,08
+5616 Vale Alimentação 38,00
+----- BASE / OUTROS ----- ----- -------- --------
+5501 Base IR 5.577,06
+5561 Base INSS 6.254,14
+1330 FGTS RecMes - Remun 500,33
+VENCIMENTOS DESCONTOS LÍQUIDO
+6.254,14 4.894,63 1.359,51
+TOTAIS
+Banco Contrato Valor integral Valor descontado Valor devedor
+341 3331183768 637,15 637,15 0,00`;
+
+export const PAYSLIP_FERIAS_2027_PROVISIONAL = `Demonstrativo de Pagamento
+Provisório
+EMPRESA CNPJ
+EMPRESA EXEMPLO LTDA. 00.000.000/0000-00
+ESTAB CR FUNÇÃO DEP FILH
+201 26060 HC TECNICO CONECTIVIDADE PL 0 0
+NOME MATRÍCULA
+NOME DO COLABORADOR 0000
+REFERÊNCIA BCO AG CONTA
+31/janeiro/2027 033 0347 000000000000
+DATA DE PAGAMENTO SALÁRIO
+30/12/2026 5.929,94/MÊS
+CONTA QTDE VENCIMENTOS DESCONTOS
+0590 1/3 Adic Const Fer Rec 1.389,81
+2730 Abono Pecuniário Rec 10 2.084,71
+2760 Férias Rec 20 4.169,43
+4780 1/3 Ad Const Abono Rec 694,90
+5580 INSS de Ferias 579,79
+7520 IR Ferias Rec 498,27
+----- BASE / OUTROS ----- ----- -------- --------
+5581 Base INSS Ferias 5.559,24
+7521 Base IR Ferias 5.646,94
+VENCIMENTOS DESCONTOS LÍQUIDO
+8.338,85 1.078,06 7.260,79
+TOTAIS
+Os valores apresentados podem sofrer alterações até o fechamento definitivo da folha de pagamento.`;
+
+/** Amostra com o mojibake CP850 produzido pelo ERP (como extraído do PDF). */
+export const PAYSLIP_MOJIBAKE_SAMPLE = `Demonstrativo de Pagamento
+REFER├èNCIA BCO AG CONTA
+31/julho/2026 033 0347 000000000000
+DATA DE PAGAMENTO SAL├üRIO
+30/07/2026 5.929,94/M├èS
+CONTA QTDE VENCIMENTOS DESCONTOS
+0010 Sal├írio Base 200 5.929,94
+1806 Adic Insalubridade M├®dio 200 324,20
+2821 Adiant Quinzenal 2.501,66
+5610 Vale Refeit├│rio 0.02 2,76
+----- BASE / OUTROS ----- ----- -------- --------
+1330 FGTS RecMes - Remun 500,33
+VENCIMENTOS DESCONTOS L├ìQUIDO
+6.254,14 2.504,42 3.749,72
+TOTAIS`;
+
+export const REAL_PAYSLIP_FIXTURES = {
+  jul2026: PAYSLIP_JUL_2026,
+  ago2026: PAYSLIP_AGO_2026,
+  set2026: PAYSLIP_SET_2026,
+  out2026: PAYSLIP_OUT_2026,
+  nov2026: PAYSLIP_NOV_2026,
+  dez2026Provisional: PAYSLIP_DEZ_2026_PROVISIONAL,
+  dez2026Definitive: PAYSLIP_DEZ_2026_DEFINITIVE,
+  ferias2027Provisional: PAYSLIP_FERIAS_2027_PROVISIONAL,
+} as const;

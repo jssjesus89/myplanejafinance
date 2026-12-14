@@ -7,6 +7,7 @@ import type {
   Debt,
   Investment,
   MonthlySnapshot,
+  Payslip,
   RecurringExpense,
   Transaction,
 } from "@/lib/types";
@@ -93,6 +94,7 @@ export type DemoState = {
   investments: Investment[];
   monthlySnapshots: MonthlySnapshot[];
   creditCardStatements: CreditCardStatement[];
+  payslips: Payslip[];
   auditLogs: DemoAuditLog[];
   tokens: DemoToken[];
   passwordHistory: DemoPasswordHistory[];
@@ -271,6 +273,7 @@ export async function buildDemoSeed(): Promise<DemoState> {
       installmentCurrent: null,
       installmentTotal: null,
       source: "MANUAL",
+      paymentMethod: "PAYROLL",
     });
 
     push({
@@ -286,6 +289,7 @@ export async function buildDemoSeed(): Promise<DemoState> {
       installmentCurrent: null,
       installmentTotal: null,
       source: "MANUAL",
+      paymentMethod: "PAYROLL",
     });
 
     if (!isCurrent) {
@@ -302,6 +306,7 @@ export async function buildDemoSeed(): Promise<DemoState> {
         installmentCurrent: null,
         installmentTotal: null,
         source: "MANUAL",
+        paymentMethod: "PIX",
       });
     }
 
@@ -314,19 +319,20 @@ export async function buildDemoSeed(): Promise<DemoState> {
       reimbursable?: boolean;
       installmentCurrent?: number;
       installmentTotal?: number;
+      paymentMethod: Transaction["paymentMethod"];
     }> = [
-      { description: "Parcela financiamento veicular", merchant: "Banco Financiador", amount: MONTHLY_REFERENCE.vehicleInstallment, day: 10, slug: "manutencao-carro", installmentCurrent: 38 + offset + 5, installmentTotal: 60 },
-      { description: "Pagamento fatura cartão de crédito", merchant: "Cartão de Crédito", amount: MONTHLY_REFERENCE.cardInvoice, day: 12, slug: "compras-outros" },
-      { description: "Parcelas futuras cartão de crédito", merchant: "Cartão de Crédito", amount: 349.36, day: 12, slug: "compras-outros" },
-      { description: "Posto Shell — combustível", merchant: "Posto Shell", amount: jitter(486, offset, 4), day: 3, slug: "combustivel" },
-      { description: "Supermercado Carrefour", merchant: "Carrefour", amount: jitter(968, offset, 5), day: 7, slug: "alimentacao" },
-      { description: "Restaurante e delivery", merchant: "Restaurante", amount: jitter(562, offset, 6), day: 9, slug: "refeicao" },
-      { description: "Drogaria — medicamentos", merchant: "Drogaria", amount: jitter(184, offset, 7), day: 14, slug: "saude-farmacia" },
-      { description: "Seguro bancário — débito recorrente", merchant: "Seguros Banco", amount: MONTHLY_REFERENCE.insurance, day: 15, slug: "seguros-taxas-assinaturas" },
-      { description: "Doação recorrente", merchant: "ONG", amount: MONTHLY_REFERENCE.donations, day: 16, slug: "seguros-taxas-assinaturas" },
-      { description: "Oficina — manutenção preventiva", merchant: "Oficina", amount: jitter(348, offset, 8), day: 18, slug: "manutencao-carro" },
-      { description: "Compras online e vestuário", merchant: "Loja Online", amount: jitter(436, offset, 9), day: 22, slug: "compras-outros" },
-      { description: "Uber — deslocamento a trabalho", merchant: "Uber", amount: jitter(192, offset, 10), day: 6, slug: "deslocamento-uber", reimbursable: true },
+      { description: "Parcela financiamento veicular", merchant: "Banco Financiador", amount: MONTHLY_REFERENCE.vehicleInstallment, day: 10, slug: "manutencao-carro", installmentCurrent: 38 + offset + 5, installmentTotal: 60, paymentMethod: "BOLETO" },
+      { description: "Pagamento fatura cartão de crédito", merchant: "Cartão de Crédito", amount: MONTHLY_REFERENCE.cardInvoice, day: 12, slug: "compras-outros", paymentMethod: "BOLETO" },
+      { description: "Parcelas futuras cartão de crédito", merchant: "Cartão de Crédito", amount: 349.36, day: 12, slug: "compras-outros", paymentMethod: "BOLETO" },
+      { description: "Posto Shell — combustível", merchant: "Posto Shell", amount: jitter(486, offset, 4), day: 3, slug: "combustivel", paymentMethod: "CREDIT_CARD" },
+      { description: "Supermercado Carrefour", merchant: "Carrefour", amount: jitter(968, offset, 5), day: 7, slug: "alimentacao", paymentMethod: "CREDIT_CARD" },
+      { description: "Restaurante e delivery", merchant: "Restaurante", amount: jitter(562, offset, 6), day: 9, slug: "refeicao", paymentMethod: "CREDIT_CARD" },
+      { description: "Drogaria — medicamentos", merchant: "Drogaria", amount: jitter(184, offset, 7), day: 14, slug: "saude-farmacia", paymentMethod: "DEBIT_CARD" },
+      { description: "Seguro bancário — débito recorrente", merchant: "Seguros Banco", amount: MONTHLY_REFERENCE.insurance, day: 15, slug: "seguros-taxas-assinaturas", paymentMethod: "AUTO_DEBIT" },
+      { description: "Doação recorrente", merchant: "ONG", amount: MONTHLY_REFERENCE.donations, day: 16, slug: "seguros-taxas-assinaturas", paymentMethod: "AUTO_DEBIT" },
+      { description: "Oficina — manutenção preventiva", merchant: "Oficina", amount: jitter(348, offset, 8), day: 18, slug: "manutencao-carro", paymentMethod: "PIX" },
+      { description: "Compras online e vestuário", merchant: "Loja Online", amount: jitter(436, offset, 9), day: 22, slug: "compras-outros", paymentMethod: "CREDIT_CARD" },
+      { description: "Uber — deslocamento a trabalho", merchant: "Uber", amount: jitter(192, offset, 10), day: 6, slug: "deslocamento-uber", reimbursable: true, paymentMethod: "CREDIT_CARD" },
     ];
 
     if (isCurrent || offset % 2 === 0) {
@@ -337,6 +343,7 @@ export async function buildDemoSeed(): Promise<DemoState> {
         day: 19,
         slug: "viagens-hospedagem",
         reimbursable: true,
+        paymentMethod: "CREDIT_CARD",
       });
     }
 
@@ -354,6 +361,7 @@ export async function buildDemoSeed(): Promise<DemoState> {
         installmentCurrent: expense.installmentCurrent ?? null,
         installmentTotal: expense.installmentTotal ?? null,
         source: "MANUAL",
+        paymentMethod: expense.paymentMethod,
       });
       void index;
     }
@@ -434,6 +442,7 @@ export async function buildDemoSeed(): Promise<DemoState> {
     ],
     monthlySnapshots: [],
     creditCardStatements: [],
+    payslips: [],
     auditLogs: [],
     tokens: [],
     passwordHistory: [

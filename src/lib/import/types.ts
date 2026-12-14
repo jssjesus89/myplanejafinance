@@ -1,4 +1,9 @@
-import type { ImportDocumentType, ReconciliationKind, TransactionType } from "@/lib/types";
+import type {
+  ImportDocumentType,
+  PaymentMethod,
+  ReconciliationKind,
+  TransactionType,
+} from "@/lib/types";
 
 export type RawDirection = "credit" | "debit";
 
@@ -16,6 +21,12 @@ export type RawRow = {
   balance?: number | null;
   /** Cidade do estabelecimento, quando identificada na fatura. */
   city?: string | null;
+  /** Tipo sugerido pelo parser (ex.: rubricas de holerite como INCOME/EXPENSE/TRANSFER). */
+  type?: TransactionType;
+  /** Categoria sugerida pelo parser (slug existente). */
+  categorySlug?: string;
+  /** Forma de pagamento inferida pelo parser. */
+  paymentMethod?: PaymentMethod;
 };
 
 export type ParsedFile = {
@@ -52,13 +63,55 @@ export type BankStatementMetadata = {
   iof: number;
 };
 
+export type PayslipItemKind = "EARNING" | "DEDUCTION" | "TRANSFER" | "INFO";
+
+export type PayslipRubricItem = {
+  code: string;
+  description: string;
+  amount: number;
+  quantity: number | null;
+  kind: PayslipItemKind;
+};
+
+export type PayslipLoanItem = {
+  bank: string;
+  /** Hash estável do contrato; o número completo nunca sai do navegador. */
+  contractRef: string;
+  totalAmount: number;
+  discountedAmount: number;
+  outstandingReported: number;
+};
+
 export type PayslipMetadata = {
+  /** Resumo legado (compatível com versões anteriores e com o Parecer). */
   baseSalary: number | null;
   advance: number | null;
   inss: number | null;
   irrf: number | null;
   payrollLoans: number | null;
   netRealIncome: number | null;
+  /** Competência (REFERÊNCIA) separada da data de caixa (DATA DE PAGAMENTO). */
+  referenceMonth?: string | null;
+  referenceLabel?: string | null;
+  payDate?: string | null;
+  kind?: "MONTHLY" | "VACATION";
+  isProvisional?: boolean;
+  grossTotal?: number | null;
+  deductionsTotal?: number | null;
+  netTotal?: number | null;
+  fgtsMonth?: number | null;
+  fgts13?: number | null;
+  fgtsBase?: number | null;
+  fgts13Base?: number | null;
+  inssBase?: number | null;
+  irBase?: number | null;
+  inssTotal?: number | null;
+  irrfTotal?: number | null;
+  consignadoTotal?: number | null;
+  /** Rubricas de vencimento/desconto/transferência (sem bases nem FGTS). */
+  items?: PayslipRubricItem[];
+  /** Tabela de consignados do rodapé (banco + hash do contrato). */
+  loans?: PayslipLoanItem[];
 };
 
 export type CreditCardMetadata = {
@@ -166,7 +219,8 @@ export const DOCUMENT_TYPE_LABELS: Record<ImportDocumentType, string> = {
 
 export const DOCUMENT_TYPE_HINTS: Record<ImportDocumentType, string> = {
   BANK_STATEMENT: "Saldos, cheque especial, Pix, débitos automáticos, seguros, assinaturas, juros e IOF.",
-  PAYSLIP: "Salário base, adiantamentos, INSS/IRRF, consignados e Renda Líquida Real.",
+  PAYSLIP:
+    "Vencimentos e descontos com base legal, INSS/IRRF, adiantamento, consignados, FGTS informativo, competência x data de pagamento e Renda Líquida Real.",
   CREDIT_CARD: "Compras à vista, parcelas XX/YY, saldo futuro comprometido e estornos.",
   FINANCING_VEHICLE: "PRICE/SAC, parcela, CET, parcelas pagas, saldo à vista vs. a prazo.",
   FINANCING_REAL_ESTATE: "PRICE/SAC, CET imobiliário, saldo presente e economia na quitação.",

@@ -63,6 +63,30 @@ enum DebtKind {
   OTHER
 }
 
+enum PaymentMethod {
+  PIX
+  CREDIT_CARD
+  DEBIT_CARD
+  AUTO_DEBIT
+  BOLETO
+  TED_DOC
+  PAYROLL
+  CASH
+  OTHER
+}
+
+enum PayslipKind {
+  MONTHLY
+  VACATION
+}
+
+enum PayslipItemKind {
+  EARNING
+  DEDUCTION
+  TRANSFER
+  INFO
+}
+
 model User {
   id                  String    @id @default(cuid())
   firstName           String
@@ -94,6 +118,7 @@ model User {
   investments     Investment[]
   monthlySnapshots MonthlySnapshot[]
   creditCardStatements CreditCardStatement[]
+  payslips        Payslip[]
   auditLogs       AuditLog[]
 
   @@index([email])
@@ -169,8 +194,9 @@ model Transaction {
   installmentCurrent Int?
   installmentTotal   Int?
   source             ImportSource        @default(MANUAL)
-  paymentMethod      String? // CREDIT_CARD | DEBIT | CASH | TRANSFER
+  paymentMethod      PaymentMethod?
   statementId        String?
+  payslipId          String?
   city               String?
   cleanFingerprint   String? // SHA-256 de data+valor+descrição limpa (dedupe)
   notesEncrypted     String? // AES-256-GCM
@@ -179,11 +205,13 @@ model Transaction {
   user               User                @relation(fields: [userId], references: [id], onDelete: Cascade)
   category           Category?           @relation(fields: [categoryId], references: [id], onDelete: SetNull)
   statement          CreditCardStatement? @relation(fields: [statementId], references: [id], onDelete: SetNull)
+  payslip            Payslip?            @relation(fields: [payslipId], references: [id], onDelete: SetNull)
 
   @@index([userId, occurredAt])
   @@index([userId, categoryId])
   @@index([userId, cleanFingerprint])
   @@index([userId, statementId])
+  @@index([userId, payslipId])
 }
 
 model Account {
@@ -218,11 +246,13 @@ model Debt {
   cetMonthly         Decimal? @db.Decimal(7, 6)
   cetAnnual          Decimal? @db.Decimal(9, 6)
   isActive           Boolean  @default(true)
+  externalRef        String? // hash estável do contrato (consignado), nunca o número completo
   createdAt          DateTime @default(now())
   updatedAt          DateTime @updatedAt
   user               User     @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@index([userId, isActive])
+  @@index([userId, externalRef])
 }
 
 model RecurringExpense {
@@ -350,6 +380,65 @@ model CreditCardStatement {
 
   @@unique([userId, referenceMonth])
   @@index([userId, closingDate])
+}
+
+model Payslip {
+  id              String      @id @default(cuid())
+  userId          String
+  referenceMonth  String // YYYY-MM (competência)
+  referenceLabel  String? // MM/YYYY
+  kind            PayslipKind @default(MONTHLY)
+  isProvisional   Boolean     @default(false)
+  payDate         DateTime // data de caixa (DATA DE PAGAMENTO)
+  grossTotal      Decimal     @db.Decimal(14, 2)
+  deductionsTotal Decimal     @db.Decimal(14, 2)
+  netTotal        Decimal     @db.Decimal(14, 2)
+  fgtsMonth       Decimal?    @db.Decimal(14, 2)
+  fgts13          Decimal?    @db.Decimal(14, 2)
+  fgtsBase        Decimal?    @db.Decimal(14, 2)
+  fgts13Base      Decimal?    @db.Decimal(14, 2)
+  inssBase        Decimal?    @db.Decimal(14, 2)
+  irBase          Decimal?    @db.Decimal(14, 2)
+  inssTotal       Decimal?    @db.Decimal(14, 2)
+  irrfTotal       Decimal?    @db.Decimal(14, 2)
+  consignadoTotal Decimal?    @db.Decimal(14, 2)
+  createdAt       DateTime    @default(now())
+  updatedAt       DateTime    @updatedAt
+  user            User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+  items           PayslipItem[]
+  loans           PayslipLoan[]
+  transactions    Transaction[]
+
+  @@unique([userId, referenceMonth, kind])
+  @@index([userId, payDate])
+}
+
+model PayslipItem {
+  id          String          @id @default(cuid())
+  payslipId   String
+  code        String
+  description String
+  amount      Decimal         @db.Decimal(14, 2)
+  quantity    Decimal?        @db.Decimal(12, 4)
+  kind        PayslipItemKind
+  sortOrder   Int             @default(0)
+  payslip     Payslip         @relation(fields: [payslipId], references: [id], onDelete: Cascade)
+
+  @@index([payslipId])
+}
+
+model PayslipLoan {
+  id                  String   @id @default(cuid())
+  payslipId           String
+  bank                String // código do banco (ex.: 341), sem agência/conta
+  contractRef         String // hash estável do contrato, nunca o número completo
+  totalAmount         Decimal  @db.Decimal(14, 2)
+  discountedAmount    Decimal  @db.Decimal(14, 2)
+  outstandingReported Decimal  @default(0) @db.Decimal(14, 2)
+  payslip             Payslip  @relation(fields: [payslipId], references: [id], onDelete: Cascade)
+
+  @@index([payslipId])
+  @@index([contractRef])
 }
 
 model AuditLog {

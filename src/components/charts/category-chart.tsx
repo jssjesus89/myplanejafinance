@@ -16,7 +16,14 @@ function ChartTooltip({ active, payload }: { active?: boolean; payload?: Array<{
   );
 }
 
-export function CategoryChart({ data }: { data: Slice[] }) {
+export function CategoryChart({
+  data,
+  onSelect,
+}: {
+  data: Slice[];
+  /** Quando informado, fatias e legenda ficam clicáveis (drill-down). */
+  onSelect?: (name: string) => void;
+}) {
   const total = data.reduce((acc, item) => acc + item.value, 0);
 
   if (!data.length) {
@@ -40,9 +47,18 @@ export function CategoryChart({ data }: { data: Slice[] }) {
               outerRadius={90}
               paddingAngle={2}
               strokeWidth={0}
+              className={onSelect ? "cursor-pointer" : undefined}
+              onClick={(_entry, index) => {
+                const slice = data[index];
+                if (slice && onSelect) onSelect(slice.name);
+              }}
             >
               {data.map((entry) => (
-                <Cell key={entry.name} fill={entry.color} />
+                <Cell
+                  key={entry.name}
+                  fill={entry.color}
+                  style={onSelect ? { cursor: "pointer" } : undefined}
+                />
               ))}
             </Pie>
             <Tooltip content={<ChartTooltip />} />
@@ -54,17 +70,35 @@ export function CategoryChart({ data }: { data: Slice[] }) {
         </div>
       </div>
 
-      <ul className="space-y-2.5">
-        {data.slice(0, 6).map((item) => (
-          <li key={item.name} className="flex items-center gap-2 text-xs">
-            <span className="size-2.5 shrink-0 rounded-full" style={{ backgroundColor: item.color }} />
-            <span className="min-w-0 flex-1 truncate text-muted-foreground">{item.name}</span>
-            <span className="font-medium">{formatBRL(item.value)}</span>
-            <span className="w-10 text-right text-[10px] text-muted-foreground">
-              {total > 0 ? formatPercent(item.value / total, 0) : "0%"}
-            </span>
-          </li>
-        ))}
+      <ul className="space-y-1.5">
+        {data.slice(0, 6).map((item) => {
+          const content = (
+            <>
+              <span className="size-2.5 shrink-0 rounded-full" style={{ backgroundColor: item.color }} />
+              <span className="min-w-0 flex-1 truncate text-muted-foreground">{item.name}</span>
+              <span className="font-medium">{formatBRL(item.value)}</span>
+              <span className="w-10 text-right text-[10px] text-muted-foreground">
+                {total > 0 ? formatPercent(item.value / total, 0) : "0%"}
+              </span>
+            </>
+          );
+          return (
+            <li key={item.name}>
+              {onSelect ? (
+                <button
+                  type="button"
+                  onClick={() => onSelect(item.name)}
+                  data-testid={`category-legend-${item.name}`}
+                  className="flex w-full items-center gap-2 rounded-md px-1 py-0.5 text-left text-xs transition hover:bg-accent"
+                >
+                  {content}
+                </button>
+              ) : (
+                <div className="flex items-center gap-2 px-1 py-0.5 text-xs">{content}</div>
+              )}
+            </li>
+          );
+        })}
       </ul>
     </div>
   );

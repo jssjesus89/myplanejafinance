@@ -6,6 +6,7 @@ import {
   mergeTransactionBlocks,
   parseDateWithReference,
   reconstructLayout,
+  repairMojibake,
   splitFutureLines,
   type PdfTextItem,
 } from "@/lib/import/layout";
@@ -512,8 +513,10 @@ export function parsePdfText(
   source: "PDF" | "IMAGE" = "PDF",
   options?: { referenceDate?: string; extractFuture?: boolean },
 ): ParsedFile {
-  const referenceDate = options?.referenceDate ?? inferReferenceDate(text);
-  const rawLines = text
+  // PDFs de holerite podem vir com acentos em mojibake CP437/CP850.
+  const repaired = repairMojibake(text ?? "");
+  const referenceDate = options?.referenceDate ?? inferReferenceDate(repaired);
+  const rawLines = repaired
     .split(/\r?\n/)
     .map((line) => line.replace(/\s+/g, " ").trim())
     .filter(Boolean);
@@ -529,7 +532,7 @@ export function parsePdfText(
     source,
     warnings: [],
     meta: { lines: rows.length },
-    text,
+    text: repaired,
   };
 }
 
@@ -615,7 +618,7 @@ export async function extractPdfText(
     pages.push(layout.lines.join("\n"));
   }
 
-  return { text: pages.join("\n"), pages: document.numPages, columns };
+  return { text: repairMojibake(pages.join("\n")), pages: document.numPages, columns };
 }
 
 export type ConsolidatedValues = {

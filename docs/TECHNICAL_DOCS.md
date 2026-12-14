@@ -60,9 +60,9 @@
 
 ### Modelos do banco
 
-Modelos: `User`, `EmailToken`, `PasswordHistory`, `RecoveryCode`, `Category`, `Transaction`, `Account`, `Debt`, `RecurringExpense`, `RefundPocket`, `MerchantRule`, `ImportBatch`, `Investment`, `MonthlySnapshot`, `CreditCardStatement`, `AuditLog`.
+Modelos: `User`, `EmailToken`, `PasswordHistory`, `RecoveryCode`, `Category`, `Transaction`, `Account`, `Debt`, `RecurringExpense`, `RefundPocket`, `MerchantRule`, `ImportBatch`, `Investment`, `MonthlySnapshot`, `CreditCardStatement`, `Payslip`, `PayslipItem`, `PayslipLoan`, `AuditLog`.
 
-Enums: `EmailTokenPurpose`, `CategoryKind`, `TransactionType`, `ReimbursementStatus`, `ImportSource`, `ImportDocumentType`, `DebtKind`, `InvestmentKind`.
+Enums: `EmailTokenPurpose`, `CategoryKind`, `TransactionType`, `ReimbursementStatus`, `ImportSource`, `ImportDocumentType`, `DebtKind`, `PaymentMethod`, `PayslipKind`, `PayslipItemKind`, `InvestmentKind`.
 
 <!-- END GENERATED -->`. Não edite esses blocos manualmente.
 
@@ -154,11 +154,24 @@ scripts/
 - **PasswordHistory** — hashes das últimas senhas.
 - **Category** — categorias por usuário (11 padrão + customizadas).
 - **Transaction** — lançamentos com dedupe por fingerprint e tipo `INCOME | EXPENSE | REFUND | TRANSFER`.
-  Campos `paymentMethod`, `statementId` e `city` vinculam compras de cartão ao ciclo da fatura.
+  `paymentMethod` é o enum `PIX | CREDIT_CARD | DEBIT_CARD | AUTO_DEBIT | BOLETO | TED_DOC | PAYROLL | CASH | OTHER`;
+  `statementId` e `city` vinculam compras de cartão ao ciclo da fatura; `payslipId` vincula rubricas
+  de holerite; `isReimbursable` representa o escopo `Profissional` (true) vs. `Pessoal` (false).
+- **Payslip** — holerite por `(userId, referenceMonth, kind)` (`MONTHLY | VACATION`), com
+  `referenceLabel`, `isProvisional`, `payDate` (data de caixa), totais de vencimentos/descontos/líquido,
+  FGTS do mês e 13º, bases INSS/IR/FGTS e totais de INSS/IRRF/consignado. Um definitivo substitui o
+  provisório da mesma competência/tipo sem duplicar lançamentos; um provisório nunca sobrescreve o
+  definitivo.
+- **PayslipItem** — rubricas (`EARNING | DEDUCTION | TRANSFER | INFO`) com código, descrição, valor,
+  quantidade e ordem. Bases e FGTS do bloco `BASE / OUTROS` não entram como desconto.
+- **PayslipLoan** — linhas da tabela de consignados: banco, `contractRef` (hash estável de 64 bits do
+  contrato, nunca o número completo), valor integral, valor descontado e `outstandingReported`
+  (o “Valor devedor” do rodapé, que não zera o saldo de quitação em `Debt`).
 - **Account** — conta corrente e limite de cheque especial.
 - **Debt** — dívidas com taxa, parcelas e saldos de quitação. `DebtKind` inclui `REAL_ESTATE`.
-  Campos `amortizationSystem` (`PRICE | SAC`), `cetMonthly` e `cetAnnual` alimentam o classificador
-  N1–N4 e são persistidos na importação de contratos.
+  Campos `amortizationSystem` (`PRICE | SAC`), `cetMonthly`, `cetAnnual` e `externalRef` (hash do
+  contrato de consignado) alimentam o classificador N1–N4 e a transição de contratos antigos
+  (encerrados/refinanciados) para o contrato ativo.
 - **RecurringExpense** — despesas recorrentes com nível de alerta.
 - **RefundPocket** — cofre blindado de reembolsos.
 - **MerchantRule** — aprendizado de categorização por comerciante.
@@ -394,6 +407,15 @@ contrato) são aplicados **antes** da regra genérica de telefone, para que sequ
 capturadas pelo padrão de telefone. O pipeline de documento também usa `redactDocumentText` (sem o
 limite de 120 caracteres) antes de qualquer chamada externa.
 
+**Holerites:** o parser em `src/lib/import/payslip.ts` nunca coloca no payload nome do funcionário,
+matrícula, CNPJ do empregador, banco/agência/conta salarial nem o número completo do contrato. Saem do
+navegador apenas: código e descrição das rubricas, quantidade, valor, kind, datas/competência, totais,
+bases/FGTS e, para consignados, o código do banco e o hash `contractRef`. Textos extraídos de PDFs com
+mojibake CP437/CP850 (`Sal├írio`, `REFER├èNCIA`, `M├®dio`) são reparados por `repairMojibake` em
+`src/lib/import/layout.ts` antes da interpretação. A pré-visualização no wizard exibe o quadro de
+receitas, descontos com base legal, indicadores informativos e contratos detectados; o contador
+`countPayslipPII` evidencia quantos dados pessoais foram descartados localmente.
+
 ### Contrato do payload
 
 ```json
@@ -425,12 +447,19 @@ limite de 120 caracteres) antes de qualquer chamada externa.
       "installmentTotal": null,
       "categorySlug": "deslocamento-uber",
       "isReimbursable": true,
+      "paymentMethod": "PIX",
       "reconciliationKind": null,
       "source": "OFX"
     }
   ]
 }
 ```
+
+Para holerites, o bloco `metadata.payslip` inclui `referenceMonth`, `referenceLabel`, `payDate`,
+`kind`, `isProvisional`, totais, `fgtsMonth`, `fgts13`, `fgtsBase`, `fgts13Base`, `inssBase`,
+`irBase`, `inssTotal`, `irrfTotal`, `consignadoTotal`, `items` (rubricas com `code`, `description`,
+`amount`, `quantity`, `kind`) e `loans` (`bank`, `contractRef`, `totalAmount`, `discountedAmount`,
+`outstandingReported`). O schema `importMetadataSchema` é `.strict()` e rejeita campos extras.
 
 O endpoint `/api/import` usa Zod `.strict()`: qualquer campo extra (arquivo, CPF, conta, nome) é
 rejeitado. `metadata` é validado por `importMetadataSchema` — apenas números, enums e slugs. O servidor
@@ -464,6 +493,22 @@ arquivo → parseDocument
   múltiplas abas, datas seriais, valores `(100,00)`/`100,00-`/`D`/`C` e cabeçalho abaixo de resumos.
 - `src/lib/import/reconcile.ts` detecta pagamento de fatura/parcela já cadastrada; o lançamento vira
   `TRANSFER` para não duplicar despesa.
+- `src/lib/import/payslip.ts` interpreta o layout tabular real (`CONTA QTDE VENCIMENTOS DESCONTOS`),
+  separa **competência** (`REFERÊNCIA`, ex.: `31/janeiro/2027` → `2027-01`) da **data de caixa**
+  (`DATA DE PAGAMENTO`, ex.: `30/12/2026`), identifica provisório/definitivo e férias/folha mensal,
+  encerra a leitura de descontos em `BASE / OUTROS` (bases, INSS patronal, RAT e FGTS viram apenas
+  indicadores), lê a tabela de consignados do rodapé e gera linhas `INCOME` (vencimentos, categoria
+  `salario`), `EXPENSE` (descontos) e `TRANSFER` (`2821 Adiant Quinzenal`) na data de pagamento.
+- `src/lib/finance/labor-law.ts` é o dicionário de fundamentação legal trabalhista/tributária
+  (INSS, IRRF, adiantamento, consignado, saúde/coparticipação, VR/VA/PAT, insalubridade, férias/1/3/abono
+  e PLR), com texto exato por código/descrição usado no wizard, no dashboard e nos testes.
+- `src/lib/finance/payment-method.ts` define o enum/labels de `paymentMethod` e a inferência por
+  documento/descrição (`PAYSLIP → PAYROLL`, `CREDIT_CARD → CREDIT_CARD`, extrato → `PIX`, `DEBIT_CARD`,
+  `AUTO_DEBIT`, `BOLETO`, `TED_DOC`, `CASH` ou `OTHER`).
+- `src/lib/finance/work-expenses.ts` calcula o drill-down de categorias (`buildCategoryDrilldown`,
+  com `Subtotal Pessoal + Subtotal Profissional = Total da Categoria`), a consolidação da aba
+  “Despesas de trabalho” (`buildWorkExpensesSummary`), créditos candidatos a reembolso e o CSV
+  anonimizado (`buildReimbursementCsv`).
 - `src/lib/import/ocr.ts` usa `tesseract.js` (`por+eng`) para imagens e PDFs escaneados, 100% no
   navegador, com limite configurável (padrão: 12 páginas).
 - `src/lib/import/smart-parse.ts` classifica o documento (`AI` ou `heuristic`) e devolve linhas
@@ -571,16 +616,32 @@ Cada item calcula:
 
 ### Dashboard e visão mensal
 
-- O Dashboard principal aceita `?month=YYYY-MM`, `?range=current|last` e `?days=N` (15, 30, 45,
-  60, 75, 90, 105, 120, 135, 150, 165, 180). O padrão é o mês corrente (1º ao último dia).
-- Os cards exibem saldo atualizado da conta, cheque especial utilizado, limite disponível, total de
-  entradas e total de saídas do período, com reembolsos pendentes no rodapé.
-- A tabela detalhada permite filtrar Todas/Entradas/Saídas, buscar por descrição/categoria e soma
-  entradas, saídas e saldo líquido do período.
-- A página `/cartao` exibe a fatura selecionada (últimas 6), ciclo abertura→fechamento, vencimento,
-  total da fatura, compras, encargos, limites, categorias, compras detalhadas e gráfico comparativo.
-- Toda mutação financeira (importação, lançamentos, reset e investimentos) invalida as rotas do
-  Dashboard, Cartão, Parecer e Evolução para evitar cache obsoleto.
+- O Dashboard principal aceita `?month=YYYY-MM`, `?range=current|last`, `?days=N` (15, 30, 45,
+  60, 75, 90, 105, 120, 135, 150, 165, 180) e `?view=current|card|work|payslip`. O padrão é o mês
+  corrente (1º ao último dia) na aba **Conta corrente**.
+- A barra interna de painéis (`BankPeriodFilter`) oferece **Conta corrente**, **Cartão de crédito**,
+  **Despesas de trabalho** e **Holerite**, preservando o período ativo ao alternar de aba.
+- **Conta corrente:** cards de saldo atualizado do banco, cheque especial utilizado, limite disponível
+  (com total contratado), total de entradas e total de saídas (com A Receber no rodapé); tabela
+  detalhada com filtro Todas/Entradas/Saídas, busca e totalizadores.
+- **Gastos por categoria (drill-down):** as fatias, a legenda e o botão **Detalhar gastos** abrem um
+  diálogo com o período preservado; a tabela mostra data, estabelecimento, categoria, forma de
+  pagamento, flag editável `Pessoal`/`Profissional` (PATCH imediato em `/api/transactions/[id]`), opção
+  “Memorizar regra para este estabelecimento” (`MerchantRule`) e valor; os subtotais Pessoal +
+  Profissional batem com o valor da categoria no gráfico.
+- **Despesas de trabalho (`view=work`):** cards de total, pendentes, já reembolsado (cofre) e `%`
+  sobre os gastos totais; gráficos por categoria e por forma de pagamento; tabela com alternância
+  rápida para Pessoal, confirmação de recebimento (credita o cofre), exportação CSV/PDF anonimizada e
+  vínculo de créditos do empregador do extrato a despesas pendentes.
+- **Holerite (`view=payslip`):** cards de salário bruto, total de descontos, líquido recebido, FGTS
+  depositado (informativo), carga tributária efetiva (INSS + IRRF %) e comprometimento consignável
+  (% da margem legal de 35%); tabelas de vencimentos e descontos com a fundamentação legal
+  trabalhista (`labor-law.ts`) e indicadores de bases, FGTS e consignados.
+- A página `/cartao` e a aba `view=card` exibem a fatura selecionada (últimas 6), ciclo
+  abertura→fechamento, vencimento, total da fatura, compras, encargos, limites, categorias, compras
+  detalhadas e gráfico comparativo.
+- Toda mutação financeira (importação, lançamentos, reset, reembolsos e investimentos) invalida as rotas
+  do Dashboard, Cartão, Parecer, Evolução e Transações para evitar cache obsoleto.
 
 ### Importação e sincronização de entidades
 
@@ -589,7 +650,16 @@ Cada item calcula:
 - **Extrato:** atualiza `Account.balance` e `Account.overdraftLimit` (com utilizado/disponível) e faz
   upsert de `RecurringExpense` (seguros, assinaturas, débitos automáticos e doações). Calcula
   `totalIncome`/`totalExpenses` e ignora saldo diário e lançamentos futuros.
-- **Holerite:** garante receitas na categoria `salario` e cria/atualiza `Debt` de consignado.
+- **Holerite (estruturado):** `importPayslip` persiste `Payslip`, `PayslipItem` e `PayslipLoan` por
+  `(userId, referenceMonth, kind)`. Um definitivo substitui o provisório apagando e recriando os
+  lançamentos vinculados (`Transaction.payslipId`) sem duplicar; um provisório posterior é ignorado.
+  Cada rubrica vira `Transaction` na **data de pagamento** (`INCOME`/`salario` para vencimentos,
+  `EXPENSE` para descontos, `TRANSFER` para `2821 Adiant Quinzenal`), sempre com `paymentMethod=PAYROLL`.
+  Os consignados são controlados por `Debt.externalRef = contractRef`: contratos ativos não listados
+  na nova folha mensal são encerrados/refinanciados (`isActive=false`) e o `Valor devedor 0,00` nunca
+  zera o saldo de quitação. `reconcilePayslipBankTransactions` converte TEDs/Pix salariais do extrato
+  (adiantamento, líquido e 1ª parcela do 13º pela base `1301`) em `TRANSFER` para não duplicar receita,
+  em qualquer ordem de importação (holerite antes ou depois do extrato).
 - **Cartão:** cria/atualiza `CreditCardStatement` (últimas 6+ faturas, sem duplicar reimportações),
   vincula compras por `statementId`/`paymentMethod`, cria/atualiza `Debt` consolidada e converte
   pagamentos de fatura em `TRANSFER`.
@@ -741,7 +811,7 @@ Playwright). Eles não são necessários para o deploy automático e podem ser a
 npm test
 ```
 
-A suíte cobre 142 casos em `tests/` (20 arquivos): remoção de
+A suíte cobre 169 casos em `tests/` (22 arquivos): remoção de
 CPF/CNPJ/cartão/conta/endereço/PIS/matrícula/contrato/chave Pix aleatória, cartão mascarado, linha
 digitável de boleto, raiz de CNPJ de MEI, homoglyphs, titular dinâmico sem rótulo e terceiros em
 Pix/TED, preservação de descrições comerciais, parsers de extrato/holerite/fatura/financiamento/outras
@@ -755,7 +825,14 @@ financeiro (escopo, idempotência e preservação de categorias/conta), filtros 
 último mês e janelas de 15 a 180 dias), ciclo de fatura de cartão, layouts reais de fatura em duas
 colunas e ruído de boleto/resumo, sincronização de conta/dívidas/recorrências após importação,
 reconciliação de pagamento de fatura, CRUD de investimentos, categorização por
-palavra-chave/regra/fallback, reembolso fora da RMSP, métricas do dashboard, parsing de valores, hash
+palavra-chave/regra/fallback, reembolso fora da RMSP, métricas do dashboard, parsing de valores, os 7
+holerites reais (Jul–Dez/2026 + Férias Jan/2027: vencimentos, PLR, férias/1/3/abono, INSS/IRRF,
+adiantamento `TRANSFER`, exclusão de `BASE / OUTROS`, FGTS informativo, provisório → definitivo,
+competência x data de caixa, reparo de mojibake CP850, dicionário legal trabalhista, saldo de
+consignado preservado com `Valor devedor 0,00` e transição de contratos 908 → 341), reconciliação de
+TEDs salariais (adiantamento/líquido/13º base 1301), inferência de `paymentMethod`, drill-down de
+categorias com subtotais Pessoal + Profissional, consolidação e CSV anonimizado da aba Despesas de
+trabalho, hash
 de códigos de recuperação, schemas Zod de cadastro, login, transações, contratos, investimentos, reset
 e importação, bloqueio de login com fake timers, geração de 10 códigos, uso único, TOTP com anti-replay
 e bloqueio das 3 últimas senhas.
@@ -775,7 +852,11 @@ de texto livre, wizard e seleção de tipo), a sincronização de conta/dívidas
 `R$ 0,00` após extrato + cartão + financiamento, o seletor de mês, o parecer (quatro seções, exportação
 e API), a evolução mensal (página, API e estado vazio), a carteira de investimentos
 (criar/atualizar/remover), o reset financeiro (senha + `ZERAR`, preservação da conta e estado vazio) e
-o acesso às páginas `/termos` e `/privacidade`.
+o acesso às páginas `/termos` e `/privacidade`. Os 29 testes E2E incluem também a importação de
+holerite pelo wizard (PDF local, receitas/descontos/leis trabalhistas e visão de holerite), a
+substituição provisório → definitivo com reconciliação de TEDs e preservação do consignado, o
+drill-down de categorias e a aba **Despesas de trabalho** com confirmação de recebimento, vínculo de
+crédito do extrato e exportação CSV anonimizada.
 
 ### Cenários críticos a testar
 

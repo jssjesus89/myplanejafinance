@@ -15,6 +15,7 @@
 | --- | --- | --- | --- |
 | Salário e Proventos | `salario` | INCOME | `#16a34a` |
 | Reembolsos Corporativos | `reembolsos` | INCOME | `#0d9488` |
+| Outras Receitas | `outras-receitas` | INCOME | `#10b981` |
 | Manutenção carro | `manutencao-carro` | EXPENSE | `#f97316` |
 | Combustível | `combustivel` | EXPENSE | `#eab308` |
 | Deslocamento Uber | `deslocamento-uber` | EXPENSE | `#0ea5e9` |

@@ -8,6 +8,8 @@ export type Category = {
   icon: string;
   kind: CategoryKind;
   isDefault: boolean;
+  /** Palavras-chave personalizadas/automáticas para classificação nas importações. */
+  keywords: string[];
 };
 
 export type TransactionType = "INCOME" | "EXPENSE" | "REFUND" | "TRANSFER";

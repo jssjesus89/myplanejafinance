@@ -14,6 +14,7 @@
 import { PrismaClient, type CategoryKind, type DebtKind, type TransactionType } from "@prisma/client";
 import bcrypt from "bcryptjs";
 import { createHash, randomUUID } from "node:crypto";
+import { DEFAULT_CATEGORIES } from "../src/lib/constants";
 
 const prisma = new PrismaClient();
 
@@ -45,6 +46,7 @@ const REFERENCE = {
 const CATEGORIES: { name: string; slug: string; color: string; icon: string; kind: CategoryKind }[] = [
   { name: "Salário e Proventos", slug: "salario", color: "#16a34a", icon: "Wallet", kind: "INCOME" },
   { name: "Reembolsos Corporativos", slug: "reembolsos", color: "#0d9488", icon: "BriefcaseBusiness", kind: "INCOME" },
+  { name: "Outras Receitas", slug: "outras-receitas", color: "#10b981", icon: "TrendingUp", kind: "INCOME" },
   { name: "Manutenção carro", slug: "manutencao-carro", color: "#f97316", icon: "Wrench", kind: "EXPENSE" },
   { name: "Combustível", slug: "combustivel", color: "#eab308", icon: "Fuel", kind: "EXPENSE" },
   { name: "Deslocamento Uber", slug: "deslocamento-uber", color: "#0ea5e9", icon: "CarFront", kind: "EXPENSE" },
@@ -114,15 +116,34 @@ async function main() {
 
   const existing = await prisma.user.findUnique({ where: { email: SEED_EMAIL } });
   if (existing) {
-    // Provisionamento idempotente: garante a categoria padrão "Outros" em
-    // contas já existentes sem sobrescrever personalizações.
-    const outros = CATEGORIES.find((category) => category.slug === "outros")!;
-    await prisma.category.upsert({
-      where: { userId_slug: { userId: existing.id, slug: "outros" } },
-      create: { ...outros, userId: existing.id, isDefault: true },
-      update: {},
-    });
-    console.log(`Usuário ${SEED_EMAIL} já existe. Categoria "Outros" garantida.`);
+    // Provisionamento idempotente: garante todas as categorias padrão (incluindo
+    // "Outros" e "Outras Receitas") e palavras-chave sem sobrescrever personalizações.
+    let provisioned = 0;
+    for (const category of CATEGORIES) {
+      const keywords =
+        DEFAULT_CATEGORIES.find((item) => item.slug === category.slug)?.keywords ?? [];
+      const existingCategory = await prisma.category.findUnique({
+        where: { userId_slug: { userId: existing.id, slug: category.slug } },
+      });
+      if (!existingCategory) {
+        await prisma.category.create({
+          data: { ...category, userId: existing.id, isDefault: true, keywords },
+        });
+        provisioned += 1;
+      } else if (
+        existingCategory.isDefault &&
+        (existingCategory.keywords?.length ?? 0) === 0 &&
+        keywords.length > 0
+      ) {
+        await prisma.category.update({
+          where: { id: existingCategory.id },
+          data: { keywords },
+        });
+      }
+    }
+    console.log(
+      `Usuário ${SEED_EMAIL} já existe. Categorias padrão garantidas${provisioned ? ` (+${provisioned})` : ""}.`,
+    );
     return;
   }
 
@@ -140,8 +161,10 @@ async function main() {
 
   const categoryBySlug = new Map<string, string>();
   for (const category of CATEGORIES) {
+    const keywords =
+      DEFAULT_CATEGORIES.find((item) => item.slug === category.slug)?.keywords ?? [];
     const created = await prisma.category.create({
-      data: { ...category, userId: user.id, isDefault: true },
+      data: { ...category, userId: user.id, isDefault: true, keywords },
     });
     categoryBySlug.set(created.slug, created.id);
   }

@@ -11,6 +11,7 @@
 | --- | --- | --- | --- |
 | Salário e Proventos | `salario` | INCOME | `#16a34a` |
 | Reembolsos Corporativos | `reembolsos` | INCOME | `#0d9488` |
+| Outras Receitas | `outras-receitas` | INCOME | `#10b981` |
 | Manutenção carro | `manutencao-carro` | EXPENSE | `#f97316` |
 | Combustível | `combustivel` | EXPENSE | `#eab308` |
 | Deslocamento Uber | `deslocamento-uber` | EXPENSE | `#0ea5e9` |
@@ -153,9 +154,12 @@ scripts/
 - **RecoveryCode** — 10 códigos de uso único gerados no cadastro. Apenas o hash SHA-256 com escopo
   do usuário é persistido; `usedAt` marca o consumo atômico.
 - **PasswordHistory** — hashes das últimas senhas.
-- **Category** — categorias por usuário (12 padrão, incluindo **Outros** `slug: "outros"` + customizadas).
-  Categorias padrão não podem ser excluídas; categorias customizadas excluídas transferem transações e
-  regras para **Outros**.
+- **Category** — categorias por usuário (13 padrão, incluindo **Outras Receitas** `slug: "outras-receitas"`,
+  `kind: "INCOME"`, cor `#10b981`, e **Outros** `slug: "outros"`, `kind: "EXPENSE"`, cor `#94a3b8`, +
+  customizadas). O campo `keywords String[] @default([])` armazena palavras-chave personalizadas
+  (normalizadas, únicas, até 20 termos de 2–40 caracteres) usadas na classificação automática das
+  importações. Categorias padrão não podem ser excluídas; categorias customizadas excluídas transferem
+  transações e regras para **Outras Receitas** (quando `INCOME`) ou **Outros** (quando `EXPENSE`).
 - **Transaction** — lançamentos com dedupe por fingerprint e tipo `INCOME | EXPENSE | REFUND | TRANSFER`.
   `paymentMethod` é o enum `PIX | CREDIT_CARD | DEBIT_CARD | AUTO_DEBIT | BOLETO | TED_DOC | PAYROLL | CASH | OTHER`;
   `statementId` e `city` vinculam compras de cartão ao ciclo da fatura; `payslipId` vincula rubricas
@@ -524,42 +528,96 @@ arquivo → parseDocument
 
 ## 8. Categorização automática
 
-1. Normaliza a descrição (sem acentos, minúscula).
-2. Consulta `MerchantRule` do usuário (prioridade).
-3. Aplica o dicionário de `DEFAULT_CATEGORIES` (12 categorias padrão, incluindo **Outros** —
-   `slug: "outros"`, `kind: "EXPENSE"`, cor `#94a3b8`). Empates de pontuação são resolvidos pela
-   palavra-chave mais específica (mais longa): `mercado livre` vence `mercado`, `amazon prime` vence
-   `amazon`.
-4. Se nada casar (fallback):
-   - descrições de varejo/e-commerce/loja/compra (`loja`, `shopee`, `mercado livre`, `compra`, `pedido`,
-     `online`, `marketplace` etc.) vão para **Compras e Outros** (`compras-outros`);
-   - lançamentos genéricos/avulsos (saques, `tarifa avulsa`/`tarifa bancária`, Pix/TED/DOC/transferências
-     sem palavra-chave específica e demais descrições não reconhecidas) vão para **Outros** (`outros`).
-5. Marca reembolso quando:
+`categorize(input)` (`src/lib/categorizer.ts`) recebe `description`, `amount`, `merchantRules`,
+`categories` (pool do usuário, com `kind` e `keywords`) e `type` (`INCOME` vs. `EXPENSE`/`REFUND`).
+
+1. Normaliza a descrição (sem acentos, minúscula) e define o fluxo: `INCOME` considera apenas
+   categorias `kind === "INCOME"`; `EXPENSE`, `REFUND` ou ausente consideram apenas categorias
+   `kind !== "INCOME"`.
+2. Consulta `MerchantRule` do usuário (prioridade máxima), **desde que a categoria da regra seja
+   compatível com o fluxo** — regras de saída são ignoradas em receitas e regras de receita são
+   ignoradas em despesas.
+3. Aplica as **palavras-chave personalizadas** das categorias customizadas (`isDefault: false`) do
+   usuário, com prioridade logo após o `MerchantRule` e antes do dicionário padrão (ex.: uma categoria
+   "Educação e Cursos" com `udemy, alura` vence termos genéricos; uma categoria com `amazon` vence
+   "Compras e Outros").
+4. Aplica o dicionário de `DEFAULT_CATEGORIES` (13 categorias padrão, incluindo **Outras Receitas** —
+   `slug: "outras-receitas"`, `kind: "INCOME"`, cor `#10b981` — e **Outros** — `slug: "outros"`,
+   `kind: "EXPENSE"`, cor `#94a3b8`). Categorias padrão antigas sem `keywords` recebem backfill do
+   dicionário embutido (`resolvePool`, `ensureDefaultCategories` e migração). Empates de pontuação são
+   resolvidos pela palavra-chave mais específica (mais longa): `mercado livre` vence `mercado`,
+   `amazon prime` vence `amazon`.
+5. Se nada casar (fallback por tipo):
+   - **Receitas (`INCOME`)**: **Outras Receitas** (`outras-receitas`);
+   - **Despesas (`EXPENSE`/`REFUND`)**: descrições de varejo/e-commerce/loja/compra (`loja`, `shopee`,
+     `mercado livre`, `compra`, `pedido`, `online`, `marketplace` etc.) vão para **Compras e Outros**
+     (`compras-outros`); lançamentos genéricos/avulsos (saques, `tarifa avulsa`/tarifa bancária,
+     Pix/TED/DOC/transferências sem palavra-chave específica e demais descrições não reconhecidas) vão
+     para **Outros** (`outros`).
+6. Marca reembolso somente em despesas quando:
    - a descrição contém Uber/99/táxi **e**
    - a cidade extraída não pertence à RMSP; ou
    - a categoria é refeição/alimentação/hospedagem/combustível e a cidade está fora da RMSP; ou
    - a descrição indica serviço de viagem (hotel, pousada, posto, pedágio, passagem) fora da RMSP; ou
    - a regra do comerciante define `reimbursable=true`.
 
+### Isolamento contábil entre Entradas e Saídas
+
+- Em `POST /api/import` e no wizard `/importar`, `INCOME` só aceita categoria `kind === "INCOME"`
+  (fallback `outras-receitas`/`salario`); `EXPENSE`/`REFUND` só aceitam categorias de saída (fallback
+  `outros`); `TRANSFER` fica sem categoria. Um `categorySlug` incompatível enviado na linha é ignorado.
+  Regras aprendidas automaticamente (`MerchantRule`) continuam sendo gravadas apenas para `EXPENSE`.
+- Os canais de importação (`/importar`) agrupam o seletor em lote em `optgroup` Entradas/Saídas e
+  filtram o seletor de cada linha pelo tipo do lançamento.
+- `CategoryMenu` recebe `transactionType` e exibe primeiro as categorias compatíveis (Entradas/Receitas
+  no topo para `INCOME`; Saídas/Despesas no topo para `EXPENSE`), com o toggle discreto
+  *"Mostrar categorias de saída"* / *"Mostrar categorias de entrada"* para revelar o outro grupo.
+- O modal **Novo lançamento** (`/transacoes`) filtra o dropdown de categorias pelo tipo selecionado e
+  limpa a categoria atual quando ela se torna incompatível ao alternar entre Receita e Despesa.
+
 ### Provisionamento idempotente de categorias
 
-- `provisionUserData` cria as 12 categorias padrão para novos usuários (`POST /api/auth/register`).
+- `provisionUserData` cria as 13 categorias padrão (com `keywords`) para novos usuários
+  (`POST /api/auth/register`).
 - `ensureDefaultCategories(userId)` / `getCategories(userId)` / `listCategories(userId)` fazem
   `createMany(..., skipDuplicates: true)` apenas das categorias padrão ausentes — contas já existentes
-  recebem **Outros** automaticamente sem perder nome/cor personalizados. A migração
-  `20261218000000_default_category_outros` também provisiona **Outros** para todas as contas existentes
-  no banco (`INSERT ... WHERE NOT EXISTS ... slug = 'outros'`).
-- `prisma/seed.ts` inclui **Outros** e garante upsert idempotente para o usuário de seed já existente.
+  recebem **Outros** e **Outras Receitas** automaticamente sem perder nome/cor personalizados — e fazem
+  backfill de `keywords` nas categorias padrão que ainda estejam sem termos. A migração
+  `20261219000000_category_keywords_income_fallback` adiciona `Category.keywords`, faz o backfill do
+  dicionário nas categorias padrão existentes e provisiona **Outras Receitas** para todas as contas
+  (`INSERT ... WHERE NOT EXISTS ... slug = 'outras-receitas'`).
+- `prisma/seed.ts` importa `DEFAULT_CATEGORIES` (13 categorias, incluindo **Outros** e **Outras
+  Receitas** com palavras-chave) e garante provisionamento idempotente para o usuário de seed já
+  existente.
 
-### Edição e gestão de categorias
+### Cadastro, edição e gestão de categorias
 
-- `PATCH /api/categories/[id]` (`categoryUpdateSchema`, Zod `.strict()`) altera apenas `name` (1–60
-  caracteres, sem duplicar nome do mesmo usuário, case-insensitive) e `color` (`#RRGGBB`), preservando o
-  `slug` interno; escopo `where: { id, userId }` (IDOR → 404). Conflito de nome → 409 `DUPLICATE_CATEGORY`.
-- `DELETE /api/categories/[id]` bloqueia categorias padrão (`isDefault`, incluindo `outros` e `salario`)
-  com 422 `DEFAULT_CATEGORY`. Para categorias customizadas, reatribui atomicamente `Transaction` e
-  `MerchantRule` para **Outros** dentro de `prisma.$transaction` antes de excluir a categoria.
+- `POST /api/categories` (`categoryCreateSchema`, Zod `.strict()`):
+  - `name`: string limpa de 1 a 60 caracteres; duplicidade case-insensitive no escopo do usuário →
+    409 `DUPLICATE_CATEGORY`;
+  - `kind`: enum obrigatório `"INCOME" | "EXPENSE"` (Entrada/Receita vs. Saída/Despesa);
+  - `color`: `#RRGGBB` opcional (cor padrão automática `#10b981` para `INCOME` e `#64748b` para
+    `EXPENSE`);
+  - `keywords`: array opcional de até 20 termos normalizados (sem acentos, minúsculos, únicos, 2–40
+    caracteres cada).
+
+  Gera `slug` seguro e único por usuário (`slugify(name)` com sufixo incremental `-2`, `-3`...), marca
+  `isDefault: false`, registra `AuditLog` (`category.create`) e chama `revalidateFinancialPaths()`,
+  retornando `201` com a categoria criada. Usuário sem vínculo → 404 `NOT_FOUND`.
+- `GET /api/categories` lista as categorias do usuário com provisionamento idempotente.
+- `PATCH /api/categories/[id]` (`categoryUpdateSchema`, Zod `.strict()`) altera `name` (1–60
+  caracteres, sem duplicar nome do mesmo usuário, case-insensitive), `color` (`#RRGGBB`) e/ou
+  `keywords` (mesmas regras de normalização), preservando `slug` e `kind`; escopo
+  `where: { id, userId }` (IDOR → 404). Conflito de nome → 409 `DUPLICATE_CATEGORY`.
+- `DELETE /api/categories/[id]` bloqueia categorias padrão (`isDefault`, incluindo `outros`,
+  `outras-receitas` e `salario`) com 422 `DEFAULT_CATEGORY`. Para categorias customizadas, escolhe o
+  fallback pelo `kind` e reatribui atomicamente `Transaction` e `MerchantRule` dentro de
+  `prisma.$transaction` antes de excluir a categoria:
+  - `INCOME` → **Outras Receitas** (`outras-receitas`);
+  - `EXPENSE` (ou `BOTH`) → **Outros** (`outros`).
+
+  A resposta inclui `fallbackSlug`, `fallbackCategoryId`, `fallbackName`, `movedTransactions` e
+  `movedRules`.
 - `PATCH /api/transactions/[id]` aceita `categoryId` e `memorizeRule?: boolean`; com `memorizeRule=true`
   cria/atualiza `MerchantRule` pelo estabelecimento normalizado (`normalizeMerchantKey`) com o slug da
   categoria e o escopo de reembolso do lançamento. Sempre valida a categoria pertencente ao usuário e
@@ -568,7 +626,7 @@ arquivo → parseDocument
   `{ transactionIds: string[], categoryId: string, memorizeRules?: boolean }`) valida a categoria e
   todos os IDs no escopo do usuário (sem atualização parcial se algum ID não pertencer à conta), atualiza
   em lote e, com `memorizeRules=true`, grava uma regra por estabelecimento distinto.
-- Todas as mutações registram `AuditLog` (`category.update`, `category.delete`,
+- Todas as mutações registram `AuditLog` (`category.create`, `category.update`, `category.delete`,
   `transaction.update`, `transaction.bulk_category`) e chamam `revalidateFinancialPaths()`.
 
 ## 9. APIs
@@ -589,8 +647,8 @@ arquivo → parseDocument
 | GET/POST | `/api/transactions` | Lista e cria lançamentos. |
 | PATCH/DELETE | `/api/transactions/[id]` | Atualiza (inclui `categoryId` e `memorizeRule?: boolean` para gravar `MerchantRule`) e exclui. |
 | PATCH | `/api/transactions/bulk-category` | Reclassifica vários lançamentos de uma vez (`transactionIds`, `categoryId`, `memorizeRules?`) com escopo por `userId`. |
-| GET/POST | `/api/categories` | Lista (com provisionamento idempotente de `outros`) e cria categorias. |
-| PATCH/DELETE | `/api/categories/[id]` | Edita nome/cor preservando o slug; exclui apenas categorias customizadas migrando transações e regras para `Outros`. |
+| GET/POST | `/api/categories` | Lista (com provisionamento idempotente de `outros`/`outras-receitas` e backfill de keywords) e cria categorias (`name`, `kind` obrigatório `INCOME`/`EXPENSE`, `color?`, `keywords?`; 409 `DUPLICATE_CATEGORY` em duplicidade). |
+| PATCH/DELETE | `/api/categories/[id]` | Edita nome/cor/palavras-chave preservando slug e tipo; exclui apenas categorias customizadas migrando transações e regras para `Outras Receitas` (INCOME) ou `Outros` (EXPENSE). |
 | POST | `/api/import` | Recebe lote sanitizado multi-documento (`documentType`, `metadata`, `contracts`, `rows`) com reconciliação e persistência de dívidas. |
 | POST | `/api/import/smart-parse` | Classifica texto/linhas sanitizados (`BANK_STATEMENT`, `PAYSLIP`, `CREDIT_CARD`, financiamentos ou `OTHER_EXPENSE`) via Gemini 2.5 Flash ou heurística. |
 | GET | `/api/refunds` | Cofre de reembolsos. |
@@ -683,17 +741,28 @@ Cada item calcula:
   detalhadas e gráfico comparativo.
 - **Reclassificação rápida de categoria:** todas as listagens de lançamentos (tabela do Dashboard,
   compras do Cartão, Despesas de trabalho, drill-down, pré-visualização de `/importar` e `/transacoes`)
-  usam `CategoryMenu` (badge clicável com a cor, menu em portal). A alteração é otimista via
-  `PATCH /api/transactions/[id]` e exibe o toast `CategoryEditToast` com **“Memorizar para este
-  estabelecimento”** (`POST /api/merchant-rules`) e **“Aplicar aos demais iguais”**
-  (`PATCH /api/transactions/bulk-category`). No drill-down, o gráfico de rosca e os subtotais são
-  recalculados imediatamente a partir das transações mescladas com o override local; no wizard, a
+  usam `CategoryMenu` (badge clicável com a cor, menu em portal) filtrado pelo tipo do lançamento:
+  Entradas/Receitas no topo para `INCOME`, Saídas/Despesas no topo para `EXPENSE`, com toggle discreto
+  *"Mostrar categorias de saída"* / *"Mostrar categorias de entrada"*. O rodapé do menu traz
+  **“+ Nova categoria”**, que abre `NewCategoryDialog` (`src/components/category-form.tsx`) já
+  pré-configurado com o tipo do lançamento; ao salvar (`POST /api/categories`), a categoria é adicionada
+  ao menu e aplicada imediatamente ao lançamento via `onSelect` (mesma alteração otimista + toast
+  `CategoryEditToast`). A alteração é otimista via `PATCH /api/transactions/[id]` e exibe o toast com
+  **“Memorizar para este estabelecimento”** (`POST /api/merchant-rules`) e **“Aplicar aos demais
+  iguais”** (`PATCH /api/transactions/bulk-category`). No drill-down, o gráfico de rosca e os subtotais
+  são recalculados imediatamente a partir das transações mescladas com o override local; no wizard, a
   pré-visualização permite memorizar a regra antes de importar.
-- **Lançamentos → Categorias (`/transacoes?tab=categorias`):** `CategoriesManager` lista todas as
-  categorias (com destaque para **Outros**), permite editar nome e cor em paleta visual
-  (`PATCH /api/categories/[id]`) e excluir categorias customizadas com confirmação
-  (`DELETE /api/categories/[id]`, migração automática para **Outros**). Em `/transacoes`, checkboxes por
-  linha abrem a barra flutuante “Alterar categoria de N lançamentos para [categoria]” com opção de
+- **Lançamentos → Categorias (`/transacoes?tab=categorias`):** `CategoriesManager` abre com o card
+  **“Cadastrar nova categoria”** (`CategoryCreateForm`: tipo segmentado Entrada (Receita)/Saída
+  (Despesa) com exemplos dinâmicos, paleta de 12 cores + cor livre `#RRGGBB` + pré-visualização do badge
+  e campo de tags de palavras-chave), destaques para os fallbacks **Outras Receitas** e **Outros**, e
+  listagens em duas seções (`INCOME` e `EXPENSE`) com badge colorido, tipo, palavras-chave, contador de
+  lançamentos vinculados (`getCategoryTransactionCounts`) e ações **Editar** (nome, cor e palavras-chave
+  via `PATCH /api/categories/[id]`) e **Excluir** (somente customizadas, com confirmação e fallback por
+  tipo via `DELETE /api/categories/[id]`). O modal **Novo lançamento** filtra o dropdown de categorias
+  pelo tipo selecionado (limpando a seleção ao alternar Receita/Despesa) e oferece **“+ Nova categoria”**
+  ao lado do campo, aplicando a categoria criada diretamente ao formulário. Em `/transacoes`, checkboxes
+  por linha abrem a barra flutuante “Alterar categoria de N lançamentos para [categoria]” com opção de
   memorizar regras em lote.
 - Toda mutação financeira (importação, lançamentos, categorias, reset, reembolsos e investimentos)
   invalida as rotas do Dashboard, Cartão, Parecer, Evolução e Transações para evitar cache obsoleto.
@@ -866,7 +935,7 @@ Playwright). Eles não são necessários para o deploy automático e podem ser a
 npm test
 ```
 
-A suíte cobre 184 casos em `tests/` (23 arquivos): remoção de
+A suíte cobre 193 casos em `tests/` (23 arquivos): remoção de
 CPF/CNPJ/cartão/conta/endereço/PIS/matrícula/contrato/chave Pix aleatória, cartão mascarado, linha
 digitável de boleto, raiz de CNPJ de MEI, homoglyphs, titular dinâmico sem rótulo e terceiros em
 Pix/TED, preservação de descrições comerciais, parsers de extrato/holerite/fatura/financiamento/outras
@@ -887,9 +956,15 @@ competência x data de caixa, reparo de mojibake CP850, dicionário legal trabal
 consignado preservado com `Valor devedor 0,00` e transição de contratos 908 → 341), reconciliação de
 TEDs salariais (adiantamento/líquido/13º base 1301), inferência de `paymentMethod`, drill-down de
 categorias com subtotais Pessoal + Profissional, consolidação e CSV anonimizado da aba Despesas de
-trabalho, categoria padrão **Outros** (constantes, fallback de categorização para genéricos/avulsos vs.
-varejo em Compras e Outros, provisionamento idempotente), PATCH/DELETE de categorias (nome/cor, nome
-duplicado, payload inválido, CSRF, IDOR, bloqueio de padrão, migração de transações/regras para Outros),
+trabalho, categorias padrão **Outros** e **Outras Receitas** (13 categorias, fallback de categorização
+para receitas vs. genéricos/avulsos vs. varejo em Compras e Outros, provisionamento idempotente e
+backfill de `keywords`), cadastro de categorias `INCOME`/`EXPENSE` com `keywords` normalizadas, cor
+padrão automática por tipo, slug único com sufixo `-2`/`-3`, duplicidade 409, payload inválido/extra
+(Zod `.strict()`), CSRF, IDOR, auditoria `category.create` e `revalidateFinancialPaths()`,
+categorização por palavras-chave personalizadas (prioridade sobre o dicionário, `MerchantRule`
+compatível com o fluxo e fallback `Outras Receitas`/`Outros`), PATCH/DELETE de categorias
+(nome/cor/keywords, nome duplicado, payload inválido, CSRF, IDOR, bloqueio de padrão, migração de
+transações/regras para **Outras Receitas** em `INCOME` e para **Outros** em `EXPENSE`),
 reclassificação individual e em lote de lançamentos com `MerchantRule` e recálculo do Dashboard, hash
 de códigos de recuperação, schemas Zod de cadastro, login, transações, contratos, investimentos, reset
 e importação, bloqueio de login com fake timers, geração de 10 códigos, uso único, TOTP com anti-replay
@@ -910,14 +985,18 @@ de texto livre, wizard e seleção de tipo), a sincronização de conta/dívidas
 `R$ 0,00` após extrato + cartão + financiamento, o seletor de mês, o parecer (quatro seções, exportação
 e API), a evolução mensal (página, API e estado vazio), a carteira de investimentos
 (criar/atualizar/remover), o reset financeiro (senha + `ZERAR`, preservação da conta e estado vazio) e
-o acesso às páginas `/termos` e `/privacidade`. Os 32 testes E2E incluem também a importação de
+o acesso às páginas `/termos` e `/privacidade`. Os 34 testes E2E incluem também a importação de
 holerite pelo wizard (PDF local, receitas/descontos/leis trabalhistas e visão de holerite), a
 substituição provisório → definitivo com reconciliação de TEDs e preservação do consignado, o
 drill-down de categorias e a aba **Despesas de trabalho** com confirmação de recebimento, vínculo de
-crédito do extrato e exportação CSV anonimizada, além da categoria **Outros**, reclassificação inline
-no Dashboard e no drill-down com recálculo imediato do gráfico e memorização de regra, edição em lote em
-Lançamentos, gerenciador de categorias (editar nome/cor e excluir customizada migrando para Outros) e
-memorização de regra na pré-visualização de `/importar`.
+crédito do extrato e exportação CSV anonimizada, além das categorias **Outros**/**Outras Receitas**,
+reclassificação inline no Dashboard e no drill-down com recálculo imediato do gráfico e memorização de
+regra, edição em lote em Lançamentos, gerenciador de categorias (cadastro de categorias de
+Entrada/Receita e Saída/Despesa com seções, cores e palavras-chave; edição de nome/cor/palavras-chave;
+exclusão de customizada migrando para Outros/Outras Receitas), o atalho **+ Nova categoria** no
+`CategoryMenu` com aplicação imediata ao lançamento, a filtragem por tipo nos seletores e no modal
+**Novo lançamento**, a categorização por palavras-chave personalizadas na importação e a memorização de
+regra na pré-visualização de `/importar`.
 
 ### Cenários críticos a testar
 

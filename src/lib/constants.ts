@@ -30,6 +30,14 @@ export const DEFAULT_CATEGORIES: CategorySeed[] = [
     keywords: ["reembolso", "estorno", "corporativo", "empresa", "pix recebido"],
   },
   {
+    name: "Outras Receitas",
+    slug: "outras-receitas",
+    color: "#10b981",
+    icon: "TrendingUp",
+    kind: "INCOME",
+    keywords: [],
+  },
+  {
     name: "Manutenção carro",
     slug: "manutencao-carro",
     color: "#f97316",

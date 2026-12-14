@@ -169,6 +169,7 @@ model Category {
   icon      String       @default("Wallet")
   kind      CategoryKind @default(EXPENSE)
   isDefault Boolean      @default(false)
+  keywords  String[]     @default([]) // palavras-chave para classificação automática
   createdAt DateTime     @default(now())
   user      User         @relation(fields: [userId], references: [id], onDelete: Cascade)
 

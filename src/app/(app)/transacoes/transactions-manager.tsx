@@ -23,6 +23,7 @@ import {
   CategoryMenu,
   useCategoryQuickEdit,
 } from "@/components/category-picker";
+import { NewCategoryDialog } from "@/components/category-form";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Dialog } from "@/components/ui/dialog";
@@ -113,9 +114,6 @@ export function TransactionsManager({
   const [categoryFilter, setCategoryFilter] = React.useState("ALL");
   const [reimbursableOnly, setReimbursableOnly] = React.useState(false);
   const [deletingId, setDeletingId] = React.useState<string | null>(null);
-  const [categoryDraft, setCategoryDraft] = React.useState({ name: "", color: "#0f766e", kind: "EXPENSE" });
-  const [categorySaving, setCategorySaving] = React.useState(false);
-  const [categoryError, setCategoryError] = React.useState<string | null>(null);
   const [selectedIds, setSelectedIds] = React.useState<Set<string>>(new Set());
   const [bulkCategoryId, setBulkCategoryId] = React.useState("");
   const [bulkMemorize, setBulkMemorize] = React.useState(false);
@@ -304,27 +302,13 @@ export function TransactionsManager({
     }
   };
 
-  const createCategory = async (event: React.FormEvent) => {
-    event.preventDefault();
-    setCategoryError(null);
-    setCategorySaving(true);
-    try {
-      const data = await postJson<{ category: Category }>("/api/categories", {
-        name: categoryDraft.name,
-        color: categoryDraft.color,
-        kind: categoryDraft.kind,
-      });
-      setCategories((list) => [...list, data.category]);
-      setForm((state) => ({ ...state, categoryId: data.category.id }));
-      setCategoryDialogOpen(false);
-      setCategoryDraft({ name: "", color: "#0f766e", kind: "EXPENSE" });
-      router.refresh();
-    } catch (err) {
-      setCategoryError(err instanceof ApiError ? err.message : "Não foi possível criar a categoria.");
-    } finally {
-      setCategorySaving(false);
-    }
-  };
+  const compatibleFormCategories = React.useMemo(
+    () =>
+      categories.filter((category) =>
+        form.type === "INCOME" ? category.kind === "INCOME" : category.kind !== "INCOME",
+      ),
+    [categories, form.type],
+  );
 
   return (
     <div className="space-y-5">
@@ -467,6 +451,7 @@ export function TransactionsManager({
                       value={tx.category}
                       onSelect={(category) => quickEdit.reassign(tx, category)}
                       testId={`tx-category-${tx.id}`}
+                      transactionType={tx.type}
                     />
                   </td>
                   <td className="whitespace-nowrap px-4 py-3 text-muted-foreground">
@@ -632,10 +617,25 @@ export function TransactionsManager({
               <Select
                 id="tx-type"
                 value={form.type}
-                onChange={(event) => setForm((state) => ({ ...state, type: event.target.value as TransactionType }))}
+                onChange={(event) => {
+                  const nextType = event.target.value as TransactionType;
+                  setForm((state) => {
+                    const current = categories.find((category) => category.id === state.categoryId);
+                    const stillCompatible = current
+                      ? nextType === "INCOME"
+                        ? current.kind === "INCOME"
+                        : current.kind !== "INCOME"
+                      : true;
+                    return {
+                      ...state,
+                      type: nextType,
+                      categoryId: stillCompatible ? state.categoryId : "",
+                    };
+                  });
+                }}
               >
-                <option value="EXPENSE">Despesa</option>
-                <option value="INCOME">Receita</option>
+                <option value="EXPENSE">Despesa (Saída)</option>
+                <option value="INCOME">Receita (Entrada)</option>
                 <option value="REFUND">Estorno / reembolso recebido</option>
                 <option value="TRANSFER">Transferência</option>
               </Select>
@@ -690,10 +690,13 @@ export function TransactionsManager({
 
           <div className="space-y-2">
             <div className="flex items-center justify-between">
-              <Label htmlFor="tx-category">Categoria</Label>
+              <Label htmlFor="tx-category">
+                Categoria {form.type === "INCOME" ? "(Entrada / Receita)" : "(Saída / Despesa)"}
+              </Label>
               <button
                 type="button"
                 onClick={() => setCategoryDialogOpen(true)}
+                data-testid="open-new-category"
                 className="text-[11px] font-medium text-primary hover:underline"
               >
                 + Nova categoria
@@ -701,16 +704,22 @@ export function TransactionsManager({
             </div>
             <Select
               id="tx-category"
+              data-testid="tx-category-select"
               value={form.categoryId}
               onChange={(event) => setForm((state) => ({ ...state, categoryId: event.target.value }))}
             >
               <option value="">Sem categoria</option>
-              {categories.map((category) => (
+              {compatibleFormCategories.map((category) => (
                 <option key={category.id} value={category.id}>
                   {category.name}
                 </option>
               ))}
             </Select>
+            <p className="text-[10px] text-muted-foreground">
+              {form.type === "INCOME"
+                ? "Exibindo apenas categorias de Entrada (Receitas)."
+                : "Exibindo apenas categorias de Saída (Despesas)."}
+            </p>
           </div>
 
           <div className="space-y-2">
@@ -818,60 +827,16 @@ export function TransactionsManager({
         </form>
       </Dialog>
 
-      <Dialog
+      <NewCategoryDialog
         open={categoryDialogOpen}
         onOpenChange={setCategoryDialogOpen}
-        title="Nova categoria"
-        description="Categorias personalizadas ficam disponíveis para lançamentos e aprendizado."
-      >
-        {categoryError ? <p className="mb-3 text-xs text-red-600">{categoryError}</p> : null}
-        <form onSubmit={createCategory} className="space-y-4">
-          <div className="space-y-2">
-            <Label htmlFor="cat-name">Nome</Label>
-            <Input
-              id="cat-name"
-              value={categoryDraft.name}
-              onChange={(event) => setCategoryDraft((state) => ({ ...state, name: event.target.value }))}
-              minLength={2}
-              maxLength={40}
-              required
-            />
-          </div>
-          <div className="grid gap-4 sm:grid-cols-2">
-            <div className="space-y-2">
-              <Label htmlFor="cat-color">Cor</Label>
-              <input
-                id="cat-color"
-                type="color"
-                value={categoryDraft.color}
-                onChange={(event) => setCategoryDraft((state) => ({ ...state, color: event.target.value }))}
-                className="h-10 w-full cursor-pointer rounded-lg border bg-background p-1"
-              />
-            </div>
-            <div className="space-y-2">
-              <Label htmlFor="cat-kind">Tipo</Label>
-              <Select
-                id="cat-kind"
-                value={categoryDraft.kind}
-                onChange={(event) => setCategoryDraft((state) => ({ ...state, kind: event.target.value }))}
-              >
-                <option value="EXPENSE">Despesa</option>
-                <option value="INCOME">Receita</option>
-                <option value="BOTH">Ambos</option>
-              </Select>
-            </div>
-          </div>
-          <div className="flex justify-end gap-2">
-            <Button type="button" variant="ghost" onClick={() => setCategoryDialogOpen(false)}>
-              Cancelar
-            </Button>
-            <Button type="submit" disabled={categorySaving}>
-              {categorySaving ? <Loader2 className="size-4 animate-spin" /> : <Plus className="size-4" />}
-              Criar categoria
-            </Button>
-          </div>
-        </form>
-      </Dialog>
+        initialKind={form.type === "INCOME" ? "INCOME" : "EXPENSE"}
+        onCreated={(category) => {
+          setCategories((list) => [...list.filter((item) => item.id !== category.id), category]);
+          setForm((state) => ({ ...state, categoryId: category.id }));
+          router.refresh();
+        }}
+      />
     </div>
   );
 }

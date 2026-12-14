@@ -268,13 +268,46 @@ export const transactionUpdateSchema = transactionSchema
   })
   .partial();
 
-export const categorySchema = z
+const normalizeKeywordValue = (value: string) =>
+  value
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .trim();
+
+const keywordItemSchema = z
+  .string()
+  .trim()
+  .min(2, "Cada palavra-chave deve ter ao menos 2 caracteres.")
+  .max(40, "Cada palavra-chave deve ter no máximo 40 caracteres.")
+  .transform((value) => normalizeKeywordValue(value));
+
+/** Palavras-chave opcionais (até 20 termos normalizados de 2 a 40 caracteres). */
+export const categoryKeywordsSchema = z
+  .array(keywordItemSchema)
+  .max(20, "Máximo de 20 palavras-chave por categoria.")
+  .transform((items) =>
+    Array.from(new Set(items.filter((item) => item.length >= 2 && item.length <= 40))),
+  )
+  .optional();
+
+export const categoryCreateSchema = z
   .object({
-    name: z.string().trim().min(2).max(40),
-    color: z.string().regex(/^#[0-9a-fA-F]{6}$/).optional(),
-    kind: z.enum(["INCOME", "EXPENSE", "BOTH"]).optional(),
+    name: z
+      .string()
+      .trim()
+      .min(1, "Informe ao menos 1 caractere.")
+      .max(60, "Máximo de 60 caracteres."),
+    kind: z.enum(["INCOME", "EXPENSE"], {
+      message: "Informe o tipo da categoria: INCOME (Entrada) ou EXPENSE (Saída).",
+    }),
+    color: z.string().regex(/^#[0-9a-fA-F]{6}$/, "Cor inválida. Use #RRGGBB.").optional(),
+    keywords: categoryKeywordsSchema,
   })
   .strict();
+
+/** Alias de compatibilidade para o contrato de criação de categoria. */
+export const categorySchema = categoryCreateSchema;
 
 export const categoryUpdateSchema = z
   .object({
@@ -285,11 +318,16 @@ export const categoryUpdateSchema = z
       .max(60, "Máximo de 60 caracteres.")
       .optional(),
     color: z.string().regex(/^#[0-9a-fA-F]{6}$/, "Cor inválida. Use #RRGGBB.").optional(),
+    keywords: categoryKeywordsSchema,
   })
   .strict()
-  .refine((data) => data.name !== undefined || data.color !== undefined, {
-    message: "Informe o nome ou a cor da categoria.",
-  });
+  .refine(
+    (data) =>
+      data.name !== undefined || data.color !== undefined || data.keywords !== undefined,
+    {
+      message: "Informe o nome, a cor ou as palavras-chave da categoria.",
+    },
+  );
 
 export const bulkCategorySchema = z
   .object({

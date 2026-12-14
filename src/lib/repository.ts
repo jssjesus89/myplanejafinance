@@ -115,6 +115,7 @@ function mapCategory(category: any): Category {
     icon: category.icon,
     kind: category.kind,
     isDefault: Boolean(category.isDefault),
+    keywords: Array.isArray(category.keywords) ? category.keywords.map(String) : [],
   };
 }
 
@@ -764,6 +765,7 @@ export async function provisionUserData(userId: string) {
           icon: category.icon,
           kind: (category.kind ?? "EXPENSE") as any,
           isDefault: true,
+          keywords: [...category.keywords],
         },
       });
       categoryIds.set(category.slug, created.id);
@@ -908,46 +910,73 @@ export async function provisionUserData(userId: string) {
 
 /**
  * Provisionamento idempotente das categorias padrão. Cria somente as que
- * faltam (ex.: "Outros" em contas antigas), sem sobrescrever nome/cor de
- * categorias já existentes.
+ * faltam (ex.: "Outros" e "Outras Receitas" em contas antigas), sem
+ * sobrescrever nome/cor personalizados, e garante as palavras-chave embutidas
+ * nas categorias padrão que ainda estejam sem termos.
  */
 export async function ensureDefaultCategories(userId: string): Promise<void> {
   if (isDemoMode()) {
     const state = await getDemoState();
     for (const seed of DEFAULT_CATEGORIES) {
-      if (state.categories.some((category) => category.slug === seed.slug)) continue;
-      state.categories.push({
-        id: `cat-${seed.slug}`,
-        name: seed.name,
-        slug: seed.slug,
-        color: seed.color,
-        icon: seed.icon,
-        kind: seed.kind ?? "EXPENSE",
-        isDefault: true,
-      });
+      const existing = state.categories.find((category) => category.slug === seed.slug);
+      if (!existing) {
+        state.categories.push({
+          id: `cat-${seed.slug}`,
+          name: seed.name,
+          slug: seed.slug,
+          color: seed.color,
+          icon: seed.icon,
+          kind: seed.kind ?? "EXPENSE",
+          isDefault: true,
+          keywords: [...seed.keywords],
+        });
+        continue;
+      }
+      if (
+        existing.isDefault &&
+        seed.keywords.length > 0 &&
+        (!existing.keywords || existing.keywords.length === 0)
+      ) {
+        existing.keywords = [...seed.keywords];
+      }
     }
     return;
   }
+
   const client = db();
   const existing = await client.category.findMany({
     where: { userId },
-    select: { slug: true },
+    select: { slug: true, keywords: true, isDefault: true },
   });
   const have = new Set(existing.map((row: any) => String(row.slug)));
   const missing = DEFAULT_CATEGORIES.filter((category) => !have.has(category.slug));
-  if (missing.length === 0) return;
-  await client.category.createMany({
-    data: missing.map((category) => ({
-      userId,
-      name: category.name,
-      slug: category.slug,
-      color: category.color,
-      icon: category.icon,
-      kind: (category.kind ?? "EXPENSE") as any,
-      isDefault: true,
-    })),
-    skipDuplicates: true,
-  });
+  if (missing.length > 0) {
+    await client.category.createMany({
+      data: missing.map((category) => ({
+        userId,
+        name: category.name,
+        slug: category.slug,
+        color: category.color,
+        icon: category.icon,
+        kind: (category.kind ?? "EXPENSE") as any,
+        isDefault: true,
+        keywords: [...category.keywords],
+      })),
+      skipDuplicates: true,
+    });
+  }
+
+  // Backfill de palavras-chave em categorias padrão antigas (migração de dados).
+  for (const row of existing as any[]) {
+    if (!row.isDefault) continue;
+    if (Array.isArray(row.keywords) && row.keywords.length > 0) continue;
+    const seed = DEFAULT_CATEGORIES.find((category) => category.slug === row.slug);
+    if (!seed || seed.keywords.length === 0) continue;
+    await client.category.updateMany({
+      where: { userId, slug: row.slug, isDefault: true },
+      data: { keywords: [...seed.keywords] },
+    });
+  }
 }
 
 export async function getCategories(userId: string): Promise<Category[]> {
@@ -965,6 +994,142 @@ export async function listCategories(userId: string): Promise<Category[]> {
   return getCategories(userId);
 }
 
+const CATEGORY_DEFAULT_COLOR: Record<"INCOME" | "EXPENSE", string> = {
+  INCOME: "#10b981",
+  EXPENSE: "#64748b",
+};
+
+const FALLBACK_CATEGORY_SLUG: Record<"INCOME" | "EXPENSE", string> = {
+  INCOME: "outras-receitas",
+  EXPENSE: "outros",
+};
+
+function normalizeCategoryKeywords(values?: string[] | null): string[] {
+  const result: string[] = [];
+  for (const raw of values ?? []) {
+    const value = normalizeText(String(raw ?? ""));
+    if (value.length < 2 || value.length > 40) continue;
+    if (result.includes(value)) continue;
+    if (result.length >= 20) break;
+    result.push(value);
+  }
+  return result;
+}
+
+function slugifyCategoryName(name: string): string {
+  return (
+    normalizeText(name)
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/(^-|-$)/g, "") || "categoria"
+  );
+}
+
+export type CategoryCreateInput = {
+  name: string;
+  kind: "INCOME" | "EXPENSE";
+  color?: string;
+  keywords?: string[];
+};
+
+export type CategoryCreateResult =
+  | { ok: true; category: Category }
+  | { ok: false; code: "DUPLICATE_NAME" | "NOT_FOUND" };
+
+export async function createCategory(
+  userId: string,
+  data: CategoryCreateInput,
+): Promise<CategoryCreateResult> {
+  const name = data.name.trim();
+  const color = (data.color ?? CATEGORY_DEFAULT_COLOR[data.kind]).toLowerCase();
+  const keywords = normalizeCategoryKeywords(data.keywords);
+  const baseSlug = slugifyCategoryName(name);
+
+  if (isDemoMode()) {
+    const state = await getDemoState();
+    if (!state.users.some((user) => user.id === userId)) {
+      return { ok: false, code: "NOT_FOUND" };
+    }
+    if (state.categories.some((item) => normalizeText(item.name) === normalizeText(name))) {
+      return { ok: false, code: "DUPLICATE_NAME" };
+    }
+    let slug = baseSlug;
+    let suffix = 2;
+    while (state.categories.some((item) => item.slug === slug)) {
+      slug = `${baseSlug}-${suffix}`;
+      suffix += 1;
+    }
+    const category: Category = {
+      id: `cat-${randomUUID()}`,
+      name,
+      slug,
+      color,
+      icon: "Tag",
+      kind: data.kind,
+      isDefault: false,
+      keywords,
+    };
+    state.categories.push(category);
+    return { ok: true, category: { ...category, keywords: [...category.keywords] } };
+  }
+
+  const client = db();
+  const duplicate = await client.category.findFirst({
+    where: { userId, name: { equals: name, mode: "insensitive" } },
+  });
+  if (duplicate) return { ok: false, code: "DUPLICATE_NAME" };
+
+  const existing = await client.category.findMany({
+    where: { userId },
+    select: { slug: true },
+  });
+  const used = new Set(existing.map((row: any) => String(row.slug)));
+  let slug = baseSlug;
+  let suffix = 2;
+  while (used.has(slug)) {
+    slug = `${baseSlug}-${suffix}`;
+    suffix += 1;
+  }
+
+  const row = await client.category.create({
+    data: {
+      userId,
+      name,
+      slug,
+      color,
+      icon: "Tag",
+      kind: data.kind as any,
+      isDefault: false,
+      keywords,
+    },
+  });
+  return { ok: true, category: mapCategory(row) };
+}
+
+/** Quantidade de lançamentos vinculados por categoria (para o gerenciador). */
+export async function getCategoryTransactionCounts(
+  userId: string,
+): Promise<Record<string, number>> {
+  if (isDemoMode()) {
+    const state = await getDemoState();
+    const counts: Record<string, number> = {};
+    for (const transaction of state.transactions) {
+      if (!transaction.categoryId) continue;
+      counts[transaction.categoryId] = (counts[transaction.categoryId] ?? 0) + 1;
+    }
+    return counts;
+  }
+  const rows = await db().transaction.groupBy({
+    by: ["categoryId"],
+    where: { userId, categoryId: { not: null } },
+    _count: { _all: true },
+  });
+  const counts: Record<string, number> = {};
+  for (const row of rows as any[]) {
+    if (row.categoryId) counts[String(row.categoryId)] = Number(row._count?._all ?? 0);
+  }
+  return counts;
+}
+
 export type CategoryUpdateResult =
   | { ok: true; category: Category }
   | { ok: false; code: "NOT_FOUND" | "DUPLICATE_NAME" };
@@ -972,10 +1137,12 @@ export type CategoryUpdateResult =
 export async function updateCategory(
   userId: string,
   id: string,
-  input: { name?: string; color?: string },
+  input: { name?: string; color?: string; keywords?: string[] },
 ): Promise<CategoryUpdateResult> {
   const nextName = input.name?.trim();
   const nextColor = input.color?.toLowerCase();
+  const nextKeywords =
+    input.keywords !== undefined ? normalizeCategoryKeywords(input.keywords) : undefined;
 
   if (isDemoMode()) {
     const state = await getDemoState();
@@ -994,7 +1161,8 @@ export async function updateCategory(
     }
     if (nextName) category.name = nextName;
     if (nextColor) category.color = nextColor;
-    return { ok: true, category: { ...category } };
+    if (nextKeywords !== undefined) category.keywords = nextKeywords;
+    return { ok: true, category: { ...category, keywords: [...category.keywords] } };
   }
 
   const client = db();
@@ -1011,6 +1179,7 @@ export async function updateCategory(
     data: {
       ...(nextName ? { name: nextName } : {}),
       ...(nextColor ? { color: nextColor } : {}),
+      ...(nextKeywords !== undefined ? { keywords: nextKeywords } : {}),
     },
   });
   return { ok: true, category: mapCategory(row) };
@@ -1036,7 +1205,8 @@ export async function deleteCategory(userId: string, id: string): Promise<Catego
     if (!category) return { ok: false, code: "NOT_FOUND" };
     if (category.isDefault) return { ok: false, code: "DEFAULT_CATEGORY" };
     await ensureDefaultCategories(userId);
-    const fallback = state.categories.find((item) => item.slug === "outros");
+    const fallbackSlug = FALLBACK_CATEGORY_SLUG[category.kind === "INCOME" ? "INCOME" : "EXPENSE"];
+    const fallback = state.categories.find((item) => item.slug === fallbackSlug);
     if (!fallback) return { ok: false, code: "NOT_FOUND" };
 
     let movedTransactions = 0;
@@ -1067,7 +1237,8 @@ export async function deleteCategory(userId: string, id: string): Promise<Catego
   if (!existing) return { ok: false, code: "NOT_FOUND" };
   if (existing.isDefault) return { ok: false, code: "DEFAULT_CATEGORY" };
   await ensureDefaultCategories(userId);
-  const fallback = await client.category.findFirst({ where: { userId, slug: "outros" } });
+  const fallbackSlug = FALLBACK_CATEGORY_SLUG[existing.kind === "INCOME" ? "INCOME" : "EXPENSE"];
+  const fallback = await client.category.findFirst({ where: { userId, slug: fallbackSlug } });
   if (!fallback) return { ok: false, code: "NOT_FOUND" };
 
   const moved = await client.$transaction(async (tx: any) => {
@@ -1087,7 +1258,7 @@ export async function deleteCategory(userId: string, id: string): Promise<Catego
     ok: true,
     ...moved,
     fallbackCategoryId: fallback.id,
-    fallbackSlug: "outros",
+    fallbackSlug,
   };
 }
 
@@ -1140,37 +1311,6 @@ export async function updateTransactionsCategory(
     updated: existing.length,
     transactions: existing.map((row: any) => mapTransaction({ ...row, category })),
   };
-}
-
-export async function createCategory(userId: string, data: { name: string; color?: string; kind?: "INCOME" | "EXPENSE" | "BOTH" }) {
-  const slug = normalizeText(data.name).replace(/[^a-z0-9]+/g, "-").replace(/(^-|-$)/g, "");
-  if (isDemoMode()) {
-    const state = await getDemoState();
-    const category: Category = {
-      id: `cat-${randomUUID()}`,
-      name: data.name,
-      slug,
-      color: data.color ?? "#64748b",
-      icon: "Tag",
-      kind: data.kind ?? "EXPENSE",
-      isDefault: false,
-    };
-    state.categories.push(category);
-    return category;
-  }
-  const row = await db().category.upsert({
-    where: { userId_slug: { userId, slug } },
-    create: {
-      userId,
-      name: data.name,
-      slug,
-      color: data.color ?? "#64748b",
-      icon: "Tag",
-      kind: (data.kind ?? "EXPENSE") as any,
-    },
-    update: { name: data.name, color: data.color ?? "#64748b" },
-  });
-  return mapCategory(row);
 }
 
 export async function getTransactions(userId: string, options?: { limit?: number }): Promise<Transaction[]> {

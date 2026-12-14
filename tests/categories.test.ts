@@ -91,8 +91,20 @@ describe("categoria padrão Outros e fallback de categorização", () => {
     });
     expect(compras).toBeTruthy();
     expect(compras!.color).not.toBe(outros!.color);
-    expect(DEFAULT_CATEGORIES).toHaveLength(12);
+    const outrasReceitas = DEFAULT_CATEGORIES.find(
+      (category) => category.slug === "outras-receitas",
+    );
+    expect(outrasReceitas).toMatchObject({
+      name: "Outras Receitas",
+      slug: "outras-receitas",
+      kind: "INCOME",
+      color: "#10b981",
+    });
+    expect(DEFAULT_CATEGORIES).toHaveLength(13);
     expect(DEFAULT_CATEGORIES.filter((category) => category.slug === "outros")).toHaveLength(1);
+    expect(
+      DEFAULT_CATEGORIES.filter((category) => category.slug === "outras-receitas"),
+    ).toHaveLength(1);
   });
 
   it("mantém varejo/e-commerce em Compras e Outros e envia genéricos para Outros", () => {
@@ -168,10 +180,50 @@ describe("provisionamento idempotente da categoria Outros", () => {
     expect(state.categories).toHaveLength(before + 1);
   });
 
-  it("novas contas recebem as 12 categorias padrão, incluindo Outros", async () => {
+  it("novas contas recebem as 13 categorias padrão, incluindo Outros e Outras Receitas", async () => {
     const state = await getDemoState();
-    expect(state.categories).toHaveLength(12);
+    expect(state.categories).toHaveLength(13);
     expect(state.categories.some((category) => category.slug === "outros")).toBe(true);
+    const outrasReceitas = state.categories.find(
+      (category) => category.slug === "outras-receitas",
+    );
+    expect(outrasReceitas).toMatchObject({
+      name: "Outras Receitas",
+      kind: "INCOME",
+      color: "#10b981",
+      isDefault: true,
+    });
+    const salario = state.categories.find((category) => category.slug === "salario");
+    expect(salario?.keywords.length).toBeGreaterThan(0);
+  });
+
+  it("provisiona Outras Receitas e palavras-chave para contas antigas preservando personalizações", async () => {
+    const id = await demoUserId();
+    const state = await getDemoState();
+    const salario = state.categories.find((category) => category.slug === "salario")!;
+    salario.name = "Meu Salário";
+    salario.keywords = [];
+    state.categories = state.categories.filter(
+      (category) => !["outros", "outras-receitas"].includes(category.slug),
+    );
+    const before = state.categories.length;
+
+    const first = await listCategories(id);
+    expect(first).toHaveLength(before + 2);
+    expect(first.find((category) => category.slug === "outras-receitas")).toMatchObject({
+      name: "Outras Receitas",
+      kind: "INCOME",
+      color: "#10b981",
+      isDefault: true,
+    });
+    expect(first.find((category) => category.slug === "outros")?.kind).toBe("EXPENSE");
+    // Preserva nome personalizado e faz backfill das palavras-chave padrão.
+    expect(first.find((category) => category.slug === "salario")?.name).toBe("Meu Salário");
+    expect(first.find((category) => category.slug === "salario")?.keywords.length).toBeGreaterThan(0);
+
+    const second = await getCategories(id);
+    expect(second).toHaveLength(before + 2);
+    expect(second.filter((category) => category.slug === "outras-receitas")).toHaveLength(1);
   });
 });
 
@@ -269,7 +321,7 @@ describe("PATCH e DELETE /api/categories/[id]", () => {
   it("bloqueia exclusão de categorias padrão (incluindo Outros e Salário)", async () => {
     const id = await demoUserId();
     const map = await categoriesBySlug();
-    for (const slug of ["outros", "salario", "compras-outros"]) {
+    for (const slug of ["outros", "outras-receitas", "salario", "compras-outros"]) {
       const target = map.get(slug)!;
       const response = await deleteCategoryRoute(
         jsonRequest(`/api/categories/${target.id}`, "DELETE"),
@@ -322,16 +374,18 @@ describe("PATCH e DELETE /api/categories/[id]", () => {
       movedRules: number;
       fallbackSlug: string;
       fallbackCategoryId: string;
+      fallbackName: string;
     };
     expect(body.movedTransactions).toBe(1);
     expect(body.movedRules).toBe(1);
     expect(body.fallbackSlug).toBe("outros");
     expect(body.fallbackCategoryId).toBe(outros.id);
+    expect(body.fallbackName).toBe("Outros");
 
     const after = await categoriesBySlug();
     expect(after.has(custom.slug)).toBe(false);
     expect(after.has("outros")).toBe(true);
-    expect(after.size).toBe(12);
+    expect(after.size).toBe(13);
 
     const movedTx = (await getTransactions(id)).find((item) => item.id === tx.id)!;
     expect(movedTx.categoryId).toBe(outros.id);
@@ -347,7 +401,11 @@ describe("PATCH e DELETE /api/categories/[id]", () => {
   it("retorna 404 para categoria inexistente ou usuário sem vínculo (IDOR)", async () => {
     const id = await demoUserId();
     const createResponse = await createCategoryRoute(
-      jsonRequest("/api/categories", "POST", { name: "Temporária", color: "#223344" }),
+      jsonRequest("/api/categories", "POST", {
+        name: "Temporária",
+        color: "#223344",
+        kind: "EXPENSE",
+      }),
     );
     const custom = ((await createResponse.json()) as { category: Category }).category;
 
@@ -598,5 +656,454 @@ describe("reclassificação individual e em lote de lançamentos", () => {
       ),
     );
     expect(noOrigin.status).toBe(403);
+  });
+});
+
+describe("cadastro de categorias de Entrada (INCOME) e Saída (EXPENSE)", () => {
+  beforeEach(() => {
+    resetDemoState();
+    h.user.id = "user-demo";
+    h.revalidate.mockClear();
+  });
+
+  it("cria categorias INCOME e EXPENSE com keywords normalizadas, auditoria e revalidação", async () => {
+    const incomeResponse = await createCategoryRoute(
+      jsonRequest("/api/categories", "POST", {
+        name: "Consultoria Extra",
+        kind: "INCOME",
+        color: "#0EA5E9",
+        keywords: ["Consultoria", "Assessoria Técnica", "consultoria"],
+      }),
+    );
+    expect(incomeResponse.status).toBe(201);
+    const income = ((await incomeResponse.json()) as { ok: boolean; category: Category }).category;
+    expect(income).toMatchObject({
+      name: "Consultoria Extra",
+      slug: "consultoria-extra",
+      kind: "INCOME",
+      color: "#0ea5e9",
+      icon: "Tag",
+      isDefault: false,
+    });
+    expect(income.keywords).toEqual(["consultoria", "assessoria tecnica"]);
+
+    const expenseResponse = await createCategoryRoute(
+      jsonRequest("/api/categories", "POST", {
+        name: "Educação e Cursos",
+        kind: "EXPENSE",
+        keywords: ["udemy", "alura", "curso online"],
+      }),
+    );
+    expect(expenseResponse.status).toBe(201);
+    const expense = ((await expenseResponse.json()) as { ok: boolean; category: Category }).category;
+    expect(expense).toMatchObject({
+      name: "Educação e Cursos",
+      slug: "educacao-e-cursos",
+      kind: "EXPENSE",
+      color: "#64748b",
+      isDefault: false,
+    });
+    expect(expense.keywords).toEqual(["udemy", "alura", "curso online"]);
+
+    const id = await demoUserId();
+    const listed = await listCategories(id);
+    expect(listed).toHaveLength(15);
+    expect(listed.find((item) => item.id === income.id)).toMatchObject({
+      kind: "INCOME",
+      keywords: ["consultoria", "assessoria tecnica"],
+    });
+    expect(listed.find((item) => item.id === expense.id)).toMatchObject({
+      kind: "EXPENSE",
+      keywords: ["udemy", "alura", "curso online"],
+    });
+
+    expect(h.revalidate).toHaveBeenCalledTimes(2);
+    const state = await getDemoState();
+    const logs = state.auditLogs.filter((log) => log.action === "category.create");
+    expect(logs).toHaveLength(2);
+    expect(logs.every((log) => log.userId === id)).toBe(true);
+    const incomeLog = logs.find(
+      (log) => (log.metadata as { slug?: string } | null)?.slug === "consultoria-extra",
+    );
+    expect(incomeLog?.metadata).toMatchObject({
+      id: income.id,
+      slug: "consultoria-extra",
+      kind: "INCOME",
+      keywords: 2,
+    });
+    const expenseLog = logs.find(
+      (log) => (log.metadata as { slug?: string } | null)?.slug === "educacao-e-cursos",
+    );
+    expect(expenseLog?.metadata).toMatchObject({
+      id: expense.id,
+      slug: "educacao-e-cursos",
+      kind: "EXPENSE",
+      keywords: 3,
+    });
+  });
+
+  it("aplica cor padrão automática por tipo e gera slug único com sufixo incremental", async () => {
+    const created: Category[] = [];
+    for (const [name, kind] of [
+      ["Curso 1", "INCOME"],
+      ["Curso-1", "INCOME"],
+      ["Curso_1", "EXPENSE"],
+    ] as const) {
+      const response = await createCategoryRoute(
+        jsonRequest("/api/categories", "POST", { name, kind }),
+      );
+      expect(response.status, name).toBe(201);
+      created.push(((await response.json()) as { category: Category }).category);
+    }
+    expect(created.map((category) => category.slug)).toEqual([
+      "curso-1",
+      "curso-1-2",
+      "curso-1-3",
+    ]);
+    // Cor automática por tipo quando não enviada.
+    expect(created[0]?.color).toBe("#10b981");
+    expect(created[2]?.color).toBe("#64748b");
+    expect(created.every((category) => category.isDefault === false)).toBe(true);
+    expect(created[0]?.keywords).toEqual([]);
+    expect(created[2]?.keywords).toEqual([]);
+    expect(new Set(created.map((category) => category.id)).size).toBe(3);
+  });
+
+  it("rejeita duplicidade case-insensitive (409), payload inválido/extra (422) e keywords inválidas", async () => {
+    // Duplicidade contra categoria padrão e contra categoria recém-criada.
+    for (const name of ["Outras Receitas", "OUTRAS RECEITAS", "salário e proventos"]) {
+      const response = await createCategoryRoute(
+        jsonRequest("/api/categories", "POST", { name, kind: "INCOME" }),
+      );
+      expect(response.status, name).toBe(409);
+      const body = (await response.json()) as { code?: string };
+      expect(body.code).toBe("DUPLICATE_CATEGORY");
+    }
+
+    const first = await createCategoryRoute(
+      jsonRequest("/api/categories", "POST", { name: "Freelas", kind: "INCOME" }),
+    );
+    expect(first.status).toBe(201);
+    const duplicate = await createCategoryRoute(
+      jsonRequest("/api/categories", "POST", { name: "  freelas  ", kind: "EXPENSE" }),
+    );
+    expect(duplicate.status).toBe(409);
+    expect(((await duplicate.json()) as { code?: string }).code).toBe("DUPLICATE_CATEGORY");
+
+    const tooManyKeywords = Array.from({ length: 21 }, (_, index) => `termo${index}`);
+    const invalidPayloads: unknown[] = [
+      {},
+      { name: "Sem Tipo" },
+      { name: "Tipo Inválido", kind: "BOTH" },
+      { name: "Tipo Minúsculo", kind: "income" },
+      { name: "", kind: "INCOME" },
+      { name: "   ", kind: "INCOME" },
+      { name: "x".repeat(61), kind: "INCOME" },
+      { name: "Cor Ruim", kind: "EXPENSE", color: "vermelho" },
+      { name: "Cor Curta", kind: "EXPENSE", color: "#fff" },
+      { name: "Campo Extra", kind: "EXPENSE", extra: true },
+      { name: "Keyword Curta", kind: "EXPENSE", keywords: ["a"] },
+      { name: "Keyword Longa", kind: "EXPENSE", keywords: ["x".repeat(41)] },
+      { name: "Muitas Keywords", kind: "EXPENSE", keywords: tooManyKeywords },
+      { name: "Keyword Não Texto", kind: "EXPENSE", keywords: [123] },
+      { name: "Keywords Não Array", kind: "EXPENSE", keywords: "udemy" },
+    ];
+    for (const payload of invalidPayloads) {
+      const response = await createCategoryRoute(
+        jsonRequest("/api/categories", "POST", payload),
+      );
+      expect(response.status, JSON.stringify(payload)).toBe(422);
+    }
+    // Nenhuma criação parcial ocorreu.
+    const listed = await listCategories(await demoUserId());
+    expect(listed).toHaveLength(14);
+    expect(listed.filter((category) => category.slug === "freelas")).toHaveLength(1);
+  });
+
+  it("bloqueia CSRF sem Origin e isola criação por userId (IDOR)", async () => {
+    const noOrigin = await createCategoryRoute(
+      jsonRequest(
+        "/api/categories",
+        "POST",
+        { name: "Sem Origem", kind: "INCOME" },
+        false,
+      ),
+    );
+    expect(noOrigin.status).toBe(403);
+
+    h.user.id = "intruso-sem-conta";
+    const foreign = await createCategoryRoute(
+      jsonRequest("/api/categories", "POST", { name: "Invasora", kind: "EXPENSE" }),
+    );
+    expect(foreign.status).toBe(404);
+    expect(((await foreign.json()) as { code?: string }).code).toBe("NOT_FOUND");
+
+    h.user.id = "user-demo";
+    const listed = await listCategories(await demoUserId());
+    expect(listed.some((category) => category.name === "Invasora")).toBe(false);
+    expect(listed).toHaveLength(13);
+    expect(h.revalidate).not.toHaveBeenCalled();
+  });
+
+  it("PATCH /api/categories/[id] atualiza apenas as palavras-chave quando enviadas", async () => {
+    const target = (await categoriesBySlug()).get("alimentacao")!;
+    const response = await patchCategoryRoute(
+      jsonRequest(`/api/categories/${target.id}`, "PATCH", {
+        keywords: ["Feira Orgânica", "HORTIFRUTI", "feira organica"],
+      }),
+      { params: Promise.resolve({ id: target.id }) },
+    );
+    expect(response.status).toBe(200);
+    const body = (await response.json()) as { category: Category };
+    expect(body.category.name).toBe(target.name);
+    expect(body.category.color).toBe(target.color);
+    expect(body.category.keywords).toEqual(["feira organica", "hortifruti"]);
+    expect((await categoriesBySlug()).get("alimentacao")?.keywords).toEqual([
+      "feira organica",
+      "hortifruti",
+    ]);
+
+    const tooMany = await patchCategoryRoute(
+      jsonRequest(`/api/categories/${target.id}`, "PATCH", {
+        keywords: Array.from({ length: 21 }, (_, index) => `termo${index}`),
+      }),
+      { params: Promise.resolve({ id: target.id }) },
+    );
+    expect(tooMany.status).toBe(422);
+  });
+
+  it("categoriza automaticamente por palavras-chave personalizadas de INCOME e EXPENSE", async () => {
+    const id = await demoUserId();
+    const incomeResponse = await createCategoryRoute(
+      jsonRequest("/api/categories", "POST", {
+        name: "Consultoria Extra",
+        kind: "INCOME",
+        keywords: ["consultoria", "assessoria"],
+      }),
+    );
+    const income = ((await incomeResponse.json()) as { category: Category }).category;
+    const expenseResponse = await createCategoryRoute(
+      jsonRequest("/api/categories", "POST", {
+        name: "Educação e Cursos",
+        kind: "EXPENSE",
+        keywords: ["udemy", "alura", "curso online"],
+      }),
+    );
+    const expense = ((await expenseResponse.json()) as { category: Category }).category;
+    const categories = await getCategories(id);
+
+    // Receita: keyword personalizada vence o dicionário padrão ("pix recebido" → Reembolsos).
+    const incomeMatch = categorize({
+      description: "PIX RECEBIDO CONSULTORIA ACME",
+      amount: 2500,
+      type: "INCOME",
+      categories,
+    });
+    expect(incomeMatch).toMatchObject({
+      categorySlug: income.slug,
+      categoryName: "Consultoria Extra",
+      matchedBy: "keyword",
+      isReimbursable: false,
+    });
+
+    // Despesa: keyword personalizada.
+    const expenseMatch = categorize({
+      description: "UDEMY CURSO ONLINE DE FINANCAS",
+      amount: 89.9,
+      type: "EXPENSE",
+      categories,
+    });
+    expect(expenseMatch).toMatchObject({
+      categorySlug: expense.slug,
+      categoryName: "Educação e Cursos",
+      matchedBy: "keyword",
+    });
+
+    // Prioridade sobre o dicionário padrão (mesmo termo "amazon" de Compras e Outros).
+    const overrideResponse = await createCategoryRoute(
+      jsonRequest("/api/categories", "POST", {
+        name: "Cursos e Livros",
+        kind: "EXPENSE",
+        keywords: ["amazon"],
+      }),
+    );
+    const override = ((await overrideResponse.json()) as { category: Category }).category;
+    const overridden = categorize({
+      description: "AMAZON CURSO DE PYTHON",
+      amount: 120,
+      type: "EXPENSE",
+      categories: await getCategories(id),
+    });
+    expect(overridden.categorySlug).toBe(override.slug);
+
+    // Sem correspondência: fallback seguro por fluxo.
+    const incomeFallback = categorize({
+      description: "ZZZ QQQ WWW",
+      amount: 300,
+      type: "INCOME",
+      categories,
+    });
+    expect(incomeFallback).toMatchObject({
+      categorySlug: "outras-receitas",
+      categoryName: "Outras Receitas",
+      matchedBy: "fallback",
+      isReimbursable: false,
+    });
+    const expenseFallback = categorize({
+      description: "ZZZ QQQ WWW",
+      amount: 45,
+      type: "EXPENSE",
+      categories,
+    });
+    expect(expenseFallback).toMatchObject({
+      categorySlug: "outros",
+      categoryName: "Outros",
+      matchedBy: "fallback",
+    });
+  });
+
+  it("MerchantRule tem prioridade, mas regras de saída são ignoradas no fluxo de entrada (e vice-versa)", async () => {
+    const categories = await getCategories(await demoUserId());
+    const ruleKey = normalizeMerchantKey("ACME CONSULTORIA");
+    const incomeRule = categorize({
+      description: "ACME CONSULTORIA",
+      amount: 1000,
+      type: "INCOME",
+      categories,
+      merchantRules: [
+        { merchantKey: ruleKey, categorySlug: "salario", isReimbursable: false, hits: 3 },
+      ],
+    });
+    expect(incomeRule.categorySlug).toBe("salario");
+    expect(incomeRule.matchedBy).toBe("rule");
+
+    // Regra de despesa não pode classificar uma receita.
+    const expenseRuleInIncome = categorize({
+      description: "ACME CONSULTORIA",
+      amount: 1000,
+      type: "INCOME",
+      categories,
+      merchantRules: [
+        { merchantKey: ruleKey, categorySlug: "alimentacao", isReimbursable: true, hits: 2 },
+      ],
+    });
+    expect(expenseRuleInIncome.categorySlug).toBe("outras-receitas");
+    expect(expenseRuleInIncome.matchedBy).toBe("fallback");
+    expect(expenseRuleInIncome.isReimbursable).toBe(false);
+
+    // Regra de receita não pode classificar uma despesa.
+    const incomeRuleInExpense = categorize({
+      description: "ACME CONSULTORIA",
+      amount: 1000,
+      type: "EXPENSE",
+      categories,
+      merchantRules: [
+        { merchantKey: ruleKey, categorySlug: "salario", isReimbursable: false, hits: 2 },
+      ],
+    });
+    expect(incomeRuleInExpense.categorySlug).toBe("outros");
+    expect(incomeRuleInExpense.matchedBy).toBe("fallback");
+
+    // Palavra-chave de receita não captura despesa, e vice-versa.
+    await createCategoryRoute(
+      jsonRequest("/api/categories", "POST", {
+        name: "Aluguel Recebido",
+        kind: "INCOME",
+        keywords: ["aluguel recebido"],
+      }),
+    );
+    const updatedCategories = await getCategories(await demoUserId());
+    const income = categorize({
+      description: "PIX RECEBIDO ALUGUEL RECEBIDO",
+      amount: 2000,
+      type: "INCOME",
+      categories: updatedCategories,
+    });
+    expect(income.categorySlug).toBe("aluguel-recebido");
+    // No fluxo de despesa a mesma descrição não usa a categoria INCOME.
+    const expense = categorize({
+      description: "PIX RECEBIDO ALUGUEL RECEBIDO",
+      amount: 2000,
+      type: "EXPENSE",
+      categories: updatedCategories,
+    });
+    expect(expense.categorySlug).not.toBe("aluguel-recebido");
+    expect(expense.categorySlug).toBe("outros");
+  });
+
+  it("exclui categoria INCOME customizada migrando transações e regras para Outras Receitas", async () => {
+    const id = await demoUserId();
+    const createResponse = await createCategoryRoute(
+      jsonRequest("/api/categories", "POST", {
+        name: "Consultoria Extra",
+        kind: "INCOME",
+        keywords: ["consultoria"],
+      }),
+    );
+    expect(createResponse.status).toBe(201);
+    const custom = ((await createResponse.json()) as { category: Category }).category;
+    const outrasReceitas = (await categoriesBySlug()).get("outras-receitas")!;
+    const outros = (await categoriesBySlug()).get("outros")!;
+
+    const tx = await createTransaction(id, {
+      type: "INCOME",
+      description: "PIX RECEBIDO CONSULTORIA ACME",
+      amount: 2500,
+      occurredAt: new Date().toISOString(),
+      categoryId: custom.id,
+      source: "MANUAL",
+    });
+    await upsertMerchantRule(id, {
+      merchantKey: normalizeMerchantKey("ACME Consultoria"),
+      categorySlug: custom.slug,
+      reimbursable: false,
+    });
+
+    const response = await deleteCategoryRoute(
+      jsonRequest(`/api/categories/${custom.id}`, "DELETE"),
+      { params: Promise.resolve({ id: custom.id }) },
+    );
+    expect(response.status).toBe(200);
+    const body = (await response.json()) as {
+      movedTransactions: number;
+      movedRules: number;
+      fallbackSlug: string;
+      fallbackCategoryId: string;
+      fallbackName: string;
+      message: string;
+    };
+    expect(body.movedTransactions).toBe(1);
+    expect(body.movedRules).toBe(1);
+    expect(body.fallbackSlug).toBe("outras-receitas");
+    expect(body.fallbackCategoryId).toBe(outrasReceitas.id);
+    expect(body.fallbackCategoryId).not.toBe(outros.id);
+    expect(body.fallbackName).toBe("Outras Receitas");
+    expect(body.message).toContain("Outras Receitas");
+
+    const after = await categoriesBySlug();
+    expect(after.has(custom.slug)).toBe(false);
+    expect(after.has("outras-receitas")).toBe(true);
+    expect(after.size).toBe(13);
+
+    const movedTx = (await getTransactions(id)).find((item) => item.id === tx.id)!;
+    expect(movedTx.type).toBe("INCOME");
+    expect(movedTx.categoryId).toBe(outrasReceitas.id);
+    expect(movedTx.category?.slug).toBe("outras-receitas");
+    expect(movedTx.category?.kind).toBe("INCOME");
+    const rules = await getMerchantRules(id);
+    expect(
+      rules.find((rule) => rule.merchantKey === normalizeMerchantKey("ACME Consultoria"))
+        ?.categorySlug,
+    ).toBe("outras-receitas");
+
+    const state = await getDemoState();
+    expect(
+      state.auditLogs.some(
+        (log) =>
+          log.action === "category.delete" &&
+          (log.metadata as { fallbackSlug?: string } | null)?.fallbackSlug === "outras-receitas",
+      ),
+    ).toBe(true);
+    expect(h.revalidate).toHaveBeenCalled();
   });
 });

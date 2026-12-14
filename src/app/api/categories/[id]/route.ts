@@ -58,6 +58,8 @@ export async function DELETE(request: Request, context: { params: Promise<{ id: 
     );
   }
 
+  const fallbackName = result.fallbackSlug === "outras-receitas" ? "Outras Receitas" : "Outros";
+
   await addAuditLog({
     userId: auth.user.id,
     action: "category.delete",
@@ -77,6 +79,7 @@ export async function DELETE(request: Request, context: { params: Promise<{ id: 
     movedRules: result.movedRules,
     fallbackSlug: result.fallbackSlug,
     fallbackCategoryId: result.fallbackCategoryId,
-    message: "Categoria excluída. Lançamentos e regras vinculados foram movidos para Outros.",
+    fallbackName,
+    message: `Categoria excluída. Lançamentos e regras vinculados foram movidos para ${fallbackName}.`,
   });
 }

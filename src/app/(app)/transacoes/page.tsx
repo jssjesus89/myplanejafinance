@@ -2,7 +2,11 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { redirect } from "next/navigation";
 import { getAuthenticatedUser } from "@/lib/auth/session";
-import { getCategories, getTransactions } from "@/lib/repository";
+import {
+  getCategories,
+  getCategoryTransactionCounts,
+  getTransactions,
+} from "@/lib/repository";
 import { cn } from "@/lib/utils";
 import { CategoriesManager } from "./categories-manager";
 import { TransactionsManager } from "./transactions-manager";
@@ -18,9 +22,10 @@ export default async function TransactionsPage({
   const user = await getAuthenticatedUser();
   if (!user) redirect("/login");
 
-  const [transactions, categories, params] = await Promise.all([
+  const [transactions, categories, categoryCounts, params] = await Promise.all([
     getTransactions(user.id, { limit: 500 }),
     getCategories(user.id),
+    getCategoryTransactionCounts(user.id),
     searchParams,
   ]);
 
@@ -59,7 +64,10 @@ export default async function TransactionsPage({
       </nav>
 
       {tab === "categorias" ? (
-        <CategoriesManager initialCategories={categories} />
+        <CategoriesManager
+          initialCategories={categories}
+          initialCounts={categoryCounts}
+        />
       ) : (
         <TransactionsManager
           initialTransactions={transactions}

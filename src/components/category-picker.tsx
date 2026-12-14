@@ -5,9 +5,10 @@ import { createPortal } from "react-dom";
 import { useRouter } from "next/navigation";
 import { Check, ChevronDown, Loader2, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { NewCategoryDialog } from "@/components/category-form";
 import { ApiError, patchJson, postJson } from "@/lib/client";
 import { normalizeMerchantKey } from "@/lib/categorizer";
-import type { Category, Transaction } from "@/lib/types";
+import type { Category, Transaction, TransactionType } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
 /**
@@ -22,6 +23,7 @@ export function CategoryMenu({
   testId,
   align = "left",
   className,
+  transactionType,
 }: {
   categories: Category[];
   value: Category | null | undefined;
@@ -30,19 +32,50 @@ export function CategoryMenu({
   testId?: string;
   align?: "left" | "right";
   className?: string;
+  /** Tipo do lançamento: filtra o menu por Receitas (INCOME) ou Despesas (EXPENSE). */
+  transactionType?: TransactionType | null;
 }) {
+  const router = useRouter();
   const [open, setOpen] = React.useState(false);
+  const [showOther, setShowOther] = React.useState(false);
+  const [createdCategories, setCreatedCategories] = React.useState<Category[]>([]);
+  const [newDialogOpen, setNewDialogOpen] = React.useState(false);
   const [position, setPosition] = React.useState<{ top: number; left: number } | null>(null);
   const buttonRef = React.useRef<HTMLButtonElement>(null);
   const menuRef = React.useRef<HTMLDivElement>(null);
+
+  const allCategories = React.useMemo(() => {
+    const byId = new Map<string, Category>();
+    for (const category of categories) byId.set(category.id, category);
+    for (const category of createdCategories) {
+      if (!byId.has(category.id)) byId.set(category.id, category);
+    }
+    return Array.from(byId.values());
+  }, [categories, createdCategories]);
+
+  const context: "INCOME" | "EXPENSE" | "ALL" =
+    transactionType === "INCOME"
+      ? "INCOME"
+      : !transactionType || transactionType === "TRANSFER"
+        ? "ALL"
+        : "EXPENSE";
+  const incomeCategories = allCategories.filter((category) => category.kind === "INCOME");
+  const expenseCategories = allCategories.filter((category) => category.kind !== "INCOME");
+  const primary =
+    context === "INCOME" ? incomeCategories : context === "EXPENSE" ? expenseCategories : [];
+  const secondary =
+    context === "INCOME" ? expenseCategories : context === "EXPENSE" ? incomeCategories : [];
+  const visibleCount =
+    context === "ALL" ? allCategories.length : primary.length + (showOther ? secondary.length : 0);
+  const newCategoryKind: "INCOME" | "EXPENSE" = context === "INCOME" ? "INCOME" : "EXPENSE";
 
   const close = React.useCallback(() => setOpen(false), []);
 
   const computePosition = React.useCallback(() => {
     const rect = buttonRef.current?.getBoundingClientRect();
     if (!rect) return null;
-    const width = 224;
-    const estimatedHeight = Math.min(288, Math.max(120, categories.length * 30 + 12));
+    const width = 240;
+    const estimatedHeight = Math.min(380, Math.max(170, visibleCount * 30 + 120));
     const left =
       align === "right"
         ? Math.max(8, Math.min(rect.right - width, window.innerWidth - width - 8))
@@ -52,7 +85,7 @@ export function CategoryMenu({
         ? Math.max(8, rect.top - estimatedHeight - 4)
         : rect.bottom + 4;
     return { top, left };
-  }, [align, categories.length]);
+  }, [align, visibleCount]);
 
   React.useEffect(() => {
     if (!open) return;
@@ -89,10 +122,43 @@ export function CategoryMenu({
       setOpen(false);
       return;
     }
+    setShowOther(false);
     const next = computePosition();
     if (!next) return;
     setPosition(next);
     setOpen(true);
+  };
+
+  const renderOption = (category: Category) => {
+    const selected = category.id === value?.id;
+    const isFallback = category.slug === "outros" || category.slug === "outras-receitas";
+    return (
+      <button
+        key={category.id}
+        type="button"
+        role="menuitemradio"
+        aria-checked={selected}
+        data-testid={`category-option-${category.slug}`}
+        onClick={() => {
+          setOpen(false);
+          if (!selected) void onSelect(category);
+        }}
+        className={cn(
+          "flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-[11px] transition hover:bg-accent",
+          selected && "bg-primary/5 font-medium text-primary",
+        )}
+      >
+        <span
+          className="size-2.5 shrink-0 rounded-full"
+          style={{ backgroundColor: category.color }}
+        />
+        <span className="min-w-0 flex-1 truncate">{category.name}</span>
+        {isFallback ? (
+          <span className="text-[9px] uppercase tracking-wider text-muted-foreground">padrão</span>
+        ) : null}
+        {selected ? <Check className="size-3 shrink-0" /> : null}
+      </button>
+    );
   };
 
   return (
@@ -118,6 +184,7 @@ export function CategoryMenu({
         <span className="max-w-[140px] truncate">{value?.name ?? "Sem categoria"}</span>
         <ChevronDown className="size-3 shrink-0 text-muted-foreground" />
       </button>
+
       {open && position && typeof document !== "undefined"
         ? createPortal(
             <div
@@ -129,47 +196,125 @@ export function CategoryMenu({
                 position: "fixed",
                 top: position.top,
                 left: position.left,
-                width: 224,
+                width: 240,
               }}
-              className="z-[90] max-h-72 overflow-auto rounded-xl border bg-card p-1 shadow-2xl"
+              className="z-[90] max-h-[380px] overflow-auto rounded-xl border bg-card p-1 shadow-2xl"
             >
-              {categories.map((category) => {
-                const selected = category.id === value?.id;
-                return (
-                  <button
-                    key={category.id}
-                    type="button"
-                    role="menuitemradio"
-                    aria-checked={selected}
-                    data-testid={`category-option-${category.slug}`}
-                    onClick={() => {
-                      setOpen(false);
-                      if (!selected) void onSelect(category);
-                    }}
-                    className={cn(
-                      "flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-[11px] transition hover:bg-accent",
-                      selected && "bg-primary/5 font-medium text-primary",
-                    )}
-                  >
-                    <span
-                      className="size-2.5 shrink-0 rounded-full"
-                      style={{ backgroundColor: category.color }}
+              {context === "ALL" ? (
+                <>
+                  <MenuGroup
+                    label="Categorias de entrada (Receitas)"
+                    categories={incomeCategories}
+                    renderOption={renderOption}
+                  />
+                  <div className="mt-1 border-t pt-1">
+                    <MenuGroup
+                      label="Categorias de saída (Despesas)"
+                      categories={expenseCategories}
+                      renderOption={renderOption}
                     />
-                    <span className="min-w-0 flex-1 truncate">{category.name}</span>
-                    {category.slug === "outros" ? (
-                      <span className="text-[9px] uppercase tracking-wider text-muted-foreground">
-                        padrão
-                      </span>
-                    ) : null}
-                    {selected ? <Check className="size-3 shrink-0" /> : null}
+                  </div>
+                </>
+              ) : (
+                <>
+                  <MenuGroup
+                    label={
+                      context === "INCOME"
+                        ? "Categorias de entrada (Receitas)"
+                        : "Categorias de saída (Despesas)"
+                    }
+                    categories={primary}
+                    renderOption={renderOption}
+                  />
+                  {showOther && secondary.length > 0 ? (
+                    <div className="mt-1 border-t pt-1">
+                      <MenuGroup
+                        label={
+                          context === "INCOME"
+                            ? "Categorias de saída (Despesas)"
+                            : "Categorias de entrada (Receitas)"
+                        }
+                        categories={secondary}
+                        renderOption={renderOption}
+                      />
+                    </div>
+                  ) : null}
+                </>
+              )}
+              <div className="mt-1 border-t pt-1">
+                {context !== "ALL" && !showOther && secondary.length > 0 ? (
+                  <button
+                    type="button"
+                    data-testid="category-menu-show-other"
+                    onClick={() => setShowOther(true)}
+                    className="flex w-full items-center rounded-lg px-2 py-1.5 text-left text-[10px] text-muted-foreground transition hover:bg-accent hover:text-foreground"
+                  >
+                    {context === "INCOME"
+                      ? "Mostrar categorias de saída"
+                      : "Mostrar categorias de entrada"}
                   </button>
-                );
-              })}
+                ) : null}
+                <button
+                  type="button"
+                  data-testid="category-menu-new"
+                  onClick={() => {
+                    setOpen(false);
+                    setNewDialogOpen(true);
+                  }}
+                  className="flex w-full items-center rounded-lg px-2 py-1.5 text-left text-[11px] font-medium text-primary transition hover:bg-primary/10"
+                >
+                  + Nova categoria
+                </button>
+              </div>
             </div>,
             document.body,
           )
         : null}
+
+      {newDialogOpen && typeof document !== "undefined"
+        ? createPortal(
+            <NewCategoryDialog
+              open={newDialogOpen}
+              onOpenChange={(next) => setNewDialogOpen(next)}
+              initialKind={newCategoryKind}
+              onCreated={(category) => {
+                setCreatedCategories((current) => [
+                  ...current.filter((item) => item.id !== category.id),
+                  category,
+                ]);
+                void onSelect(category);
+                router.refresh();
+              }}
+            />,
+            document.body,
+          )
+        : null}
     </>
+  );
+}
+
+function MenuGroup({
+  label,
+  categories,
+  renderOption,
+}: {
+  label: string;
+  categories: Category[];
+  renderOption: (category: Category) => React.ReactNode;
+}) {
+  return (
+    <div className="py-0.5">
+      <p className="px-2 pb-1 pt-1 text-[9px] font-semibold uppercase tracking-wider text-muted-foreground">
+        {label}
+      </p>
+      {categories.length === 0 ? (
+        <p className="px-2 py-1.5 text-[10px] text-muted-foreground">
+          Nenhuma categoria deste tipo.
+        </p>
+      ) : (
+        categories.map(renderOption)
+      )}
+    </div>
   );
 }
 

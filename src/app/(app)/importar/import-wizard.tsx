@@ -265,10 +265,14 @@ export function ImportWizard({
 
           const isPayslipDoc = documentType === "PAYSLIP";
           const installment = extractInstallment(raw.description);
+          const baseType: TransactionType =
+            raw.type ?? transactionTypeFor(documentType, raw.direction, redaction.text);
           const categorization = categorize({
             description: redaction.text,
             amount: raw.amount,
             merchantRules,
+            categories,
+            type: baseType === "INCOME" ? "INCOME" : "EXPENSE",
           });
           const reconciliation =
             !allowReconciliation ||
@@ -282,7 +286,36 @@ export function ImportWizard({
             ? raw.type
             : reconciliation
               ? "TRANSFER"
-              : transactionTypeFor(documentType, raw.direction, redaction.text);
+              : baseType;
+
+          const isIncome = type === "INCOME";
+          const compatibleCategories = categories.filter((category) =>
+            isIncome ? category.kind === "INCOME" : category.kind !== "INCOME",
+          );
+          const hasCategory = (slug: string) =>
+            compatibleCategories.some((category) => category.slug === slug);
+          const requestedSlug =
+            raw.categorySlug && hasCategory(raw.categorySlug) ? raw.categorySlug : undefined;
+          const salarySlug =
+            isIncome &&
+            /salario|provento|adiantamento|folha|vencimento/.test(redaction.text.toLowerCase()) &&
+            hasCategory("salario")
+              ? "salario"
+              : undefined;
+          const fallbackSlug = isIncome
+            ? hasCategory("outras-receitas")
+              ? "outras-receitas"
+              : "salario"
+            : hasCategory("outros")
+              ? "outros"
+              : "compras-outros";
+          const categorySlug =
+            requestedSlug ??
+            salarySlug ??
+            (hasCategory(categorization.categorySlug) ? categorization.categorySlug : fallbackSlug);
+          const categoryName =
+            categories.find((category) => category.slug === categorySlug)?.name ??
+            categorization.categoryName;
 
           const paymentMethod: PaymentMethod =
             raw.paymentMethod ??
@@ -302,14 +335,8 @@ export function ImportWizard({
             type,
             installmentCurrent: installment.current,
             installmentTotal: installment.total,
-            categorySlug:
-              raw.categorySlug ??
-              (type === "INCOME" &&
-              /salario|provento|adiantamento|folha|vencimento/.test(redaction.text.toLowerCase()) &&
-              categories.some((category) => category.slug === "salario")
-                ? "salario"
-                : categorization.categorySlug),
-            categoryName: categorization.categoryName,
+            categorySlug,
+            categoryName,
             isReimbursable:
               type === "EXPENSE" && !isPayslipDoc ? categorization.isReimbursable : false,
             source: parsed.source,
@@ -429,17 +456,20 @@ export function ImportWizard({
   };
 
   const applyBatchCategory = () => {
-    if (!batchCategory) return;
+    const category = categories.find((item) => item.slug === batchCategory);
+    if (!category) return;
     setRows((list) =>
-      list.map((row) =>
-        row.type === "EXPENSE" || row.type === "INCOME"
-          ? {
-              ...row,
-              categorySlug: batchCategory,
-              categoryName: categories.find((category) => category.slug === batchCategory)?.name,
-            }
-          : row,
-      ),
+      list.map((row) => {
+        // Isolamento contábil: categoria de receita só se aplica a entradas;
+        // categoria de saída só se aplica a despesas/estornos.
+        const compatible =
+          category.kind === "INCOME"
+            ? row.type === "INCOME"
+            : row.type !== "INCOME" && row.type !== "TRANSFER";
+        return compatible
+          ? { ...row, categorySlug: category.slug, categoryName: category.name }
+          : row;
+      }),
     );
   };
 
@@ -919,11 +949,24 @@ export function ImportWizard({
                   aria-label="Categoria em lote"
                 >
                   <option value="">Selecione uma categoria</option>
-                  {categories.map((category) => (
-                    <option key={category.id} value={category.slug}>
-                      {category.name}
-                    </option>
-                  ))}
+                  <optgroup label="Entradas (Receitas)">
+                    {categories
+                      .filter((category) => category.kind === "INCOME")
+                      .map((category) => (
+                        <option key={category.id} value={category.slug}>
+                          {category.name}
+                        </option>
+                      ))}
+                  </optgroup>
+                  <optgroup label="Saídas (Despesas)">
+                    {categories
+                      .filter((category) => category.kind !== "INCOME")
+                      .map((category) => (
+                        <option key={category.id} value={category.slug}>
+                          {category.name}
+                        </option>
+                      ))}
+                  </optgroup>
                 </Select>
               </div>
               <Button variant="outline" onClick={applyBatchCategory} disabled={!batchCategory}>
@@ -1033,7 +1076,13 @@ export function ImportWizard({
                     </tr>
                   </thead>
                   <tbody>
-                    {rows.map((row, index) => (
+                    {rows.map((row, index) => {
+                      const rowCategories = categories.filter((category) =>
+                        row.type === "INCOME"
+                          ? category.kind === "INCOME"
+                          : category.kind !== "INCOME",
+                      );
+                      return (
                       <tr key={`${row.date}-${index}`} className="border-t">
                         <td className="whitespace-nowrap px-3 py-2.5 text-muted-foreground">{row.date}</td>
                         <td className="max-w-[300px] px-3 py-2.5">
@@ -1076,7 +1125,7 @@ export function ImportWizard({
                             disabled={row.type === "TRANSFER"}
                             data-testid={`import-row-category-${index}`}
                           >
-                            {categories.map((category) => (
+                            {rowCategories.map((category) => (
                               <option key={category.id} value={category.slug}>
                                 {category.name}
                               </option>
@@ -1095,7 +1144,8 @@ export function ImportWizard({
                           />
                         </td>
                       </tr>
-                    ))}
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>

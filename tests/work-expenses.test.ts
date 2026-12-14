@@ -19,6 +19,7 @@ const categories: Category[] = [
     icon: "CarFront",
     kind: "EXPENSE",
     isDefault: true,
+    keywords: [],
   },
   {
     id: "cat-alim",
@@ -28,6 +29,7 @@ const categories: Category[] = [
     icon: "ShoppingBasket",
     kind: "EXPENSE",
     isDefault: true,
+    keywords: [],
   },
   {
     id: "cat-viag",
@@ -37,6 +39,7 @@ const categories: Category[] = [
     icon: "Plane",
     kind: "EXPENSE",
     isDefault: true,
+    keywords: [],
   },
   {
     id: "cat-sal",
@@ -46,6 +49,7 @@ const categories: Category[] = [
     icon: "Wallet",
     kind: "INCOME",
     isDefault: true,
+    keywords: [],
   },
 ];
 

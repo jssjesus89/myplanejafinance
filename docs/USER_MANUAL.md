@@ -47,7 +47,7 @@ dívidas, patrimônio, câmbio e investimentos. O diferencial é a **privacidade
 | Dashboard | Painéis **Conta corrente**, **Cartão de crédito**, **Despesas de trabalho** e **Holerite**, com filtros de período, drill-down de categorias, reembolsos e prestação de contas. |
 | Holerite | Vencimentos, descontos com base legal trabalhista, FGTS informativo, bases, consignados e indicadores do último holerite. |
 | Cartão de crédito | Fatura, ciclo, limites, categorias e compras detalhadas do cartão. |
-| Lançamentos | Cadastro, edição e exclusão de receitas e despesas, reclassificação inline e em lote e painel **Categorias** (editar nome/cor, excluir customizadas migrando para **Outros**). |
+| Lançamentos | Cadastro, edição e exclusão de receitas e despesas, reclassificação inline e em lote e painel **Categorias** (cadastrar categorias de Entrada/Receita e Saída/Despesa com cor e palavras-chave, editar e excluir customizadas com fallback **Outras Receitas** ou **Outros**). |
 | Importar extrato | Leitura local de extratos, holerites, faturas, financiamentos, boletos e imagens (OCR) com pré-visualização e selo de privacidade. |
 | Parecer do consultor | Diagnóstico executivo, mapa de vazamentos, plano de dívidas por CET e investimentos em 3 fases. |
 | Evolução mensal | Comparação mês a mês de salários, despesas, dívidas e investimentos, com status e dicas. |
@@ -244,8 +244,12 @@ mês específico ou janela em dias).
 ### 5.1 Criar um lançamento
 
 1. Abra **Lançamentos** e clique em **Novo lançamento**.
-2. Escolha o tipo: receita, despesa, reembolso ou transferência.
-3. Preencha descrição, valor, data e categoria.
+2. Escolha o tipo: **Receita (Entrada)**, **Despesa (Saída)**, estorno/reembolso recebido ou transferência.
+3. Preencha descrição, valor, data e categoria. O dropdown de categorias é filtrado pelo tipo escolhido:
+   Receita exibe apenas categorias de Entrada; Despesa/Estorno exibe apenas categorias de Saída. Ao
+   alternar o tipo, uma categoria incompatível é limpa automaticamente. Use **+ Nova categoria** ao lado
+   do campo para cadastrar uma categoria já pré-configurada com o tipo selecionado e aplicada
+   imediatamente ao lançamento.
 4. Escolha a **Forma de pagamento** (Pix, Crédito, Débito, Débito Automático, Boleto, TED/DOC, Folha,
    Saque ou Outro) — opcional; importações preenchem automaticamente.
 5. Marque **Reembolsável** quando a despesa for corporativa (escopo **Profissional**).
@@ -260,42 +264,63 @@ mês específico ou janela em dias).
 
 ### 5.3 Categorias
 
-As **12 categorias padrão** são:
+As **13 categorias padrão** são:
 
-1. Salário e Proventos
-2. Reembolsos Corporativos
-3. Manutenção carro
-4. Combustível
-5. Deslocamento Uber
-6. Refeição
-7. Alimentação
-8. Viagens e Hospedagem
-9. Saúde e Farmácia
-10. Seguros, Taxas e Assinaturas
-11. Compras e Outros
-12. **Outros** (`slug: outros`, cor `#94a3b8`, despesa)
+1. Salário e Proventos (Entrada)
+2. Reembolsos Corporativos (Entrada)
+3. **Outras Receitas** (`slug: outras-receitas`, cor `#10b981`, entrada — fallback de receitas)
+4. Manutenção carro
+5. Combustível
+6. Deslocamento Uber
+7. Refeição
+8. Alimentação
+9. Viagens e Hospedagem
+10. Saúde e Farmácia
+11. Seguros, Taxas e Assinaturas
+12. Compras e Outros
+13. **Outros** (`slug: outros`, cor `#94a3b8`, saída — fallback de despesas)
 
 **Como funciona o fallback automático:**
 
-- Descrições de **varejo/e-commerce/loja/compra** (ex.: `COMPRA LOJA VIRTUAL`, `SHOPEE`, `MERCADO LIVRE`)
-  continuam indo para **Compras e Outros**.
-- Lançamentos **genéricos/avulsos** não identificados (saques, `TARIFA AVULSA`/tarifa bancária, Pix/TED/DOC
-  ou transferências sem palavra-chave específica e demais descrições desconhecidas) caem em **Outros**.
-- A categoria **Outros** é provisionada automaticamente também para contas já existentes, sem precisar
-  recriar a conta.
+- **Receitas (Entrada)** sem palavra-chave reconhecida vão para **Outras Receitas** (`outras-receitas`).
+- Em **despesas (Saída)**, descrições de **varejo/e-commerce/loja/compra** (ex.: `COMPRA LOJA VIRTUAL`,
+  `SHOPEE`, `MERCADO LIVRE`) continuam indo para **Compras e Outros**.
+- Lançamentos de **despesa genéricos/avulsos** não identificados (saques, `TARIFA AVULSA`/tarifa
+  bancária, Pix/TED/DOC ou transferências sem palavra-chave específica e demais descrições
+  desconhecidas) caem em **Outros**.
+- **Palavras-chave personalizadas:** cada categoria pode ter até 20 termos próprios (2–40 caracteres).
+  Nas próximas importações, descrições que contenham um desses termos são classificadas automaticamente
+  na categoria, com prioridade sobre o dicionário padrão (logo após as regras memorizadas de
+  estabelecimento).
+- **Outras Receitas** e **Outros** são provisionadas automaticamente também para contas já existentes,
+  sem precisar recriar a conta.
 
-### 5.4 Editar e excluir categorias (Lançamentos → Categorias)
+### 5.4 Cadastrar, editar e excluir categorias (Lançamentos → Categorias)
 
 1. Abra **Lançamentos** e clique na aba **Categorias** (ou no botão **Categorias** no topo da lista).
-2. A categoria **Outros** aparece destacada como fallback padrão do sistema.
-3. Clique em **Editar** em qualquer categoria para alterar o **nome** (1–60 caracteres, sem duplicar o
-   nome de outra categoria sua) e escolher a **cor** em uma paleta visual ou seletor personalizado. O
-   `slug` interno é preservado para não quebrar regras e histórico.
-4. Categorias **padrão** do sistema (incluindo **Outros** e **Salário e Proventos**) não podem ser
-   excluídas.
-5. Em categorias **personalizadas** criadas por você, o botão **Excluir** abre uma confirmação
-   informando que **todos os lançamentos e regras de comerciante vinculados serão movidos
-   automaticamente para Outros** antes da exclusão.
+2. No card **Cadastrar nova categoria** (topo da página):
+   - escolha o **Tipo**: **Entrada (Receita)** (seta para cima / verde) ou **Saída (Despesa)** (seta
+     para baixo / vermelho);
+   - informe o **nome** (1–60 caracteres; não é permitido repetir o nome de outra categoria sua,
+     ignorando maiúsculas/minúsculas) — os exemplos do campo mudam conforme o tipo escolhido (ex.:
+     *Freelas, Dividendos, Aluguel Recebido* para Entrada; *Educação, Lazer, Pets, Impostos* para Saída);
+   - escolha a **cor** na paleta de 12 cores de alto contraste ou digite um código livre `#RRGGBB`; a
+     pré-visualização do badge é atualizada ao vivo;
+   - opcionalmente, adicione **palavras-chave automáticas** (ex.: `udemy`, `alura`, `curso`) digitando
+     o termo e pressionando **Enter** ou **vírgula** (até 20 termos; remova clicando no `×`).
+3. Clique em **Cadastrar categoria**. A categoria aparece imediatamente na seção correspondente:
+   **Categorias de Entrada / Receitas (INCOME)** ou **Categorias de Saída / Despesas (EXPENSE)**.
+4. Cada card exibe badge colorido, tipo (**Entrada**/**Saída**), palavras-chave cadastradas,
+   quantidade de lançamentos vinculados e o `slug` interno. As categorias **Outras Receitas** e
+   **Outros** aparecem destacadas como fallbacks do sistema.
+5. Clique em **Editar** em qualquer categoria para alterar **nome**, **cor** e **palavras-chave**. O
+   `slug` e o tipo (Entrada/Saída) são preservados para não quebrar regras e histórico.
+6. Categorias **padrão** do sistema (incluindo **Outras Receitas**, **Outros** e **Salário e
+   Proventos**) não podem ser excluídas.
+7. Em categorias **personalizadas** criadas por você, o botão **Excluir** abre uma confirmação
+   informando o destino: **todos os lançamentos e regras de comerciante vinculados são movidos
+   automaticamente para Outras Receitas** (se a categoria for de Entrada) ou **para Outros** (se for de
+   Saída) antes da exclusão.
 
 ### 5.5 Reclassificação rápida da categoria de lançamentos
 
@@ -304,8 +329,14 @@ Você pode trocar a categoria de qualquer lançamento sem abrir o formulário de
 - **Onde:** tabela *Entradas e saídas* do Dashboard, tabela de *Compras detalhadas* do Cartão de crédito
   (`/cartao` e aba interna), tabela da aba **Despesas de trabalho**, diálogo **Detalhar gastos** (drill-down
   de *Gastos por categoria*), pré-visualização de **/importar** e tabela de **/transacoes**.
-- **Como:** clique no badge colorido da categoria na linha do lançamento e escolha a nova categoria no
-  menu (inclui **Outros**). A alteração é aplicada na hora.
+- **Como:** clique no badge colorido da categoria na linha do lançamento. O menu é filtrado pelo tipo
+  do lançamento: em **receitas** mostra primeiro as **Categorias de Entrada (Receitas)**; em
+  **despesas** mostra primeiro as **Categorias de Saída (Despesas)**. Se precisar, use a opção discreta
+  **Mostrar categorias de saída** (ou **Mostrar categorias de entrada**) para ver o outro grupo. A
+  alteração é aplicada na hora.
+- **+ Nova categoria no seletor:** no rodapé do menu, clique em **+ Nova categoria** para abrir um
+  mini-modal já pré-configurado com o tipo do lançamento (Entrada ou Saída). Ao salvar, a nova categoria
+  é criada e **aplicada imediatamente** ao lançamento que você estava alterando, sem perder o contexto.
 - **Toast de aprendizado:** após alterar, aparece um aviso rápido com:
   - **Memorizar para este estabelecimento** — grava a associação em `MerchantRule` com 1 clique e aplica
     automaticamente nas próximas importações;
@@ -382,9 +413,11 @@ OCR (padrão 12) pode ser ajustado na tela de importação.
 3. **Processar localmente** — o parser (ou o OCR) é executado e os metadados numéricos são calculados.
    Se a heurística reconhecer outro tipo, o app sugere a troca com um clique.
 4. **Revisar e sanitizar** — confira receitas, despesas, lançamentos futuros e contratos; edite
-   categorias e reembolsos em lote; ao trocar a categoria de uma linha, use o aviso para **Aplicar aos
-   demais iguais** ou **Memorizar para este estabelecimento**; o selo de privacidade mostra o que foi
-   removido.
+   categorias e reembolsos em lote (o seletor em lote agrupa **Entradas** e **Saídas**, e o seletor de
+   cada linha mostra apenas categorias compatíveis com o tipo; categorias personalizadas com
+   palavras-chave são reconhecidas automaticamente); ao trocar a categoria de uma linha, use o aviso
+   para **Aplicar aos demais iguais** ou **Memorizar para este estabelecimento**; o selo de privacidade
+   mostra o que foi removido.
 5. **Confirmar** — somente o payload sanitizado é enviado.
 
 ### 6.6 O que é removido
@@ -870,7 +903,7 @@ No card **Gastos por categoria** do Dashboard:
    ativo é preservado.
 2. No diálogo, use as categorias no topo para filtrar ou escolher **Todas as categorias**.
 3. A tabela exibe **Data**, **Estabelecimento** (sanitizado), **Categoria** (badge clicável para trocar
-   a categoria ali mesmo, inclusive para **Outros**, recalculando o gráfico de rosca e os subtotais na
+   a categoria ali mesmo, inclusive para **Outros** ou **Outras Receitas**, recalculando o gráfico de rosca e os subtotais na
    hora), **Forma de pagamento** (`Pix`, `Crédito`, `Débito`, `Débito Automático`, `Boleto`, `TED/DOC`,
    `Folha`, `Saque`), a flag editável **Pessoal/Profissional** e o **Valor**.
 4. Clique na flag para alternar instantaneamente entre **Pessoal** e **Profissional**. Marque

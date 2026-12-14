@@ -103,6 +103,7 @@ export function BankTransactionsTable({
                     value={transaction.category}
                     onSelect={(category) => quickEdit.reassign(transaction, category)}
                     testId={`bank-category-${transaction.id}`}
+                    transactionType={transaction.type}
                   />
                 </td>
                 <td className="px-3 py-2.5">

@@ -134,6 +134,7 @@ export async function buildDemoSeed(): Promise<DemoState> {
     icon: c.icon,
     kind: c.kind ?? "EXPENSE",
     isDefault: true,
+    keywords: [...c.keywords],
   }));
 
   const accounts: Account[] = [

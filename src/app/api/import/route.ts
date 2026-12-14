@@ -26,7 +26,7 @@ import { firstError, importBatchSchema } from "@/lib/validators";
 import { rebuildMonthlySnapshots } from "@/lib/monthly-snapshots";
 import { revalidateFinancialPaths } from "@/lib/revalidate";
 import type { DocumentMetadata, PayslipMetadata } from "@/lib/import/types";
-import type { SanitizedRow, TransactionType } from "@/lib/types";
+import type { Category, SanitizedRow, TransactionType } from "@/lib/types";
 
 export const dynamic = "force-dynamic";
 
@@ -186,29 +186,54 @@ export async function POST(request: Request) {
       continue;
     }
 
-    const categorization = categorize({
-      description: sanitized.text,
-      amount: row.amount,
-      merchantRules: rules,
-    });
-
     // Reconciliação cruzada: pagamento de fatura/parcela já cadastrada vira
     // TRANSFER para não duplicar despesa no fluxo de caixa.
     const reconciliation = row.reconciliationKind
       ? { kind: row.reconciliationKind, label: "Lançamento conciliado com dívida cadastrada" }
       : detectReconciliation({ description: sanitized.text, amount: row.amount }, debts);
 
-    const chosenSlug = row.categorySlug && bySlug.has(row.categorySlug)
-      ? row.categorySlug
-      : categorization.categorySlug;
-    const category = bySlug.get(chosenSlug) ?? bySlug.get("compras-outros") ?? categories[0];
-    const reimbursable = row.isReimbursable ?? categorization.isReimbursable;
-
     let type: TransactionType = row.type ?? "EXPENSE";
     if (reconciliation) {
       type = "TRANSFER";
       reconciled += 1;
     }
+
+    const categorization = categorize({
+      description: sanitized.text,
+      amount: row.amount,
+      merchantRules: rules,
+      categories,
+      type: type === "INCOME" ? "INCOME" : "EXPENSE",
+    });
+
+    // Isolamento contábil: Receitas usam apenas categorias INCOME (fallback
+    // Outras Receitas); Despesas usam apenas categorias de saída (fallback Outros).
+    const requested = row.categorySlug ? bySlug.get(row.categorySlug) : undefined;
+    const categorized = bySlug.get(categorization.categorySlug);
+    const isIncomeKind = (item: Category | undefined | null) => item?.kind === "INCOME";
+    const isExpenseKind = (item: Category | undefined | null) =>
+      Boolean(item) && item?.kind !== "INCOME";
+    let category: Category | null = null;
+    if (type === "INCOME") {
+      category =
+        (requested && isIncomeKind(requested) ? requested : null) ??
+        (categorized && isIncomeKind(categorized) ? categorized : null) ??
+        bySlug.get("outras-receitas") ??
+        bySlug.get("salario") ??
+        categories.find((item) => item.kind === "INCOME") ??
+        null;
+    } else if (type === "EXPENSE" || type === "REFUND") {
+      category =
+        (requested && isExpenseKind(requested) ? requested : null) ??
+        (categorized && isExpenseKind(categorized) ? categorized : null) ??
+        bySlug.get("outros") ??
+        bySlug.get("compras-outros") ??
+        categories.find((item) => item.kind !== "INCOME") ??
+        null;
+    }
+    const chosenSlug = category?.slug ?? categorization.categorySlug;
+    const reimbursable =
+      type === "EXPENSE" ? row.isReimbursable ?? categorization.isReimbursable : false;
 
     const occurredAt = new Date(`${row.date}T12:00:00`).toISOString();
     const print = fingerprint([row.date, row.amount.toFixed(2), sanitized.text]);
@@ -233,7 +258,7 @@ export async function POST(request: Request) {
         merchant: normalizeMerchantKey(sanitized.text) || null,
         amount: row.amount,
         occurredAt,
-        categoryId: type === "INCOME" ? bySlug.get("salario")?.id ?? category?.id ?? null : category?.id ?? null,
+        categoryId: category?.id ?? null,
         isReimbursable: type === "EXPENSE" ? reimbursable : false,
         reimbursementStatus: type === "EXPENSE" && reimbursable ? "PENDING" : "NONE",
         installmentCurrent: row.installmentCurrent ?? null,
@@ -250,7 +275,13 @@ export async function POST(request: Request) {
       else if (type === "EXPENSE") expenseImported += 1;
 
       const key = normalizeMerchantKey(sanitized.text);
-      if (type === "EXPENSE" && key && key.length >= 3 && categorization.matchedBy !== "fallback") {
+      if (
+        type === "EXPENSE" &&
+        key &&
+        key.length >= 3 &&
+        categorization.matchedBy !== "fallback" &&
+        category
+      ) {
         learned.set(key, { slug: chosenSlug, reimbursable });
       }
     } catch (error) {

@@ -1,0 +1,102 @@
+/**
+ * Rótulos e filtros de lançamentos conciliados (Transferências neutras).
+ * Módulo puro, seguro para cliente e servidor.
+ */
+import { normalizePaymentMethod } from "@/lib/finance/payment-method";
+import type { Transaction } from "@/lib/types";
+import { normalizeText } from "@/lib/utils";
+
+export const CARD_RECONCILED_BADGE =
+  "Fatura conciliada (Transferência — não somada nas despesas)";
+export const SALARY_RECONCILED_BADGE =
+  "Adiantamento / Salário conciliado (Transferência — neutro)";
+export const SALARY_RECONCILED_NOTE = "Adiantamento / Salário conciliado (Transferência neutra)";
+
+const SALARY_TRANSFER_HINTS =
+  /\b(salario|remuneracao|folha|adiantamento|decimo|13|ferias|vencimento)\b|ted recebida|pix recebido|cnpj removido|pessoa removida/;
+
+type BadgeInput = Pick<
+  Transaction,
+  "type" | "description" | "payslipId" | "statementId" | "paymentMethod"
+> & { notes?: string | null };
+
+export function isCardReconciledTransfer(transaction: Pick<Transaction, "type" | "statementId">) {
+  return transaction.type === "TRANSFER" && Boolean(transaction.statementId);
+}
+
+export function isSalaryReconciledTransfer(transaction: BadgeInput): boolean {
+  if (transaction.type !== "TRANSFER" || transaction.statementId) return false;
+  if (transaction.payslipId) return true;
+  if ((transaction.notes ?? "").includes(SALARY_RECONCILED_NOTE)) return true;
+  const method = normalizePaymentMethod(transaction.paymentMethod);
+  const salaryMethod =
+    method === "PIX" || method === "TED_DOC" || method === "PAYROLL" || method === null;
+  return salaryMethod && SALARY_TRANSFER_HINTS.test(normalizeText(transaction.description));
+}
+
+export function reconciliationBadge(
+  transaction: BadgeInput,
+): { kind: "card" | "salary"; label: string } | null {
+  if (isCardReconciledTransfer(transaction)) {
+    return { kind: "card", label: CARD_RECONCILED_BADGE };
+  }
+  if (isSalaryReconciledTransfer(transaction)) {
+    return { kind: "salary", label: SALARY_RECONCILED_BADGE };
+  }
+  return null;
+}
+
+export type LedgerFilter = "ALL" | "BANK" | "CARD" | "RECONCILED";
+
+export const LEDGER_FILTERS: Array<{ value: LedgerFilter; label: string }> = [
+  { value: "ALL", label: "Todas" },
+  { value: "BANK", label: "Conta Corrente (Extrato)" },
+  { value: "CARD", label: "Cartão de Crédito" },
+  { value: "RECONCILED", label: "Transferências Conciliadas" },
+];
+
+export function isCreditCardPurchase(
+  transaction: Pick<Transaction, "type" | "paymentMethod">,
+): boolean {
+  return (
+    transaction.type === "EXPENSE" &&
+    normalizePaymentMethod(transaction.paymentMethod) === "CREDIT_CARD"
+  );
+}
+
+export function matchesLedgerFilter(transaction: BadgeInput, filter: LedgerFilter): boolean {
+  if (filter === "ALL") return true;
+  if (filter === "CARD") return isCreditCardPurchase(transaction);
+  if (filter === "RECONCILED") {
+    return Boolean(reconciliationBadge(transaction));
+  }
+  // Conta Corrente (Extrato): exclui compras do cartão e transferências conciliadas.
+  if (isCreditCardPurchase(transaction)) return false;
+  return !reconciliationBadge(transaction);
+}
+
+const CARD_PAYMENT_ACTION_METHODS = new Set(["BOLETO", "AUTO_DEBIT", "PIX", "TED_DOC"]);
+
+/** Botão rápido "Conciliar como pagamento de fatura" para despesas do extrato. */
+export function canReconcileAsCardPayment(
+  transaction: Pick<Transaction, "type" | "paymentMethod">,
+): boolean {
+  if (transaction.type !== "EXPENSE") return false;
+  const method = normalizePaymentMethod(transaction.paymentMethod);
+  return Boolean(method && CARD_PAYMENT_ACTION_METHODS.has(method));
+}
+
+export function transactionTypeLabel(type: Transaction["type"]): string {
+  switch (type) {
+    case "INCOME":
+      return "Entrada";
+    case "EXPENSE":
+      return "Saída";
+    case "REFUND":
+      return "Estorno";
+    case "TRANSFER":
+      return "Transferência";
+    default:
+      return type;
+  }
+}

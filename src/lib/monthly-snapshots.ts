@@ -114,9 +114,19 @@ export async function rebuildMonthlySnapshots(userId: string, now = new Date()) 
     const isCurrent = month === currentMonth;
     const previous = existingByMonth.get(month);
 
-    // Meses passados já conhecidos são preservados; nunca sobrescrevemos
-    // saldos históricos com aproximações.
-    if (previous && !isCurrent) continue;
+    if (previous && !isCurrent) {
+      // Preserva saldos históricos (dívida, investimentos, patrimônio e
+      // reserva) e atualiza somente o fluxo de caixa quando uma conciliação
+      // retroativa (ex.: pagamento de fatura EXPENSE → TRANSFER) muda o mês.
+      const unchanged =
+        Math.abs(previous.income - flow.income) < 0.005 &&
+        Math.abs(previous.expenses - flow.expenses) < 0.005 &&
+        Math.abs(previous.freeCashFlow - flow.freeCashFlow) < 0.005 &&
+        Math.abs(previous.savingsRate - flow.savingsRate) < 0.000001;
+      if (unchanged) continue;
+      await upsertMonthlySnapshot(userId, { ...previous, ...flow });
+      continue;
+    }
 
     await upsertMonthlySnapshot(userId, {
       month,

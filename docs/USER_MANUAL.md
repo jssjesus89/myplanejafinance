@@ -188,19 +188,26 @@ que serão importados.
 
 O Dashboard principal reflete os dados do extrato bancário e do patrimônio:
 
-1. **Saldo atualizado do banco** — saldo em conta após a última importação (verde se positivo, vermelho se negativo).
+1. **Saldo atualizado do banco** — saldo em conta após a última importação (verde se positivo, vermelho se negativo). Em mês retroativo, mostra o **Saldo histórico do mês** (saldo acumulado até o último dia daquele mês) com selo próprio.
 2. **Cheque especial utilizado** — valor usado do limite da conta.
 3. **Limite disponível** — crédito livre, com o limite total contratado no subtexto.
-4. **Total de entradas** — soma das receitas no período selecionado.
-5. **Total de saídas** — soma das despesas efetivadas no período + **A Receber (Reembolsos)** no rodapé.
+4. **Total de entradas** — soma das receitas no período selecionado; em mês retroativo exibe a variação percentual (MoM) em relação ao mês anterior.
+5. **Total de saídas** — soma das despesas efetivadas no período + **A Receber (Reembolsos)** no rodapé; em mês retroativo exibe também a variação MoM.
 
 ### 4.1 Filtros de período
 
 - **Padrão:** do 1º ao último dia do mês corrente.
 - **Mês atual** e **Último mês** (mês anterior completo) como atalhos.
+- **Setas `◀` / `▶`:** navegam rapidamente um mês para trás ou para frente; `▶` fica desabilitada quando você já está no mês atual.
+- **Botão `Meses anteriores`:** abre um popover de histórico com:
+  - **seletor de ano** (`< ano | ano >`) baseado nos anos com dados reais da sua conta;
+  - **grade Jan–Dez** com o mês ativo destacado, **micro-indicadores** de documentos disponíveis naquele mês (Extrato, Cartão e Holerite) e um **farol de saúde financeira** colorido (Saudável verde, Atenção âmbar, Crítico vermelho) derivado do consolidado mensal. Meses futuros ficam desabilitados;
+  - quando um mês retroativo está ativo, o botão passa a exibir o rótulo destacado do mês (ex.: `Out/2026`).
 - **Seletor de mês** para qualquer mês com lançamentos.
 - **Janela em dias:** 15, 30, 45, 60, 75, 90, 105, 120, 135, 150, 165 ou 180 dias.
 - Todos os totais, gráficos e a tabela detalhada são recalculados para o período escolhido.
+- Ao escolher um mês retroativo (`?month=YYYY-MM`), aparece no topo do Dashboard a barra **“Visualizando competência retroativa: [Mês/Ano]”** com o botão **Voltar para Mês atual**.
+- O mês selecionado é preservado ao alternar entre **Conta corrente**, **Cartão de crédito**, **Despesas de trabalho** e **Holerite**: todas as abas passam a mostrar os dados daquele mês (a fatura do cartão correspondente, as despesas de trabalho do mês, o holerite da competência e os totais/gráficos da conta corrente).
 
 ### 4.2 Gráficos
 
@@ -210,9 +217,19 @@ O Dashboard principal reflete os dados do extrato bancário e do patrimônio:
 
 ### 4.3 Entradas e saídas detalhadas
 
-A tabela abaixo dos gráficos lista todas as entradas e saídas do período, com filtro
-**Todas | Entradas | Saídas**, busca por descrição/categoria e rodapé com:
-**Soma Total das Entradas**, **Soma Total das Saídas** e **Saldo Líquido do Período**.
+A tabela abaixo dos gráficos lista todas as entradas, saídas e transferências conciliadas do período,
+com filtros rápidos no cabeçalho: **Todas | Conta Corrente (Extrato) | Cartão de Crédito |
+Transferências Conciliadas**; filtro **Todas | Entradas | Saídas**, busca por descrição/categoria e
+rodapé com **Soma Total das Entradas**, **Soma Total das Saídas** e **Saldo Líquido do Período**
+(transferências conciliadas aparecem na tabela, mas não são somadas como despesa ou receita).
+
+- **Badges de conciliação:** lançamentos conciliados exibem um selo claro:
+  - `Fatura conciliada (Transferência — não somada nas despesas)` para pagamentos de fatura de cartão;
+  - `Adiantamento / Salário conciliado (Transferência — neutro)` para adiantamentos/valores salariais conciliados.
+  Os mesmos selos aparecem em **Lançamentos** (`/transacoes`).
+- **Conciliar como pagamento de fatura:** nas despesas do extrato pagas por **Boleto**, **Débito
+  Automático**, **Pix** ou **TED/DOC**, o botão **“Conciliar como pagamento de fatura”** converte o
+  lançamento em transferência, tenta vinculá-lo à fatura compatível e recalcula os totais na hora.
 
 ### 4.4 Blocos de apoio
 
@@ -224,7 +241,13 @@ A tabela abaixo dos gráficos lista todas as entradas e saídas do período, com
 
 Na barra de navegação interna do Dashboard você alterna entre **Conta corrente**, **Cartão de crédito**,
 **Despesas de trabalho** e **Holerite** sem perder o filtro de período ativo (`Mês atual`, `Último mês`,
-mês específico ou janela em dias).
+`Meses anteriores`, mês específico ou janela em dias). Em cada aba, o mês selecionado é aplicado
+diretamente: a **Conta corrente** mostra totais, gráficos e tabela do mês (com saldo histórico e MoM se
+retroativo); **Cartão de crédito** abre automaticamente a fatura cuja competência ou vencimento
+corresponde ao mês (ou avisa quando não há fatura naquele mês); **Despesas de trabalho** filtra
+despesas corporativas, pendências e reembolsos do mês; **Holerite** busca o demonstrativo da
+competência (ou pelo mês da data de pagamento) e mostra um aviso claro quando o mês escolhido não tem
+holerite importado.
 
 - No card **Gastos por categoria**, clique em uma fatia, na legenda ou no botão **Detalhar gastos** para
   abrir o detalhamento da categoria com tabela, forma de pagamento, flag editável
@@ -453,6 +476,28 @@ em dívidas, ele é marcado como conciliação e gravado como **transferência**
 nova despesa no fluxo de caixa e não distorce o parecer. Você pode revisar a conciliação na
 pré-visualização antes de enviar.
 
+**Compras do cartão x pagamento da fatura (extrato ↔ fatura):**
+
+- As compras detalhadas da fatura entram como despesas (`EXPENSE` com forma de pagamento **Crédito**).
+  O pagamento da fatura no extrato bancário (descrições como `PAGTO CARTAO`, `PAGAMENTO FATURA`,
+  `FATURA CARTAO`, `ITAU UNICLASS`, `INT PAG TIT`, `DEBITO AUTOMATICO CARTAO`, `CARTOES ITAU`,
+  `NUBANK`, `BRADESCO CARTOES`, `SANTANDER CARTAO`, `BB CARTAO`, `XP CARTAO`, `C6 CARTAO` etc.) é
+  reconhecido automaticamente e convertido em **transferência**, vinculado à fatura correspondente,
+  **em qualquer ordem de importação** (extrato antes ou fatura antes).
+- O casamento considera faturas com vencimento ou fechamento entre **7 dias antes e 15 dias depois**
+  da data do pagamento e aceita: valor igual ao total da fatura (tolerância de **R$ 1,00 ou 2%** para
+  encargos/IOF), valor igual à soma das compras já vinculadas ao ciclo ou **pagamento parcial**
+  explícito quando já existem compras importadas daquele ciclo.
+- O pagamento conciliado nunca é somado novamente às despesas — as compras contam uma única vez e o
+  pagamento fica como **Transferência** com o selo `Fatura conciliada (Transferência — não somada nas
+  despesas)`, tanto no Dashboard quanto em **Lançamentos**.
+- Você também pode forçar a conciliação manualmente em uma despesa do extrato (`Boleto`, `Débito
+  Automático`, `Pix` ou `TED/DOC`) pelo botão **“Conciliar como pagamento de fatura”** na tabela do
+  Dashboard ou em **Lançamentos**.
+- Importações antigas são saneadas automaticamente após cada importação (e sob demanda pelo endpoint
+  de reconciliação): pagamentos duplicados são convertidos em transferência e os consolidados mensais
+  são recalculados.
+
 ### 6.10 Deduplicação
 
 Cada linha gera uma impressão digital SHA-256 de `data + valor + descrição limpa`. Reimportar o mesmo
@@ -479,17 +524,21 @@ Ao confirmar a importação, o app atualiza automaticamente o que alimenta o Das
 - **Extrato:** saldo e limite da conta, além de seguros, assinaturas, débitos automáticos e doações
   recorrentes.
 - **Holerite:** todas as rubricas de vencimento viram receitas na categoria Salário lançadas na data
-  de pagamento, os descontos viram despesas e o adiantamento quinzenal vira transferência (compensação).
-  Contratos de consignado são controlados por banco + hash do contrato: a folha de férias preserva os
-  contratos ativos e, quando uma nova folha mensal deixa de listar um contrato antigo, ele é marcado
-  como encerrado/refinanciado. TEDs salariais do extrato (adiantamento, líquido e 1ª parcela do 13º)
-  são conciliadas automaticamente como transferência para não duplicar receitas.
+  de pagamento, os descontos efetivos viram despesas e o adiantamento quinzenal/salarial/13º vira
+  sempre transferência (compensação neutra, nunca despesa). Contratos de consignado são controlados por
+  banco + hash do contrato: a folha de férias preserva os contratos ativos e, quando uma nova folha
+  mensal deixa de listar um contrato antigo, ele é marcado como encerrado/refinanciado. Créditos
+  bancários (`Pix` ou `TED/DOC`) recebidos entre 20 dias antes e 5 dias depois da data de pagamento
+  cujo valor coincida (tolerância de R$ 0,05) com o adiantamento, o líquido ou a 1ª parcela/adiantamento
+  do 13º (base 1301 ou rubrica) viram transferência para não duplicar receitas — mesmo com a descrição
+  sanitizada (`TED RECEBIDA - [CNPJ REMOVIDO]`) e em qualquer ordem de importação.
 - **Fatura:** dívida consolidada do cartão com fatura, parcelas futuras, limite e CET. Compras em
   duas colunas (como faturas Itaú) são separadas corretamente.
 - **Financiamento:** contrato com saldo presente, saldo a prazo, parcelas, PRICE/SAC e CET.
 - **Outras despesas:** lançamentos nas datas originais e recálculo dos snapshots mensais.
-- **Pagamento de fatura:** se o extrato já contém o pagamento no valor da fatura importada, ele é
-  convertido em transferência para não duplicar a despesa.
+- **Pagamento de fatura:** o pagamento da fatura no extrato é convertido em transferência e vinculado
+  à fatura correspondente (total, soma das compras ou parcial), em qualquer ordem de importação,
+  evitando somar a despesa em dobro. Os consolidados mensais (evolução) são recalculados.
 
 Ao final, você vê um resumo com receitas, despesas, saldo atualizado, contratos e recorrências
 sincronizados, além do botão **Ver no Dashboard**.
@@ -502,9 +551,14 @@ sincronizados, além do botão **Ver no Dashboard**.
   competência; os lançamentos usam a `DATA DE PAGAMENTO` (ex.: `30/12/2026`).
 - **Rubricas:** vencimentos (`0010 Salário Base`, `1806 Adic Insalubridade Médio`, `0040 PLR`,
   `2760 Férias`, `0590 1/3`, `2730 Abono Pecuniário`, `4780 1/3 Abono`) viram receitas; descontos
-  (`0240 eConsignado`, `3323 Assistência Médica`, `3540 Coparticipação`, `5500 IR Retido`,
+  efetivos (`0240 eConsignado`, `3323 Assistência Médica`, `3540 Coparticipação`, `5500 IR Retido`,
   `5560 INSS`, `5580 INSS Férias`, `7520 IR Férias`, `5610 Vale Refeitório`, `5616 Vale Alimentação`)
-  viram despesas; `2821 Adiant Quinzenal` vira transferência.
+  viram despesas; o adiantamento quinzenal/salarial/13º (`2821 Adiant Quinzenal` e variações como
+  `Adiantamento Quinzenal`, `Adiant. Salarial`, `Adiantamento 13º Salário`) vira **sempre
+  transferência neutra**, nunca despesa.
+- **Fechamento contábil:** o painel valida e exibe
+  `Vencimentos − Descontos Efetivos − Adiantamento Quinzenal = Líquido Recebido no Fechamento` (data
+  de caixa).
 - **BASE / OUTROS nunca é desconto:** bases de INSS/IR, INSS patronal/RAT e FGTS (`1300`, `1301`,
   `1330`, `1331`) são exibidos apenas como indicadores informativos.
 - **Provisório → definitivo:** ao importar o definitivo da mesma competência e tipo (folha mensal ou
@@ -856,21 +910,33 @@ Dashboard) mostra a fatura selecionada e o ciclo completo.
   reembolso e valor.
 - O rodapé **Total das compras da fatura** bate com a soma das compras do ciclo; os encargos
   completam o valor total.
+- O pagamento da fatura no extrato é conciliado como transferência vinculada à fatura e **não soma
+  novamente como despesa**; no Dashboard e em Lançamentos ele aparece com o selo
+  `Fatura conciliada (Transferência — não somada nas despesas)`.
 
 > O ciclo é persistido por fatura; reimportar o mesmo documento atualiza a fatura existente sem
-> duplicar compras.
+> duplicar compras. No Dashboard, ao escolher um mês retroativo, a fatura correspondente (por
+> competência ou vencimento) é selecionada automaticamente.
 
 ---
 
 ## 17. Holerite e descontos trabalhistas
 
-Abra **Dashboard → Holerite** (`/dashboard?view=payslip`) para ver o último holerite importado.
+Abra **Dashboard → Holerite** (`/dashboard?view=payslip`). Sem filtro de mês, mostra o último
+holerite importado; ao escolher um mês retroativo (inclusive por `?month=YYYY-MM`), busca o holerite
+daquela competência (ou pelo mês da data de pagamento) e avisa quando não há demonstrativo naquele mês.
 
 ### 17.1 Cards
 
-- **Salário bruto (vencimentos):** soma de todas as rubricas de vencimento da competência.
-- **Total de descontos:** inclui descontos legais e o adiantamento compensado, sem somar bases/FGTS.
-- **Salário líquido recebido:** valor líquido pago na data de caixa.
+- **Salário bruto (vencimentos):** soma de todas as rubricas de vencimento da competência (entradas `INCOME`).
+- **Descontos efetivos:** INSS, IRRF, consignado, assistência médica e vale — soma real das despesas
+  (`EXPENSE`), sem incluir o adiantamento e sem somar bases/FGTS.
+- **Adiantamento quinzenal (Já pago no dia 15 — Transferência neutra):** valor das rubricas de
+  adiantamento (`TRANSFER`), que compensa o crédito do dia 15 no extrato; não é desconto efetivo nem
+  renda extra.
+- **Líquido recebido no fechamento:** valor líquido pago na data de caixa (`DATA DE PAGAMENTO`). O
+  painel exibe o selo de fechamento contábil conferindo
+  `Vencimentos − Descontos Efetivos − Adiantamento = Líquido`.
 - **FGTS depositado (8% — informativo):** depósito do mês + 13º (quando houver), com a base informada.
 - **Carga tributária efetiva (INSS + IRRF %):** percentual de INSS + IRRF sobre os vencimentos.
 - **Comprometimento consignável (% da margem legal):** percentual dos vencimentos comprometido com
@@ -878,8 +944,11 @@ Abra **Dashboard → Holerite** (`/dashboard?view=payslip`) para ver o último h
 
 ### 17.2 Tabelas e base legal
 
-- **Receitas / Vencimentos** e **Descontos detalhados** listam código, descrição, quantidade (quando
-  houver), fundamentação legal e valor.
+- **Receitas / Vencimentos**, **Descontos efetivos e base legal** e **Adiantamento Quinzenal
+  (Transferência neutra)** são exibidos em tabelas separadas, com código, descrição, quantidade (quando
+  houver), fundamentação legal e valor. O adiantamento traz o selo `Compensação · TRANSFER`, e a
+  pré-visualização em **Importar extrato** mostra a mesma separação entre descontos efetivos e
+  adiantamento antes de enviar.
 - O texto de fundamentação segue as leis trabalhistas e tributárias brasileiras: INSS (Art. 195, II
   da CF/88 e Lei nº 8.212/1991), IRRF (Lei nº 7.713/1988 e Decreto nº 9.580/2018), adiantamento
   (Art. 462 da CLT), consignado (Lei nº 10.820/2003, margem de 35%), saúde/coparticipação (Art. 462

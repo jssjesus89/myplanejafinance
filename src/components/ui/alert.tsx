@@ -23,7 +23,8 @@ export function Alert({
   variant = "default",
   title,
   children,
-}: {
+  ...props
+}: React.HTMLAttributes<HTMLDivElement> & {
   className?: string;
   variant?: keyof typeof styles;
   title?: string;
@@ -31,9 +32,12 @@ export function Alert({
 }) {
   const Icon = icons[variant];
   return (
-    <div className={cn("flex gap-3 rounded-xl border p-4 text-sm", styles[variant], className)}>
+    <div
+      className={cn("flex gap-3 rounded-xl border p-4 text-sm", styles[variant], className)}
+      {...props}
+    >
       <Icon className="mt-0.5 size-4 shrink-0" />
-      <div className="space-y-1">
+      <div className="min-w-0 flex-1 space-y-1">
         {title ? <p className="font-semibold">{title}</p> : null}
         <div className="leading-relaxed opacity-90">{children}</div>
       </div>

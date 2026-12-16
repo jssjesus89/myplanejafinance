@@ -60,6 +60,12 @@ test.describe("holerite, dicionário trabalhista e reembolsos", () => {
     await expect(preview).toBeVisible({ timeout: 60_000 });
     await expect(page.getByTestId("payslip-status-badge")).toContainText("Definitivo");
     await expect(preview).toContainText("Quadro detalhado do holerite");
+    // Segregação na pré-visualização: descontos efetivos x adiantamento (transferência neutra).
+    await expect(page.getByTestId("payslip-preview-deductions-effective")).toContainText("Descontos efetivos");
+    await expect(page.getByTestId("payslip-preview-deductions-effective")).toContainText(/2\.848,08/);
+    await expect(page.getByTestId("payslip-preview-advance")).toContainText(/2\.501,66/);
+    await expect(page.getByTestId("payslip-preview-advance")).toContainText("Transferência neutra");
+    await expect(page.getByTestId("payslip-preview-closure")).toContainText("confere");
     await expect(preview).toContainText("0010");
     await expect(preview).toContainText("Salário Base");
     await expect(preview).toContainText("1806");
@@ -90,7 +96,13 @@ test.describe("holerite, dicionário trabalhista e reembolsos", () => {
     await expect(page.getByTestId("payslip-panel")).toBeVisible();
     await expect(page.getByTestId("payslip-panel-status")).toContainText("Definitivo");
     await expect(page.getByTestId("payslip-gross")).toContainText(/6\.254,14/);
-    await expect(page.getByTestId("payslip-deductions")).toContainText(/5\.349,74/);
+    // Descontos efetivos (EXPENSE) separados do adiantamento quinzenal (TRANSFER).
+    await expect(page.getByTestId("payslip-deductions")).toContainText("Descontos efetivos");
+    await expect(page.getByTestId("payslip-deductions")).toContainText(/2\.848,08/);
+    await expect(page.getByTestId("payslip-advance")).toContainText("Adiantamento quinzenal");
+    await expect(page.getByTestId("payslip-advance")).toContainText(/2\.501,66/);
+    await expect(page.getByTestId("payslip-advance")).toContainText("Transferência neutra");
+    await expect(page.getByTestId("payslip-closure")).toContainText("confere");
     await expect(page.getByTestId("payslip-net")).toContainText(/904,40/);
     await expect(page.getByTestId("payslip-fgts")).toContainText(/500,33/);
     await expect(page.getByTestId("payslip-tax-load")).toContainText("18,5%");
@@ -270,7 +282,8 @@ test.describe("holerite, dicionário trabalhista e reembolsos", () => {
     await page.reload();
     await expect(page.getByTestId("payslip-panel-status")).toContainText("Definitivo");
     await expect(page.getByTestId("payslip-net")).toContainText(/1\.359,51/);
-    await expect(page.getByTestId("payslip-deductions")).toContainText(/4\.894,63/);
+    await expect(page.getByTestId("payslip-deductions")).toContainText(/2\.392,97/);
+    await expect(page.getByTestId("payslip-advance")).toContainText(/2\.501,66/);
 
     txs = await transactions();
     const defTx = txs.filter((tx) => tx.payslipId === definitiveBody.payslip?.id);

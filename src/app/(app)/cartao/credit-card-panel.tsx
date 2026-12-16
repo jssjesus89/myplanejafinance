@@ -21,6 +21,7 @@ import {
   CategoryMenu,
   useCategoryQuickEdit,
 } from "@/components/category-picker";
+import { monthFullLabel } from "@/lib/finance/history";
 import type { Category, CreditCardStatement, Transaction } from "@/lib/types";
 import { cn, formatBRL, formatDate, formatPercent } from "@/lib/utils";
 
@@ -36,11 +37,15 @@ export function CreditCardPanel({
   selected,
   transactions,
   categories: allCategories,
+  emptyMessage,
+  periodMonth,
 }: {
   statements: CreditCardStatement[];
   selected: CreditCardStatement | null;
   transactions: Transaction[];
   categories: Category[];
+  emptyMessage?: string;
+  periodMonth?: string | null;
 }) {
   const router = useRouter();
   const quickEdit = useCategoryQuickEdit({ transactions });
@@ -50,15 +55,18 @@ export function CreditCardPanel({
     return (
       <div className="space-y-6">
         <Header />
-        <Card>
+        <Card data-testid="card-empty">
           <CardContent className="flex flex-col items-center gap-3 p-10 text-center">
             <span className="flex size-12 items-center justify-center rounded-2xl bg-primary/10 text-primary">
               <CreditCard className="size-6" />
             </span>
             <div>
-              <p className="font-semibold">Nenhuma fatura importada</p>
-              <p className="mt-1 text-sm text-muted-foreground">
-                Importe uma fatura de cartão de crédito para ver ciclo, limites, categorias e compras.
+              <p className="font-semibold" data-testid="card-empty-title">
+                {periodMonth ? `Nenhuma fatura em ${monthFullLabel(periodMonth)}` : "Nenhuma fatura importada"}
+              </p>
+              <p className="mt-1 text-sm text-muted-foreground" data-testid="card-empty-message">
+                {emptyMessage ??
+                  "Importe uma fatura de cartão de crédito para ver ciclo, limites, categorias e compras."}
               </p>
             </div>
             <Button asChild>

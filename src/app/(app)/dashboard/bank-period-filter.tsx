@@ -1,20 +1,51 @@
 "use client";
 
+import * as React from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
   BriefcaseBusiness,
   CalendarDays,
   CreditCard,
+  Landmark,
   ReceiptText,
   Wallet,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Select } from "@/components/ui/input";
 import { DAY_WINDOWS } from "@/lib/finance/periods";
-import { cn } from "@/lib/utils";
+import { monthShortLabel, monthShortName, shiftMonth } from "@/lib/finance/history";
+import type { DashboardMonthHistory, SnapshotHealthStatus } from "@/lib/types";
+import { cn, monthKey } from "@/lib/utils";
 
 export type DashboardView = "current" | "card" | "work" | "payslip";
+
+const MONTH_NAMES = [
+  "Janeiro",
+  "Fevereiro",
+  "Março",
+  "Abril",
+  "Maio",
+  "Junho",
+  "Julho",
+  "Agosto",
+  "Setembro",
+  "Outubro",
+  "Novembro",
+  "Dezembro",
+];
+
+const STATUS_LABEL: Record<SnapshotHealthStatus, string> = {
+  SAUDAVEL: "Saudável",
+  ATENCAO: "Atenção",
+  CRITICO: "Crítico",
+};
+
+const STATUS_DOT: Record<SnapshotHealthStatus, string> = {
+  SAUDAVEL: "bg-emerald-500",
+  ATENCAO: "bg-amber-500",
+  CRITICO: "bg-red-500",
+};
 
 function monthLabel(month: string) {
   const [year, monthNumber] = month.split("-").map(Number);
@@ -36,13 +67,80 @@ export function BankPeriodFilter({
   months,
   period,
   view = "current",
+  monthHistory = [],
+  currentMonth,
 }: {
   months: string[];
   period: { month?: string; days?: number; range?: string; label: string };
   view?: DashboardView;
+  monthHistory?: DashboardMonthHistory[];
+  currentMonth?: string;
 }) {
   const router = useRouter();
-  const options = months.length > 0 ? months : [period.month ?? ""];
+  const todayMonth = currentMonth ?? monthKey(new Date());
+  const activeMonth = period.month ?? todayMonth;
+  const options = months.length > 0 ? months : [period.month ?? todayMonth];
+
+  const [open, setOpen] = React.useState(false);
+  const [year, setYear] = React.useState<number>(() => Number(activeMonth.slice(0, 4)) || Number(todayMonth.slice(0, 4)));
+  const historyRef = React.useRef<HTMLDivElement>(null);
+
+  React.useEffect(() => {
+    if (!open) return;
+    const handlePointer = (event: MouseEvent | TouchEvent) => {
+      const target = event.target as Node;
+      if (historyRef.current?.contains(target)) return;
+      setOpen(false);
+    };
+    const handleKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setOpen(false);
+    };
+    document.addEventListener("mousedown", handlePointer);
+    document.addEventListener("touchstart", handlePointer);
+    document.addEventListener("keydown", handleKey);
+    return () => {
+      document.removeEventListener("mousedown", handlePointer);
+      document.removeEventListener("touchstart", handlePointer);
+      document.removeEventListener("keydown", handleKey);
+    };
+  }, [open]);
+
+  const historyByMonth = React.useMemo(() => {
+    const map = new Map<string, DashboardMonthHistory>();
+    for (const item of monthHistory) map.set(item.month, item);
+    return map;
+  }, [monthHistory]);
+
+  const years = React.useMemo(() => {
+    const set = new Set<number>([
+      Number(todayMonth.slice(0, 4)),
+      Number(activeMonth.slice(0, 4)),
+    ]);
+    for (const item of monthHistory) {
+      const value = Number(item.month.slice(0, 4));
+      if (Number.isFinite(value)) set.add(value);
+    }
+    for (const month of months) {
+      const value = Number(String(month).slice(0, 4));
+      if (Number.isFinite(value)) set.add(value);
+    }
+    return Array.from(set)
+      .filter((value) => Number.isFinite(value))
+      .sort((a, b) => a - b);
+  }, [monthHistory, months, todayMonth, activeMonth]);
+
+  const minYear = years[0] ?? Number(todayMonth.slice(0, 4));
+  const maxYear = years[years.length - 1] ?? minYear;
+
+  const moveYear = (direction: -1 | 1) => {
+    const index = years.indexOf(year);
+    if (index >= 0) {
+      const next = years[index + direction];
+      if (next !== undefined) setYear(next);
+      return;
+    }
+    setYear((current) => Math.min(maxYear, Math.max(minYear, current + direction)));
+  };
 
   const periodQuery: Record<string, string | undefined> = period.days
     ? { days: String(period.days) }
@@ -59,6 +157,18 @@ export function BankPeriodFilter({
       view: target === "current" ? undefined : target,
     })}`;
 
+  const historyActive = Boolean(
+    !period.days && period.month && period.range !== "last" && activeMonth < todayMonth,
+  );
+  const previousMonth = shiftMonth(activeMonth, -1);
+  const nextMonth = shiftMonth(activeMonth, 1);
+  const canGoNext = activeMonth < todayMonth;
+
+  const toggleHistory = () => {
+    setYear(Number(activeMonth.slice(0, 4)) || Number(todayMonth.slice(0, 4)));
+    setOpen((current) => !current);
+  };
+
   return (
     <div className="flex flex-col gap-2">
       <div className="flex flex-wrap items-center gap-2">
@@ -69,6 +179,7 @@ export function BankPeriodFilter({
             size="sm"
             className="h-7 px-2 text-[11px]"
             onClick={() => go({ range: "current" })}
+            data-testid="bank-period-current"
           >
             Mês atual
           </Button>
@@ -78,10 +189,249 @@ export function BankPeriodFilter({
             size="sm"
             className="h-7 px-2 text-[11px]"
             onClick={() => go({ range: "last" })}
+            data-testid="bank-period-last"
           >
             Último mês
           </Button>
         </div>
+
+        <div className="inline-flex items-center gap-1 rounded-lg border bg-card p-0.5">
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            className="h-7 w-7 p-0 text-[11px]"
+            aria-label="◀ Mês anterior"
+            title="Mês anterior"
+            data-testid="bank-period-prev"
+            onClick={() => go({ month: previousMonth })}
+          >
+            ◀
+          </Button>
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            className="h-7 w-7 p-0 text-[11px]"
+            aria-label="▶ Próximo mês"
+            title={canGoNext ? "Próximo mês" : "Você já está no mês atual"}
+            data-testid="bank-period-next"
+            disabled={!canGoNext}
+            onClick={() => {
+              if (canGoNext) go({ month: nextMonth });
+            }}
+          >
+            ▶
+          </Button>
+        </div>
+
+        <div className="relative" ref={historyRef}>
+          <Button
+            type="button"
+            variant={historyActive ? "secondary" : "outline"}
+            size="sm"
+            className={cn(
+              "h-7 gap-1.5 px-2 text-[11px]",
+              historyActive && "border-primary/50 text-primary",
+            )}
+            aria-haspopup="dialog"
+            aria-expanded={open}
+            data-testid="bank-period-history-button"
+            onClick={toggleHistory}
+          >
+            <CalendarDays className="size-3.5" />
+            <span>Meses anteriores</span>
+            {historyActive ? (
+              <span
+                className="rounded-full bg-primary/15 px-1.5 text-[10px] font-semibold"
+                data-testid="bank-period-active-month"
+              >
+                {monthShortLabel(activeMonth)}
+              </span>
+            ) : null}
+          </Button>
+
+          {open ? (
+            <div
+              role="dialog"
+              aria-label="Meses anteriores"
+              data-testid="bank-period-history-popover"
+              className="absolute left-0 top-full z-50 mt-2 w-[min(340px,calc(100vw-2rem))] rounded-2xl border bg-card p-3 shadow-2xl sm:left-auto sm:right-0"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <p className="text-xs font-semibold">Histórico mensal</p>
+                <span className="text-[10px] text-muted-foreground">Selecione o mês</span>
+              </div>
+
+              <div className="mt-2 flex items-center justify-center gap-1.5">
+                <button
+                  type="button"
+                  aria-label="< Ano anterior"
+                  title="Ano anterior"
+                  data-testid="bank-period-year-prev"
+                  disabled={year <= minYear}
+                  onClick={() => moveYear(-1)}
+                  className="flex size-7 items-center justify-center rounded-md border text-xs transition hover:bg-accent disabled:cursor-not-allowed disabled:opacity-40"
+                >
+                  {"<"}
+                </button>
+                <div className="flex items-center gap-1">
+                  {years.map((option) => (
+                    <button
+                      key={option}
+                      type="button"
+                      aria-pressed={option === year}
+                      data-testid={`bank-period-year-${option}`}
+                      onClick={() => setYear(option)}
+                      className={cn(
+                        "rounded-md px-2 py-1 text-xs font-semibold transition",
+                        option === year
+                          ? "bg-primary/10 text-primary"
+                          : "text-muted-foreground hover:bg-accent",
+                      )}
+                    >
+                      {option}
+                    </button>
+                  ))}
+                </div>
+                <button
+                  type="button"
+                  aria-label="> Próximo ano"
+                  title="Próximo ano"
+                  data-testid="bank-period-year-next"
+                  disabled={year >= maxYear}
+                  onClick={() => moveYear(1)}
+                  className="flex size-7 items-center justify-center rounded-md border text-xs transition hover:bg-accent disabled:cursor-not-allowed disabled:opacity-40"
+                >
+                  {">"}
+                </button>
+              </div>
+
+              <div className="mt-3 grid grid-cols-4 gap-1.5">
+                {MONTH_NAMES.map((name, index) => {
+                  const monthNumber = index + 1;
+                  const key = `${year}-${String(monthNumber).padStart(2, "0")}`;
+                  const item = historyByMonth.get(key);
+                  const isFuture = key > todayMonth;
+                  const isActiveMonth = period.month === key;
+                  return (
+                    <button
+                      key={key}
+                      type="button"
+                      disabled={isFuture}
+                      aria-label={`${monthShortName(monthNumber)}/${year} — ${name} de ${year}`}
+                      aria-pressed={isActiveMonth}
+                      data-testid={`bank-period-month-${key}`}
+                      data-active={isActiveMonth ? "true" : "false"}
+                      onClick={() => {
+                        if (isFuture) return;
+                        setOpen(false);
+                        go({ month: key });
+                      }}
+                      className={cn(
+                        "flex flex-col gap-1 rounded-lg border px-2 py-1.5 text-left text-[11px] transition",
+                        isActiveMonth
+                          ? "border-primary bg-primary/10 font-semibold text-primary"
+                          : "border-border hover:border-primary/40 hover:bg-accent",
+                        isFuture && "cursor-not-allowed border-dashed opacity-40 hover:bg-transparent",
+                      )}
+                    >
+                      <span className="flex w-full items-center justify-between gap-1">
+                        <span>{monthShortName(monthNumber)}</span>
+                        <span
+                          data-testid={`month-status-${key}`}
+                          data-status={item?.status ?? "SEM_DADOS"}
+                          title={
+                            item?.status
+                              ? `Farol: ${STATUS_LABEL[item.status]}${item.hasSnapshot ? " (snapshot mensal)" : ""}`
+                              : "Sem snapshot mensal"
+                          }
+                          aria-label={
+                            item?.status
+                              ? `Saúde financeira: ${STATUS_LABEL[item.status]}`
+                              : "Sem dados de saúde financeira"
+                          }
+                          className={cn(
+                            "size-2 shrink-0 rounded-full",
+                            item?.status ? STATUS_DOT[item.status] : "bg-muted-foreground/30",
+                          )}
+                        />
+                      </span>
+                      <span className="flex items-center gap-1">
+                        <span
+                          data-testid={`month-bank-${key}`}
+                          data-available={item?.hasBank ? "true" : "false"}
+                          title={item?.hasBank ? "Extrato disponível" : "Sem extrato"}
+                          aria-label={item?.hasBank ? "Extrato disponível" : "Sem extrato"}
+                          className={cn(
+                            "inline-flex size-4 items-center justify-center rounded",
+                            item?.hasBank
+                              ? "bg-sky-500/15 text-sky-600 dark:text-sky-300"
+                              : "text-muted-foreground/30",
+                          )}
+                        >
+                          <Landmark className="size-2.5" />
+                        </span>
+                        <span
+                          data-testid={`month-card-${key}`}
+                          data-available={item?.hasCard ? "true" : "false"}
+                          title={item?.hasCard ? "Fatura de cartão disponível" : "Sem fatura de cartão"}
+                          aria-label={
+                            item?.hasCard ? "Cartão disponível" : "Sem fatura de cartão"
+                          }
+                          className={cn(
+                            "inline-flex size-4 items-center justify-center rounded",
+                            item?.hasCard
+                              ? "bg-violet-500/15 text-violet-600 dark:text-violet-300"
+                              : "text-muted-foreground/30",
+                          )}
+                        >
+                          <CreditCard className="size-2.5" />
+                        </span>
+                        <span
+                          data-testid={`month-payslip-${key}`}
+                          data-available={item?.hasPayslip ? "true" : "false"}
+                          title={item?.hasPayslip ? "Holerite disponível" : "Sem holerite"}
+                          aria-label={item?.hasPayslip ? "Holerite disponível" : "Sem holerite"}
+                          className={cn(
+                            "inline-flex size-4 items-center justify-center rounded",
+                            item?.hasPayslip
+                              ? "bg-emerald-500/15 text-emerald-600 dark:text-emerald-300"
+                              : "text-muted-foreground/30",
+                          )}
+                        >
+                          <ReceiptText className="size-2.5" />
+                        </span>
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1 border-t pt-2 text-[9px] text-muted-foreground">
+                <span className="inline-flex items-center gap-1">
+                  <Landmark className="size-2.5 text-sky-600" /> Extrato
+                </span>
+                <span className="inline-flex items-center gap-1">
+                  <CreditCard className="size-2.5 text-violet-600" /> Cartão
+                </span>
+                <span className="inline-flex items-center gap-1">
+                  <ReceiptText className="size-2.5 text-emerald-600" /> Holerite
+                </span>
+                <span className="inline-flex items-center gap-1">
+                  <span className="size-2 rounded-full bg-emerald-500" /> Saudável
+                </span>
+                <span className="inline-flex items-center gap-1">
+                  <span className="size-2 rounded-full bg-amber-500" /> Atenção
+                </span>
+                <span className="inline-flex items-center gap-1">
+                  <span className="size-2 rounded-full bg-red-500" /> Crítico
+                </span>
+              </div>
+            </div>
+          ) : null}
+        </div>
+
         <div className="flex items-center gap-1.5">
           <CalendarDays className="size-3.5 text-muted-foreground" />
           <Select
@@ -118,7 +468,9 @@ export function BankPeriodFilter({
             </option>
           ))}
         </Select>
-        <span className="text-[11px] text-muted-foreground">{period.label}</span>
+        <span className="text-[11px] text-muted-foreground" data-testid="bank-period-label">
+          {period.label}
+        </span>
       </div>
       <div className="flex flex-wrap items-center gap-2" role="tablist" aria-label="Painéis do dashboard">
         <ViewTab

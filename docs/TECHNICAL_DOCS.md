@@ -3,7 +3,7 @@
 > Documento vivo. Partes geradas por `scripts/generate-docs.ts` são marcadas com
 > `<!-- BEGIN GENERATED -->
 
-<!-- Gerado automaticamente por scripts/generate-docs.ts em 2026-12-14. -->
+<!-- Gerado automaticamente por scripts/generate-docs.ts em 2026-12-16. -->
 
 ### Categorias padrão
 
@@ -645,8 +645,9 @@ arquivo → parseDocument
 | GET/DELETE | `/api/account` | Exportação (LGPD) e exclusão definitiva. |
 | POST | `/api/account/reset-financial` | Zera os dados financeiros do usuário (senha + `ZERAR`) preservando conta, categorias e segurança. |
 | GET/POST | `/api/transactions` | Lista e cria lançamentos. |
-| PATCH/DELETE | `/api/transactions/[id]` | Atualiza (inclui `categoryId` e `memorizeRule?: boolean` para gravar `MerchantRule`) e exclui. |
+| PATCH/DELETE | `/api/transactions/[id]` | Atualiza (inclui `categoryId`, `memorizeRule?: boolean` e `type: "TRANSFER"` para conciliar pagamento de fatura com vínculo automático à `CreditCardStatement` e reconstrução dos snapshots) e exclui. |
 | PATCH | `/api/transactions/bulk-category` | Reclassifica vários lançamentos de uma vez (`transactionIds`, `categoryId`, `memorizeRules?`) com escopo por `userId`. |
+| POST | `/api/transactions/reconcile` | Saneamento retroativo idempotente (`reconcileExistingUserDuplicates`): converte pagamentos de fatura `EXPENSE` que casam com `CreditCardStatement` em `TRANSFER` vinculados e reconstrói os `MonthlySnapshot`; exige `guardRequest` + `requireApiUser`. |
 | GET/POST | `/api/categories` | Lista (com provisionamento idempotente de `outros`/`outras-receitas` e backfill de keywords) e cria categorias (`name`, `kind` obrigatório `INCOME`/`EXPENSE`, `color?`, `keywords?`; 409 `DUPLICATE_CATEGORY` em duplicidade). |
 | PATCH/DELETE | `/api/categories/[id]` | Edita nome/cor/palavras-chave preservando slug e tipo; exclui apenas categorias customizadas migrando transações e regras para `Outras Receitas` (INCOME) ou `Outros` (EXPENSE). |
 | POST | `/api/import` | Recebe lote sanitizado multi-documento (`documentType`, `metadata`, `contracts`, `rows`) com reconciliação e persistência de dívidas. |
@@ -719,10 +720,33 @@ Cada item calcula:
   60, 75, 90, 105, 120, 135, 150, 165, 180) e `?view=current|card|work|payslip`. O padrão é o mês
   corrente (1º ao último dia) na aba **Conta corrente**.
 - A barra interna de painéis (`BankPeriodFilter`) oferece **Conta corrente**, **Cartão de crédito**,
-  **Despesas de trabalho** e **Holerite**, preservando o período ativo ao alternar de aba.
-- **Conta corrente:** cards de saldo atualizado do banco, cheque especial utilizado, limite disponível
-  (com total contratado), total de entradas e total de saídas (com A Receber no rodapé); tabela
-  detalhada com filtro Todas/Entradas/Saídas, busca e totalizadores.
+  **Despesas de trabalho** e **Holerite**, preservando o período ativo (`?month=YYYY-MM`, `?range` ou
+  `?days`) ao alternar de aba.
+- **Seletor de meses retroativos (`Meses anteriores`):** ao lado de **Mês atual** e **Último mês**,
+  `BankPeriodFilter` oferece setas **◀** (mês anterior) e **▶** (próximo mês, desabilitada no mês
+  corrente) e o botão **Meses anteriores** com popover acessível (`role="dialog"`): seletor de ano
+  (`< ano | ano >`) baseado no histórico real do usuário, grade Jan–Dez com destaque do mês ativo,
+  micro-indicadores de documentos disponíveis (Extrato / Cartão / Holerite) e farol colorido do
+  `MonthlySnapshot` (Saudável verde, Atenção âmbar, Crítico vermelho). Selecionar um mês navega para
+  `?month=YYYY-MM`; o botão exibe o rótulo destacado do mês escolhido (ex.: `Out/2026`).
+- **Sincronização retroativa nas 4 visões:** `getDashboardData(userId, { month })` resolve o intervalo
+  exato do 1º ao último dia via `resolveBankPeriod`, filtra transações/séries/tabela e calcula
+  `periodComparison` (variação MoM de entradas/saídas vs. mês anterior por `buildPeriodComparison`),
+  `historicalBalance` (saldo acumulado até o fim do mês por `accumulatedBalanceUntil`) e `monthHistory`
+  (documentos por mês e farol por `snapshotHealthStatus` em `src/lib/finance/history.ts`). Em
+  `view=card`, a fatura é selecionada por `referenceMonth` ou mês de `dueDate`
+  (`getCreditCardStatementForMonth`); em `view=payslip`, o holerite é buscado por competência ou mês de
+  `payDate` (`getPayslipForMonth`) com fallback claro quando a competência não tem demonstrativo;
+  `view=work` filtra despesas corporativas, pendências e reembolsos do mês. Em mês retroativo, o
+  Dashboard exibe o banner *"Visualizando competência retroativa: [Mês/Ano]"* com **Voltar para Mês
+  atual**, o selo *"Saldo histórico do mês"* no card de saldo e a variação MoM nos cards de entradas e
+  saídas. A tabela detalhada usa `periodActivityTransactions` (inclui `TRANSFER`/`REFUND` para exibir
+  conciliações), enquanto resumos e gráficos continuam contando apenas `INCOME`/`EXPENSE`.
+- **Conta corrente:** cards de saldo atualizado do banco (ou saldo histórico do mês com selo e variação
+  MoM quando retroativo), cheque especial utilizado, limite disponível (com total contratado), total de
+  entradas e total de saídas (com A Receber de reembolsos do período no rodapé); tabela detalhada com
+  filtros **Todas | Conta Corrente (Extrato) | Cartão de Crédito | Transferências Conciliadas**, filtro
+  Todas/Entradas/Saídas, busca, badges de tipo/conciliação e totalizadores.
 - **Gastos por categoria (drill-down):** as fatias, a legenda e o botão **Detalhar gastos** abrem um
   diálogo com o período preservado; a tabela mostra data, estabelecimento, categoria, forma de
   pagamento, flag editável `Pessoal`/`Profissional` (PATCH imediato em `/api/transactions/[id]`), opção
@@ -732,10 +756,14 @@ Cada item calcula:
   sobre os gastos totais; gráficos por categoria e por forma de pagamento; tabela com alternância
   rápida para Pessoal, confirmação de recebimento (credita o cofre), exportação CSV/PDF anonimizada e
   vínculo de créditos do empregador do extrato a despesas pendentes.
-- **Holerite (`view=payslip`):** cards de salário bruto, total de descontos, líquido recebido, FGTS
-  depositado (informativo), carga tributária efetiva (INSS + IRRF %) e comprometimento consignável
-  (% da margem legal de 35%); tabelas de vencimentos e descontos com a fundamentação legal
-  trabalhista (`labor-law.ts`) e indicadores de bases, FGTS e consignados.
+- **Holerite (`view=payslip`):** cards de **Salário Bruto (Vencimentos)**, **Descontos Efetivos**
+  (soma real de `EXPENSE`), **Adiantamento Quinzenal** (*Já pago no dia 15 — Transferência neutra*),
+  **Líquido Recebido no Fechamento (Data de caixa)**, FGTS depositado (informativo), carga tributária
+  efetiva (INSS + IRRF %) e comprometimento consignável (% da margem legal de 35%); selo de fechamento
+  contábil (`Vencimentos − Descontos Efetivos − Adiantamento = Líquido`), tabelas separadas de
+  vencimentos, descontos efetivos e adiantamento (Transferência neutra) com a fundamentação legal
+  trabalhista (`labor-law.ts`) e indicadores de bases, FGTS e consignados. A pré-visualização de
+  `/importar` (`PayslipPreview`) segue a mesma segregação.
 - A página `/cartao` e a aba `view=card` exibem a fatura selecionada (últimas 6), ciclo
   abertura→fechamento, vencimento, total da fatura, compras, encargos, limites, categorias, compras
   detalhadas e gráfico comparativo.
@@ -767,6 +795,64 @@ Cada item calcula:
 - Toda mutação financeira (importação, lançamentos, categorias, reset, reembolsos e investimentos)
   invalida as rotas do Dashboard, Cartão, Parecer, Evolução e Transações para evitar cache obsoleto.
 
+### Reconciliação bidirecional de fatura de cartão
+
+- `src/lib/import/reconcile.ts` identifica pagamentos de fatura no extrato por padrões normalizados
+  (`pagto cartao`, `pagamento fatura`, `fatura cartao`, `itau uniclass`, `int pag tit`,
+  `debito automatico cartao`, `cartoes itau`, `nubank`, `bradesco cartoes`, `santander cartao`,
+  `bb cartao`, `xp cartao`, `c6 cartao` etc.) quando `type === "EXPENSE"` e
+  `paymentMethod !== "CREDIT_CARD"`.
+- `matchCardPaymentToStatement` cruza cada pagamento com as `CreditCardStatement` do usuário cujo
+  `dueDate` ou `closingDate` esteja na janela de **-7 a +15 dias** de `occurredAt`, aceitando:
+  1. coincidência com `totalAmount` da fatura (tolerância de até **R$ 1,00 ou 2%** para encargos/IOF);
+  2. coincidência com a soma das compras já vinculadas (`statementId`);
+  3. pagamento explícito de fatura quando já existem compras importadas naquele ciclo (`statementId`),
+     mesmo que seja parcial (limitado ao total + tolerância).
+  O retorno indica `matchedBy: "total" | "linked-sum" | "partial"`.
+- `syncEntitiesFromImport` executa a reconciliação após aplicar o plano, em qualquer ordem de
+  importação (extrato antes ou fatura antes): converte o pagamento `EXPENSE` em `TRANSFER`, vincula o
+  `statementId` da fatura **sem sobrescrever o `statementId` das compras `CREDIT_CARD`**, zera
+  reembolso e reconstrói os `MonthlySnapshot` afetados (`rebuildMonthlySnapshots`). Assim as compras
+  entram uma única vez como despesa e o pagamento da fatura não é somado (`TRANSFER`). Lançamentos já
+  convertidos em `TRANSFER` por dívida de cartão também recebem o vínculo da fatura.
+- `reconcileExistingUserDuplicates(userId)` varre as transações existentes do usuário de forma
+  idempotente, converte pagamentos de fatura duplicados (`EXPENSE` que casam com `CreditCardStatement`)
+  em `TRANSFER` vinculados e reconstrui os snapshots mensais. Executado automaticamente após
+  importações e exposto em `POST /api/transactions/reconcile` (`guardRequest` + `requireApiUser`,
+  `AuditLog transaction.reconcile` e `revalidateFinancialPaths()`).
+- **Ação manual:** despesas do extrato (`BOLETO`, `AUTO_DEBIT`, `PIX`, `TED_DOC`) exibem o botão
+  **"Conciliar como pagamento de fatura"** na tabela do Dashboard e em `/transacoes`; ele chama
+  `PATCH /api/transactions/[id]` com `{ type: "TRANSFER" }`. O servidor tenta vincular à fatura
+  compatível (`findCardStatementMatchForTransaction`, sem exigir padrão de descrição), zera reembolso,
+  registra auditoria, reconstrói os snapshots e os totais da tabela são recalculados na hora.
+- **Badges:** `Fatura conciliada (Transferência — não somada nas despesas)` para `TRANSFER` vinculado a
+  `CreditCardStatement`; `Adiantamento / Salário conciliado (Transferência — neutro)` para `TRANSFER`
+  vinculado a `Payslip` ou com nota/marcador de reconciliação salarial
+  (`src/lib/reconciliation-display.ts`).
+
+### Adiantamento quinzenal e reconciliação Holerite ↔ Extrato
+
+- `src/lib/finance/payslip.ts` define `ADVANCE_CODES` (`2821` e correlatos `2820`–`2825`) e
+  `ADVANCE_DESCRIPTION_PATTERN` (`/adiant(amento|\.)?\s*(quinzenal|salarial|salario|13|decimo)/i`
+  sobre descrição normalizada sem acentos). O parser (`explicitKind`) e o repositório
+  (`buildPayslipPlan`) garantem que o adiantamento quinzenal/salarial/13º seja **sempre**
+  `PayslipItemKind.TRANSFER` (`Transaction.type = "TRANSFER"`), nunca `DEDUCTION`/`EXPENSE`, mesmo que
+  o payload chegue com classificação divergente.
+- Fechamento contábil validado no parser: `Vencimentos (INCOME) − Descontos Efetivos (EXPENSE) −
+  Adiantamento Quinzenal (TRANSFER) === Líquido Recebido no Fechamento`; divergência gera warning e o
+  painel/pré-visualização exibem o selo de fechamento (`payslipClosureCheck`/`summarizePayslipItems`).
+- `reconcilePayslipBankTransactions` converte créditos `INCOME` do extrato com `paymentMethod` `PIX` ou
+  `TED_DOC`, recebidos entre **-20 e +5 dias** da `payDate`, cujo valor coincida em até **R$ 0,05**
+  com: (a) o adiantamento quinzenal (rubricas `TRANSFER`), (b) o líquido (`netTotal`) ou (c) a 1ª
+  parcela/adiantamento do 13º (base `1301` ou rubrica correspondente). Funciona nas duas ordens
+  (holerite antes ou depois do extrato) e mesmo com descrição sanitizada
+  (`TED RECEBIDA - [CNPJ REMOVIDO]`). O crédito vira `TRANSFER` com a nota
+  `Adiantamento / Salário conciliado (Transferência neutra)`, sem duplicar `INCOME`.
+- **Saneamento de snapshots:** `rebuildMonthlySnapshots` passa a atualizar `income`, `expenses`,
+  `freeCashFlow` e `savingsRate` de snapshots históricos já existentes quando uma conciliação
+  retroativa altera o fluxo do mês, preservando os saldos históricos (`debtBalance`, `debtPayments`,
+  `investmentBalance`, `netWorth`, `reserveMonths`).
+
 ### Importação e sincronização de entidades
 
 `POST /api/import` persiste as transações e chama `syncEntitiesFromImport`, que:
@@ -778,15 +864,20 @@ Cada item calcula:
   `(userId, referenceMonth, kind)`. Um definitivo substitui o provisório apagando e recriando os
   lançamentos vinculados (`Transaction.payslipId`) sem duplicar; um provisório posterior é ignorado.
   Cada rubrica vira `Transaction` na **data de pagamento** (`INCOME`/`salario` para vencimentos,
-  `EXPENSE` para descontos, `TRANSFER` para `2821 Adiant Quinzenal`), sempre com `paymentMethod=PAYROLL`.
+  `EXPENSE` para descontos efetivos, `TRANSFER` para adiantamento quinzenal/salarial/13º — sempre
+  `TRANSFER`, nunca `EXPENSE`), sempre com `paymentMethod=PAYROLL`.
   Os consignados são controlados por `Debt.externalRef = contractRef`: contratos ativos não listados
   na nova folha mensal são encerrados/refinanciados (`isActive=false`) e o `Valor devedor 0,00` nunca
-  zera o saldo de quitação. `reconcilePayslipBankTransactions` converte TEDs/Pix salariais do extrato
-  (adiantamento, líquido e 1ª parcela do 13º pela base `1301`) em `TRANSFER` para não duplicar receita,
-  em qualquer ordem de importação (holerite antes ou depois do extrato).
-- **Cartão:** cria/atualiza `CreditCardStatement` (últimas 6+ faturas, sem duplicar reimportações),
-  vincula compras por `statementId`/`paymentMethod`, cria/atualiza `Debt` consolidada e converte
-  pagamentos de fatura em `TRANSFER`.
+  zera o saldo de quitação. `reconcilePayslipBankTransactions` converte créditos `PIX`/`TED_DOC` do
+  extrato (adiantamento, líquido e 1ª parcela/adiantamento do 13º pela base `1301` ou rubrica) em
+  `TRANSFER` para não duplicar receita, em qualquer ordem de importação (holerite antes ou depois do
+  extrato), com janela de -20 a +5 dias e tolerância de R$ 0,05.
+- **Cartão:** cria/atualiza `CreditCardStatement` (faturas sem duplicar reimportações), vincula compras
+  do ciclo por `statementId`/`paymentMethod` (`occurredAt` entre abertura e fechamento), cria/atualiza
+  `Debt` consolidada e executa a reconciliação bidirecional Extrato ↔ Fatura (ver seção acima):
+  pagamentos `EXPENSE` que casam com a fatura viram `TRANSFER` vinculados ao `statementId` e os
+  snapshots mensais afetados são reconstruídos; `reconcileExistingUserDuplicates` é executada ao final
+  de cada importação.
 - **Financiamentos:** cria/atualiza `Debt` com saldo presente/a prazo, parcelas, PRICE/SAC e CET.
 - **Outras despesas:** mantém as transações e recalcula os snapshots mensais.
 
@@ -829,9 +920,11 @@ para impressão/PDF via CSS `@media print`.
 `src/lib/monthly-snapshots.ts`:
 
 - `syncCurrentSnapshot(userId)` é executado após cada importação bem-sucedida e após o reset.
-- `rebuildMonthlySnapshots(userId)` reconstrói meses sem snapshot a partir das transações, mantendo
-  snapshots históricos já existentes.
-- Saldos históricos nunca são sobrescritos por aproximações.
+- `rebuildMonthlySnapshots(userId)` reconstrói meses sem snapshot a partir das transações e atualiza
+  apenas o fluxo de caixa (`income`, `expenses`, `freeCashFlow`, `savingsRate`) de meses históricos
+  já existentes quando uma conciliação retroativa altera o mês.
+- Saldos históricos de dívida, investimentos, patrimônio e reserva nunca são sobrescritos por
+  aproximações.
 
 ### Reset financeiro
 
@@ -935,7 +1028,7 @@ Playwright). Eles não são necessários para o deploy automático e podem ser a
 npm test
 ```
 
-A suíte cobre 193 casos em `tests/` (23 arquivos): remoção de
+A suíte cobre 211 casos em `tests/` (26 arquivos): remoção de
 CPF/CNPJ/cartão/conta/endereço/PIS/matrícula/contrato/chave Pix aleatória, cartão mascarado, linha
 digitável de boleto, raiz de CNPJ de MEI, homoglyphs, titular dinâmico sem rótulo e terceiros em
 Pix/TED, preservação de descrições comerciais, parsers de extrato/holerite/fatura/financiamento/outras
@@ -965,10 +1058,20 @@ categorização por palavras-chave personalizadas (prioridade sobre o dicionári
 compatível com o fluxo e fallback `Outras Receitas`/`Outros`), PATCH/DELETE de categorias
 (nome/cor/keywords, nome duplicado, payload inválido, CSRF, IDOR, bloqueio de padrão, migração de
 transações/regras para **Outras Receitas** em `INCOME` e para **Outros** em `EXPENSE`),
-reclassificação individual e em lote de lançamentos com `MerchantRule` e recálculo do Dashboard, hash
-de códigos de recuperação, schemas Zod de cadastro, login, transações, contratos, investimentos, reset
-e importação, bloqueio de login com fake timers, geração de 10 códigos, uso único, TOTP com anti-replay
-e bloqueio das 3 últimas senhas.
+reclassificação individual e em lote de lançamentos com `MerchantRule` e recálculo do Dashboard,
+seletor de meses retroativos (`buildMonthHistory`, `snapshotHealthStatus`, `buildPeriodComparison`,
+`accumulatedBalanceUntil`, navegação `shiftMonth`/rótulos e `getDashboardData({ month })` alimentando
+isoladamente Conta corrente, Despesas de trabalho, Cartão por `referenceMonth`/`dueDate` e Holerite por
+competência/`payDate`), reconciliação bidirecional Extrato ↔ Fatura (padrões normalizados, janela
+-7/+15 dias, tolerância R$ 1,00/2%, soma das compras vinculadas, pagamento parcial, extrato antes e
+fatura antes, virada de mês, diferença de centavos, vínculo de `TRANSFER` já convertido,
+`reconcileExistingUserDuplicates` idempotente e reconstrução dos snapshots), adiantamento quinzenal
+(`2821` e variações textuais sempre como `TRANSFER`, fechamento contábil
+Vencimentos − Descontos Efetivos − Adiantamento = Líquido, blindagem no repositório, crédito
+`PIX`/`TED_DOC` sanitizado nas duas ordens, janela -20/+5 dias, tolerância R$ 0,05 e 13º por rubrica ou
+base 1301), hash de códigos de recuperação, schemas Zod de cadastro, login, transações, contratos,
+investimentos, reset e importação, bloqueio de login com fake timers, geração de 10 códigos, uso único,
+TOTP com anti-replay e bloqueio das 3 últimas senhas.
 
 ### Playwright
 
@@ -985,8 +1088,9 @@ de texto livre, wizard e seleção de tipo), a sincronização de conta/dívidas
 `R$ 0,00` após extrato + cartão + financiamento, o seletor de mês, o parecer (quatro seções, exportação
 e API), a evolução mensal (página, API e estado vazio), a carteira de investimentos
 (criar/atualizar/remover), o reset financeiro (senha + `ZERAR`, preservação da conta e estado vazio) e
-o acesso às páginas `/termos` e `/privacidade`. Os 34 testes E2E incluem também a importação de
-holerite pelo wizard (PDF local, receitas/descontos/leis trabalhistas e visão de holerite), a
+o acesso às páginas `/termos` e `/privacidade`. Os 37 testes E2E incluem também a importação de
+holerite pelo wizard (PDF local, receitas/descontos/leis trabalhistas, segregação de descontos
+efetivos x adiantamento na pré-visualização e visão de holerite), a
 substituição provisório → definitivo com reconciliação de TEDs e preservação do consignado, o
 drill-down de categorias e a aba **Despesas de trabalho** com confirmação de recebimento, vínculo de
 crédito do extrato e exportação CSV anonimizada, além das categorias **Outros**/**Outras Receitas**,
@@ -995,8 +1099,12 @@ regra, edição em lote em Lançamentos, gerenciador de categorias (cadastro de 
 Entrada/Receita e Saída/Despesa com seções, cores e palavras-chave; edição de nome/cor/palavras-chave;
 exclusão de customizada migrando para Outros/Outras Receitas), o atalho **+ Nova categoria** no
 `CategoryMenu` com aplicação imediata ao lançamento, a filtragem por tipo nos seletores e no modal
-**Novo lançamento**, a categorização por palavras-chave personalizadas na importação e a memorização de
-regra na pré-visualização de `/importar`.
+**Novo lançamento**, a categorização por palavras-chave personalizadas na importação, a memorização de
+regra na pré-visualização de `/importar`, o seletor **Meses anteriores** (grade de meses, farol,
+micro-indicadores, setas ◀/▶, sincronização das 4 abas do Dashboard e Voltar para Mês atual), a não
+duplicidade entre compras do cartão e pagamento da fatura no extrato, os filtros rápidos e badges de
+conciliação, a ação manual **Conciliar como pagamento de fatura** e a separação visual de **Descontos
+Efetivos** x **Adiantamento Quinzenal (Transferência neutra)** na aba Holerite.
 
 ### Cenários críticos a testar
 

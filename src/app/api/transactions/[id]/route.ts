@@ -1,8 +1,10 @@
 import { apiError, clientIpHash, guardRequest, json, readJson, requireApiUser } from "@/lib/api";
 import { normalizeMerchantKey } from "@/lib/categorizer";
+import { rebuildMonthlySnapshots } from "@/lib/monthly-snapshots";
 import {
   addAuditLog,
   deleteTransaction,
+  findCardStatementMatchForTransaction,
   getCategories,
   getTransactions,
   updateTransaction,
@@ -38,11 +40,26 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
   }
 
   const existing = await getTransactions(auth.user.id, { limit: 1000 });
-  if (!existing.some((t) => t.id === id)) {
+  const existingTx = existing.find((t) => t.id === id);
+  if (!existingTx) {
     return apiError("Lançamento não encontrado.", 404, "NOT_FOUND");
   }
 
-  const transaction = await updateTransaction(auth.user.id, id, updates);
+  // Ação manual "Conciliar como pagamento de fatura" (PATCH { type: "TRANSFER" }):
+  // vincula automaticamente à fatura compatível quando houver match de data/valor.
+  let matchedStatementId: string | null = null;
+  if (updates.type === "TRANSFER" && existingTx.type === "EXPENSE" && !existingTx.statementId) {
+    const match = await findCardStatementMatchForTransaction(auth.user.id, existingTx);
+    if (match) matchedStatementId = match.statementId;
+  }
+
+  const transaction = await updateTransaction(auth.user.id, id, {
+    ...updates,
+    ...(matchedStatementId ? { statementId: matchedStatementId } : {}),
+    ...(updates.type === "TRANSFER"
+      ? { isReimbursable: false, reimbursementStatus: "NONE" as const }
+      : {}),
+  });
 
   let ruleSaved = false;
   if (transaction && memorizeRule) {
@@ -58,6 +75,12 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
     }
   }
 
+  if (updates.type !== undefined) {
+    await rebuildMonthlySnapshots(auth.user.id).catch((error) => {
+      console.warn("[transactions] snapshots", error);
+    });
+  }
+
   await addAuditLog({
     userId: auth.user.id,
     action: "transaction.update",
@@ -67,6 +90,8 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
       categoryId: updates.categoryId ?? null,
       memorizeRule: Boolean(memorizeRule),
       ruleSaved,
+      type: updates.type ?? null,
+      statementId: matchedStatementId,
     },
   });
   revalidateFinancialPaths();

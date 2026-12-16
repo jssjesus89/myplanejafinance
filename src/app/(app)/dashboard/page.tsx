@@ -14,11 +14,15 @@ import {
 } from "lucide-react";
 import { getAuthenticatedUser } from "@/lib/auth/session";
 import {
+  getCreditCardStatementForMonth,
   getCreditCardStatementTransactions,
   getCreditCardStatements,
   getDashboardData,
+  getPayslipForMonth,
 } from "@/lib/repository";
-import { formatBRL, formatPercent, cn } from "@/lib/utils";
+import { monthFullLabel, monthShortLabel } from "@/lib/finance/history";
+import type { PeriodDelta } from "@/lib/types";
+import { formatBRL, formatPercent, cn, formatDate, monthKey } from "@/lib/utils";
 import { Alert } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -83,6 +87,22 @@ const VIEW_SUBTITLES: Record<DashboardView, string> = {
   payslip: "Holerite: vencimentos, descontos com base legal trabalhista, FGTS e indicadores.",
 };
 
+function deltaText(delta: PeriodDelta) {
+  const sign = delta.absolute > 0 ? "+" : delta.absolute < 0 ? "−" : "";
+  const absolute = `${sign}${formatBRL(Math.abs(delta.absolute))}`;
+  if (delta.percent === null) {
+    return delta.absolute === 0 ? "sem variação" : `${absolute} (sem base no mês anterior)`;
+  }
+  const percentSign = delta.percent > 0 ? "+" : delta.percent < 0 ? "−" : "";
+  return `${absolute} (${percentSign}${formatPercent(Math.abs(delta.percent))})`;
+}
+
+function deltaTone(delta: PeriodDelta, kind: "income" | "expenses") {
+  if (Math.abs(delta.absolute) < 0.005) return "text-muted-foreground";
+  const positive = kind === "income" ? delta.absolute > 0 : delta.absolute < 0;
+  return positive ? "text-emerald-600 dark:text-emerald-400" : "text-red-600 dark:text-red-400";
+}
+
 export default async function DashboardPage({
   searchParams,
 }: {
@@ -93,6 +113,8 @@ export default async function DashboardPage({
 
   const params = (await searchParams) ?? {};
   const days = Number(params.days);
+  const now = new Date();
+  const currentMonth = monthKey(now);
   const view: DashboardView =
     params.view === "card" || params.view === "work" || params.view === "payslip"
       ? params.view
@@ -101,36 +123,92 @@ export default async function DashboardPage({
     month: params.month,
     range: params.range === "current" || params.range === "last" ? params.range : undefined,
     days: Number.isFinite(days) && days > 0 ? days : undefined,
+    now,
   });
-  const { metrics, series, debts, recurring, refundPocket, periodSummary, period } = data;
+  const {
+    metrics,
+    series,
+    debts,
+    recurring,
+    refundPocket,
+    periodSummary,
+    period,
+    monthHistory,
+    isRetroactive,
+    historicalBalance,
+    periodComparison,
+  } = data;
   const checking = data.accounts.find((a) => a.kind === "checking") ?? data.accounts[0];
   const otherDebts = debts.filter((d) => d.kind !== "OVERDRAFT");
   const pending = data.transactions.filter(
     (t) => t.isReimbursable && t.reimbursementStatus === "PENDING",
   );
-  const overdraftUsed = Math.max(0, -(checking?.balance ?? 0));
+  const periodPendingReimbursements = data.periodTransactions
+    .filter(
+      (transaction) =>
+        transaction.type === "EXPENSE" &&
+        transaction.isReimbursable &&
+        transaction.reimbursementStatus === "PENDING",
+    )
+    .reduce((acc, transaction) => acc + transaction.amount, 0);
+  const displayBalance =
+    isRetroactive && historicalBalance !== null ? historicalBalance : checking?.balance ?? 0;
+  const overdraftUsed = Math.max(0, -displayBalance);
   const overdraftLimit = checking?.overdraftLimit ?? 0;
   const overdraftAvailable = Math.max(0, overdraftLimit - overdraftUsed);
   const phase1 = periodSummary.net <= 0 || metrics.incomeCommitment >= 0.5;
   const overdraftUsage =
     overdraftLimit > 0 ? Math.min(100, (overdraftUsed / overdraftLimit) * 100) : 0;
+  const explicitPeriod = Boolean(params.month || params.range === "last");
 
   let cardPanel: React.ReactNode = null;
   if (view === "card") {
-    const statements = await getCreditCardStatements(user.id, 6);
-    const selected =
-      statements.find((statement) => statement.id === params.statement) ?? statements[0] ?? null;
+    const statements = await getCreditCardStatements(user.id, 24);
+    const statementInList = period.month
+      ? statements.find(
+          (statement) =>
+            statement.referenceMonth === period.month || monthKey(statement.dueDate) === period.month,
+        )
+      : undefined;
+    const matchingMonth =
+      statementInList ??
+      (period.month && explicitPeriod
+        ? await getCreditCardStatementForMonth(user.id, period.month)
+        : null);
+    const selected = explicitPeriod
+      ? matchingMonth ?? null
+      : matchingMonth ??
+        statements.find((statement) => statement.id === params.statement) ??
+        statements[0] ??
+        null;
     const transactions = selected
       ? await getCreditCardStatementTransactions(user.id, selected)
       : [];
+    const emptyMessage =
+      explicitPeriod && period.month && !selected
+        ? `Nenhuma fatura de cartão importada para ${monthFullLabel(period.month)}. Navegue por outro mês ou importe a fatura desta competência.`
+        : undefined;
     cardPanel = (
       <CreditCardPanel
         statements={statements}
         selected={selected}
         transactions={transactions}
         categories={data.categories}
+        emptyMessage={emptyMessage}
+        periodMonth={period.month ?? null}
       />
     );
+  }
+
+  let payslipPanel: React.ReactNode = null;
+  if (view === "payslip") {
+    const matching = period.month ? await getPayslipForMonth(user.id, period.month) : null;
+    const payslip = explicitPeriod ? matching : matching ?? data.latestPayslip;
+    const emptyMessage =
+      explicitPeriod && period.month && !payslip
+        ? `Nenhum holerite importado para ${monthFullLabel(period.month)}. Navegue pelos meses ou importe o holerite desta competência.`
+        : undefined;
+    payslipPanel = <PayslipPanel payslip={payslip} emptyMessage={emptyMessage} />;
   }
 
   return (
@@ -147,7 +225,13 @@ export default async function DashboardPage({
           <p className="mt-1 text-sm text-muted-foreground">{VIEW_SUBTITLES[view]}</p>
         </div>
         <div className="flex flex-col items-start gap-2 lg:items-end">
-          <BankPeriodFilter months={data.availableMonths} period={period} view={view} />
+          <BankPeriodFilter
+            months={data.availableMonths}
+            period={period}
+            view={view}
+            monthHistory={monthHistory}
+            currentMonth={currentMonth}
+          />
           <div className="flex gap-2">
             <Button asChild variant="outline">
               <Link href="/importar">
@@ -163,6 +247,29 @@ export default async function DashboardPage({
         </div>
       </div>
 
+      {isRetroactive && period.month ? (
+        <Alert variant="info" data-testid="retroactive-banner">
+          <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+            <p>
+              Visualizando competência retroativa:{" "}
+              <strong data-testid="retroactive-period-label">{monthFullLabel(period.month)}</strong>{" "}
+              <span className="text-[11px] opacity-80">({monthShortLabel(period.month)})</span>
+            </p>
+            <Button
+              asChild
+              size="sm"
+              variant="outline"
+              className="shrink-0"
+              data-testid="retroactive-back-current"
+            >
+              <Link href={`/dashboard${view === "current" ? "" : `?view=${view}`}`}>
+                Voltar para Mês atual
+              </Link>
+            </Button>
+          </div>
+        </Alert>
+      ) : null}
+
       {view === "card" ? cardPanel : null}
 
       {view === "work" ? (
@@ -175,18 +282,29 @@ export default async function DashboardPage({
         />
       ) : null}
 
-      {view === "payslip" ? <PayslipPanel payslip={data.latestPayslip} /> : null}
+      {view === "payslip" ? payslipPanel : null}
 
       {view === "current" ? (
         <>
           <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-5">
             <MetricCard
-              title="Saldo atualizado do banco"
-              value={formatBRL(checking?.balance ?? 0)}
-              hint="Saldo em conta após a última importação"
+              title={isRetroactive ? "Saldo histórico do mês" : "Saldo atualizado do banco"}
+              value={formatBRL(displayBalance)}
+              hint={
+                isRetroactive
+                  ? `Saldo acumulado até ${formatDate(`${period.end}T12:00:00`)}`
+                  : "Saldo em conta após a última importação"
+              }
               icon={Wallet}
-              tone={(checking?.balance ?? 0) >= 0 ? "positive" : "negative"}
+              tone={displayBalance >= 0 ? "positive" : "negative"}
               testId="metric-account-balance"
+              footer={
+                isRetroactive ? (
+                  <Badge variant="outline" className="text-[9px]" data-testid="historical-balance-badge">
+                    Saldo histórico do mês
+                  </Badge>
+                ) : undefined
+              }
             />
             <MetricCard
               title="Cheque especial utilizado"
@@ -211,6 +329,16 @@ export default async function DashboardPage({
               icon={ArrowUpDown}
               tone="positive"
               testId="metric-period-income"
+              footer={
+                isRetroactive && periodComparison ? (
+                  <p className="text-[10px] text-muted-foreground" data-testid="metric-period-income-mom">
+                    vs. mês anterior ({monthShortLabel(periodComparison.previousMonth)}):{" "}
+                    <strong className={deltaTone(periodComparison.income, "income")}>
+                      {deltaText(periodComparison.income)}
+                    </strong>
+                  </p>
+                ) : undefined
+              }
             />
             <MetricCard
               title="Total de saídas"
@@ -220,9 +348,19 @@ export default async function DashboardPage({
               tone={periodSummary.expenses > 0 ? "negative" : "neutral"}
               testId="metric-period-expenses"
               footer={
-                <p className="text-[10px] text-muted-foreground">
-                  A receber (reembolsos): <strong>{formatBRL(metrics.reimbursementsPending)}</strong>
-                </p>
+                <div className="space-y-1">
+                  {isRetroactive && periodComparison ? (
+                    <p className="text-[10px] text-muted-foreground" data-testid="metric-period-expenses-mom">
+                      vs. mês anterior ({monthShortLabel(periodComparison.previousMonth)}):{" "}
+                      <strong className={deltaTone(periodComparison.expenses, "expenses")}>
+                        {deltaText(periodComparison.expenses)}
+                      </strong>
+                    </p>
+                  ) : null}
+                  <p className="text-[10px] text-muted-foreground">
+                    A receber (reembolsos): <strong>{formatBRL(periodPendingReimbursements)}</strong>
+                  </p>
+                </div>
               }
             />
           </div>
@@ -311,9 +449,11 @@ export default async function DashboardPage({
                 <CardContent className="space-y-3">
                   <div className="flex items-end justify-between">
                     <div>
-                      <p className="text-[10px] uppercase tracking-wider text-muted-foreground">Saldo em conta</p>
-                      <p className={cn("text-lg font-semibold", (checking?.balance ?? 0) < 0 ? "text-red-600 dark:text-red-400" : "text-emerald-600")}>
-                        {formatBRL(checking?.balance ?? 0)}
+                      <p className="text-[10px] uppercase tracking-wider text-muted-foreground">
+                        {isRetroactive ? "Saldo histórico do mês" : "Saldo em conta"}
+                      </p>
+                      <p className={cn("text-lg font-semibold", displayBalance < 0 ? "text-red-600 dark:text-red-400" : "text-emerald-600")}>
+                        {formatBRL(displayBalance)}
                       </p>
                     </div>
                     <p className="text-[10px] text-muted-foreground">
@@ -326,7 +466,7 @@ export default async function DashboardPage({
                   />
                   <p className="text-[10px] text-muted-foreground">
                     {formatPercent(overdraftUsage / 100)} do limite utilizado · custo aproximado de{" "}
-                    {formatBRL(Math.abs(Math.min(0, checking?.balance ?? 0)) * 0.08)}/mês em juros.
+                    {formatBRL(Math.abs(Math.min(0, displayBalance)) * 0.08)}/mês em juros.
                   </p>
                 </CardContent>
               </Card>
@@ -420,7 +560,15 @@ export default async function DashboardPage({
                       <span className="font-medium">{formatBRL(data.latestPayslip.deductionsTotal)}</span>
                     </div>
                     <Button asChild variant="outline" size="sm" className="mt-1 w-full">
-                      <Link href={`/dashboard?view=payslip`}>Ver holerite detalhado</Link>
+                      <Link
+                        href={
+                          isRetroactive && period.month
+                            ? `/dashboard?view=payslip&month=${period.month}`
+                            : "/dashboard?view=payslip"
+                        }
+                      >
+                        Ver holerite detalhado
+                      </Link>
                     </Button>
                   </CardContent>
                 </Card>

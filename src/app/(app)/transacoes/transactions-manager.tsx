@@ -24,6 +24,11 @@ import {
   useCategoryQuickEdit,
 } from "@/components/category-picker";
 import { NewCategoryDialog } from "@/components/category-form";
+import {
+  canReconcileAsCardPayment,
+  reconciliationBadge,
+  transactionTypeLabel,
+} from "@/lib/reconciliation-display";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Dialog } from "@/components/ui/dialog";
@@ -120,6 +125,9 @@ export function TransactionsManager({
   const [bulkBusy, setBulkBusy] = React.useState(false);
   const [bulkError, setBulkError] = React.useState<string | null>(null);
   const [bulkNotice, setBulkNotice] = React.useState<string | null>(null);
+  const [reconcileBusyId, setReconcileBusyId] = React.useState<string | null>(null);
+  const [reconcileNotice, setReconcileNotice] = React.useState<string | null>(null);
+  const [reconcileError, setReconcileError] = React.useState<string | null>(null);
   const quickEdit = useCategoryQuickEdit({ transactions });
 
   React.useEffect(() => {
@@ -202,6 +210,31 @@ export function TransactionsManager({
       );
     } finally {
       setBulkBusy(false);
+    }
+  };
+
+  const reconcileCardPayment = async (tx: Transaction) => {
+    setReconcileBusyId(tx.id);
+    setReconcileError(null);
+    setReconcileNotice(null);
+    try {
+      const data = await patchJson<{ ok: boolean; transaction: Transaction }>(
+        `/api/transactions/${tx.id}`,
+        { type: "TRANSFER" },
+      );
+      setTransactions((list) =>
+        list.map((item) => (item.id === tx.id ? data.transaction : item)),
+      );
+      setReconcileNotice(
+        "Lançamento conciliado como pagamento de fatura (Transferência — não somado nas despesas).",
+      );
+      router.refresh();
+    } catch (err) {
+      setReconcileError(
+        err instanceof ApiError ? err.message : "Não foi possível conciliar o lançamento.",
+      );
+    } finally {
+      setReconcileBusyId(null);
     }
   };
 
@@ -338,6 +371,16 @@ export function TransactionsManager({
 
       {bulkNotice ? <Alert variant="success">{bulkNotice}</Alert> : null}
       {bulkError ? <Alert variant="destructive">{bulkError}</Alert> : null}
+      {reconcileNotice ? (
+        <Alert variant="success" data-testid="reconcile-notice">
+          {reconcileNotice}
+        </Alert>
+      ) : null}
+      {reconcileError ? (
+        <Alert variant="destructive" data-testid="reconcile-error">
+          {reconcileError}
+        </Alert>
+      ) : null}
 
       <div className="grid gap-3 sm:grid-cols-3">
         <Card className="p-4">
@@ -442,8 +485,18 @@ export function TransactionsManager({
                   <td className="px-4 py-3">
                     <p className="max-w-[260px] truncate font-medium">{tx.description}</p>
                     <p className="text-[10px] text-muted-foreground">
-                      {tx.merchant ?? "—"} · {tx.source}
+                      {tx.merchant ?? "—"} · {tx.source} · {transactionTypeLabel(tx.type)}
                     </p>
+                    {reconciliationBadge(tx) ? (
+                      <Badge
+                        variant={reconciliationBadge(tx)!.kind === "card" ? "default" : "secondary"}
+                        className="mt-1 max-w-[280px] whitespace-normal text-left text-[9px] leading-snug"
+                        data-testid={`tx-reconciled-badge-${tx.id}`}
+                        data-reconciliation={reconciliationBadge(tx)!.kind}
+                      >
+                        {reconciliationBadge(tx)!.label}
+                      </Badge>
+                    ) : null}
                   </td>
                   <td className="whitespace-nowrap px-3 py-3">
                     <CategoryMenu
@@ -465,7 +518,8 @@ export function TransactionsManager({
                       tx.type === "INCOME" ? "text-emerald-600 dark:text-emerald-400" : "",
                     )}
                   >
-                    {tx.type === "INCOME" ? "+" : "−"} {formatBRL(tx.amount)}
+                    {tx.type === "INCOME" ? "+" : tx.type === "EXPENSE" ? "−" : "↔"}{" "}
+                    {formatBRL(tx.amount)}
                   </td>
                   <td className="whitespace-nowrap px-4 py-3">
                     {tx.isReimbursable ? (
@@ -499,6 +553,23 @@ export function TransactionsManager({
                   </td>
                   <td className="whitespace-nowrap px-4 py-3 text-right">
                     <div className="inline-flex items-center gap-1">
+                      {canReconcileAsCardPayment(tx) ? (
+                        <button
+                          type="button"
+                          onClick={() => void reconcileCardPayment(tx)}
+                          disabled={reconcileBusyId === tx.id}
+                          title="Conciliar como pagamento de fatura"
+                          aria-label="Conciliar como pagamento de fatura"
+                          data-testid={`reconcile-card-payment-${tx.id}`}
+                          className="rounded p-1.5 text-[10px] font-medium text-primary transition hover:bg-primary/10 disabled:opacity-50"
+                        >
+                          {reconcileBusyId === tx.id ? (
+                            <Loader2 className="size-3.5 animate-spin" />
+                          ) : (
+                            "Conciliar como pagamento de fatura"
+                          )}
+                        </button>
+                      ) : null}
                       <button
                         type="button"
                         onClick={() => openEdit(tx)}

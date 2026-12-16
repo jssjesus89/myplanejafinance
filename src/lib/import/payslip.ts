@@ -1,4 +1,9 @@
 import { getLaborLawForRubric, payslipDeductionCategorySlug } from "@/lib/finance/labor-law";
+import {
+  isAdvanceRubric,
+  payslipClosureCheck,
+  summarizePayslipItems,
+} from "@/lib/finance/payslip";
 import { repairMojibake } from "@/lib/import/layout";
 import {
   extractFirstDate,
@@ -167,7 +172,10 @@ function parseBrDate(text: string): string | null {
 }
 
 function explicitKind(item: ParsedRubric): PayslipItemKind | null {
-  if (TRANSFER_CODES.has(item.code)) return "TRANSFER";
+  // Adiantamento quinzenal/salarial/13º é SEMPRE transferência neutra, nunca
+  // desconto efetivo — mesmo que apareça com código correlato ou descrição
+  // variável na coluna de descontos.
+  if (TRANSFER_CODES.has(item.code) || isAdvanceRubric(item)) return "TRANSFER";
   if (EARNING_CODES.has(item.code)) return "EARNING";
   if (DEDUCTION_CODES.has(item.code)) return "DEDUCTION";
   const law = getLaborLawForRubric(item);
@@ -401,6 +409,21 @@ function parseStructuredPayslip(input: {
   }
   if (earnings.length === 0) {
     warnings.push("Nenhuma rubrica de vencimento encontrada no holerite.");
+  }
+
+  // Fechamento contábil: Vencimentos (INCOME) - Descontos Efetivos (EXPENSE)
+  // - Adiantamento Quinzenal (TRANSFER) === Líquido Recebido no Fechamento.
+  const rubricSummary = summarizePayslipItems(items);
+  const closure = payslipClosureCheck({
+    grossTotal,
+    effectiveDeductions: rubricSummary.effectiveDeductions,
+    advanceTotal: rubricSummary.advanceTotal,
+    netTotal,
+  });
+  if (!closure.balanced) {
+    warnings.push(
+      `Fechamento contábil divergente: vencimentos (${grossTotal.toFixed(2)}) - descontos efetivos (${rubricSummary.effectiveDeductions.toFixed(2)}) - adiantamento (${rubricSummary.advanceTotal.toFixed(2)}) difere do líquido (${netTotal.toFixed(2)}) em R$ ${closure.difference.toFixed(2)}.`,
+    );
   }
 
   // --- Bloco BASE / OUTROS (nunca somado como desconto) ---

@@ -189,6 +189,31 @@ export type DashboardMetrics = {
   savingsRate: number;
 };
 
+export type SnapshotHealthStatus = "SAUDAVEL" | "ATENCAO" | "CRITICO";
+
+export type DashboardMonthHistory = {
+  month: string;
+  hasBank: boolean;
+  hasCard: boolean;
+  hasPayslip: boolean;
+  hasSnapshot: boolean;
+  status: SnapshotHealthStatus | null;
+};
+
+export type PeriodDelta = {
+  previous: number;
+  absolute: number;
+  percent: number | null;
+};
+
+export type DashboardPeriodComparison = {
+  previousMonth: string;
+  previousLabel: string;
+  hasPreviousData: boolean;
+  income: PeriodDelta;
+  expenses: PeriodDelta;
+};
+
 export type DashboardData = {
   user: AppUser;
   metrics: DashboardMetrics;
@@ -200,11 +225,19 @@ export type DashboardData = {
   refundPocket: number;
   referenceMonth: string;
   availableMonths: string[];
-  period: { key: string; start: string; end: string; label: string; days?: number; range?: string };
+  period: { key: string; start: string; end: string; label: string; month?: string; days?: number; range?: string };
   periodSummary: { income: number; expenses: number; net: number };
   periodTransactions: Transaction[];
   /** Último holerite importado (cards, indicadores e tabela detalhada). */
   latestPayslip: Payslip | null;
+  /** Histórico de meses com documentos disponíveis e farol do MonthlySnapshot. */
+  monthHistory: DashboardMonthHistory[];
+  /** Mês retroativo selecionado (competência anterior ao mês corrente). */
+  isRetroactive: boolean;
+  /** Saldo acumulado de fechamento até o fim do mês retroativo selecionado. */
+  historicalBalance: number | null;
+  /** Variação mês a mês (MoM) de entradas e saídas em relação ao mês anterior. */
+  periodComparison: DashboardPeriodComparison | null;
   series: {
     byCategory: { name: string; value: number; color: string }[];
     cashflow: { month: string; receitas: number; despesas: number; trabalho: number }[];

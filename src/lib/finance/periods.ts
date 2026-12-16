@@ -102,6 +102,29 @@ export function periodTransactions(
     .sort((a, b) => b.occurredAt.localeCompare(a.occurredAt));
 }
 
+/**
+ * Lançamentos do período para a tabela detalhada (inclui TRANSFER/REFUND
+ * para exibir conciliações). Resumos e gráficos continuam usando apenas
+ * INCOME/EXPENSE via `summarizeTransactions`/`buildPeriodCashflow`.
+ */
+export function periodActivityTransactions(
+  transactions: Transaction[],
+  period: { start: string; end: string },
+  now = new Date(),
+) {
+  return transactions
+    .filter(
+      (transaction) =>
+        (transaction.type === "INCOME" ||
+          transaction.type === "EXPENSE" ||
+          transaction.type === "TRANSFER" ||
+          transaction.type === "REFUND") &&
+        isWithinPeriod(transaction.occurredAt, period) &&
+        new Date(transaction.occurredAt).getTime() <= now.getTime(),
+    )
+    .sort((a, b) => b.occurredAt.localeCompare(a.occurredAt));
+}
+
 export function summarizeTransactions(transactions: Transaction[]) {
   const income = transactions
     .filter((transaction) => transaction.type === "INCOME")

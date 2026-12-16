@@ -1,5 +1,6 @@
 import Link from "next/link";
 import {
+  ArrowLeftRight,
   BadgeCheck,
   CalendarClock,
   FileWarning,
@@ -15,6 +16,10 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Progress } from "@/components/ui/progress";
 import { getLaborLawForRubric } from "@/lib/finance/labor-law";
+import {
+  payslipClosureCheck,
+  summarizePayslipItems,
+} from "@/lib/finance/payslip";
 import type { Payslip, PayslipItem } from "@/lib/types";
 import { cn, formatBRL, formatPercent } from "@/lib/utils";
 
@@ -33,7 +38,13 @@ function sumByLaw(items: PayslipItem[], lawKey: string) {
   );
 }
 
-export function PayslipPanel({ payslip }: { payslip: Payslip | null }) {
+export function PayslipPanel({
+  payslip,
+  emptyMessage,
+}: {
+  payslip: Payslip | null;
+  emptyMessage?: string;
+}) {
   if (!payslip) {
     return (
       <Card data-testid="payslip-empty">
@@ -42,10 +53,12 @@ export function PayslipPanel({ payslip }: { payslip: Payslip | null }) {
             <Wallet className="size-6" />
           </span>
           <div>
-            <p className="font-semibold">Nenhum holerite importado</p>
-            <p className="mt-1 text-sm text-muted-foreground">
-              Importe um Demonstrativo de Pagamento (mensal ou de férias) para ver vencimentos,
-              descontos com base legal trabalhista, FGTS e indicadores.
+            <p className="font-semibold">
+              {emptyMessage ? "Nenhum holerite nesta competência" : "Nenhum holerite importado"}
+            </p>
+            <p className="mt-1 text-sm text-muted-foreground" data-testid="payslip-empty-message">
+              {emptyMessage ??
+                "Importe um Demonstrativo de Pagamento (mensal ou de férias) para ver vencimentos, descontos com base legal trabalhista, FGTS e indicadores."}
             </p>
           </div>
           <Button asChild>
@@ -59,13 +72,25 @@ export function PayslipPanel({ payslip }: { payslip: Payslip | null }) {
   }
 
   const earnings = payslip.items.filter((item) => item.kind === "EARNING");
-  const deductions = payslip.items.filter(
-    (item) => item.kind === "DEDUCTION" || item.kind === "TRANSFER",
-  );
+  const deductionItems = payslip.items.filter((item) => item.kind === "DEDUCTION");
+  const transferItems = payslip.items.filter((item) => item.kind === "TRANSFER");
+  const hasItems = payslip.items.length > 0;
+  const summary = summarizePayslipItems(payslip.items);
 
   const gross = payslip.grossTotal;
-  const inssTotal = payslip.inssTotal ?? sumByLaw(deductions, "INSS");
-  const irrfTotal = payslip.irrfTotal ?? sumByLaw(deductions, "IRRF");
+  const effectiveDeductions = hasItems ? summary.effectiveDeductions : payslip.deductionsTotal;
+  const advanceTotal = hasItems ? summary.advanceTotal : 0;
+  const net = payslip.netTotal;
+  const closure = hasItems
+    ? payslipClosureCheck({
+        grossTotal: gross,
+        effectiveDeductions,
+        advanceTotal,
+        netTotal: net,
+      })
+    : null;
+  const inssTotal = payslip.inssTotal ?? sumByLaw(deductionItems, "INSS");
+  const irrfTotal = payslip.irrfTotal ?? sumByLaw(deductionItems, "IRRF");
   const taxLoad = gross > 0 ? (inssTotal + irrfTotal) / gross : 0;
   const consignado = payslip.consignadoTotal ?? 0;
   const consignadoShare = gross > 0 ? consignado / gross : 0;
@@ -121,7 +146,7 @@ export function PayslipPanel({ payslip }: { payslip: Payslip | null }) {
         </Alert>
       ) : null}
 
-      <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+      <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
         <Card className="p-5" data-testid="payslip-gross">
           <div className="flex items-center gap-2 text-[10px] uppercase tracking-wider text-muted-foreground">
             <Wallet className="size-3.5 text-emerald-500" /> Salário bruto (vencimentos)
@@ -137,26 +162,42 @@ export function PayslipPanel({ payslip }: { payslip: Payslip | null }) {
 
         <Card className="p-5" data-testid="payslip-deductions">
           <div className="flex items-center gap-2 text-[10px] uppercase tracking-wider text-muted-foreground">
-            <ReceiptText className="size-3.5 text-red-500" /> Total de descontos
+            <ReceiptText className="size-3.5 text-red-500" /> Descontos efetivos
           </div>
           <p className="mt-1.5 text-xl font-semibold text-red-600 dark:text-red-400">
-            {formatBRL(payslip.deductionsTotal)}
+            {formatBRL(effectiveDeductions)}
           </p>
           <p className="text-[10px] text-muted-foreground">
-            Inclui adiantamento compensado (TRANSFER) e descontos legais; bases/FGTS fora do total
+            INSS, IRRF, consignado, assistência médica e vale — soma real de despesas (EXPENSE).
+            Bases e FGTS ficam fora do total.
+          </p>
+        </Card>
+
+        <Card className="border-violet-500/30 bg-violet-500/5 p-5" data-testid="payslip-advance">
+          <div className="flex items-center gap-2 text-[10px] uppercase tracking-wider text-muted-foreground">
+            <ArrowLeftRight className="size-3.5 text-violet-500" /> Adiantamento quinzenal
+          </div>
+          <p className="mt-1.5 text-xl font-semibold text-violet-600 dark:text-violet-400">
+            {formatBRL(advanceTotal)}
+          </p>
+          <p className="text-[10px] text-muted-foreground">
+            Já pago no dia 15 — Transferência neutra (TRANSFER). Não é desconto efetivo nem renda
+            extra; compensa o crédito do extrato.
           </p>
         </Card>
 
         <Card className="p-5" data-testid="payslip-net">
           <div className="flex items-center gap-2 text-[10px] uppercase tracking-wider text-muted-foreground">
-            <BadgeCheck className="size-3.5 text-primary" /> Salário líquido recebido
+            <BadgeCheck className="size-3.5 text-primary" /> Líquido recebido no fechamento
           </div>
-          <p className="mt-1.5 text-xl font-semibold">{formatBRL(payslip.netTotal)}</p>
+          <p className="mt-1.5 text-xl font-semibold">{formatBRL(net)}</p>
           <p className="text-[10px] text-muted-foreground">
-            Data de pagamento (caixa): {isoDate(payslip.payDate)}
+            Data de caixa (pagamento): {isoDate(payslip.payDate)}
           </p>
         </Card>
+      </div>
 
+      <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
         <Card className="p-5" data-testid="payslip-fgts">
           <div className="flex items-center gap-2 text-[10px] uppercase tracking-wider text-muted-foreground">
             <Landmark className="size-3.5 text-sky-500" /> FGTS depositado (8% — informativo)
@@ -203,6 +244,28 @@ export function PayslipPanel({ payslip }: { payslip: Payslip | null }) {
           </p>
         </Card>
       </div>
+
+      {closure ? (
+        <div
+          data-testid="payslip-closure"
+          className={cn(
+            "flex flex-wrap items-center gap-2 rounded-xl border px-3 py-2 text-[11px]",
+            closure.balanced
+              ? "border-emerald-500/30 bg-emerald-500/5 text-emerald-800 dark:text-emerald-200"
+              : "border-amber-500/30 bg-amber-500/5 text-amber-800 dark:text-amber-200",
+          )}
+        >
+          <BadgeCheck className="size-3.5 shrink-0" />
+          <span>
+            Fechamento contábil: vencimentos {formatBRL(gross)} − descontos efetivos{" "}
+            {formatBRL(effectiveDeductions)} − adiantamento {formatBRL(advanceTotal)} ={" "}
+            {formatBRL(round2(gross - effectiveDeductions - advanceTotal))}{" "}
+            {closure.balanced
+              ? "✓ confere com o líquido recebido no fechamento."
+              : `(divergência de ${formatBRL(Math.abs(closure.difference))} em relação ao líquido ${formatBRL(net)}).`}
+          </span>
+        </div>
+      ) : null}
 
       <div className="grid gap-4 xl:grid-cols-2">
         <Card>
@@ -270,85 +333,157 @@ export function PayslipPanel({ payslip }: { payslip: Payslip | null }) {
           </CardContent>
         </Card>
 
-        <Card>
-          <CardHeader className="pb-2">
-            <CardTitle className="flex items-center gap-2 text-base">
-              <ReceiptText className="size-4 text-red-500" /> Descontos detalhados e base legal
-            </CardTitle>
-            <CardDescription>
-              Somente rubricas de desconto; bases, FGTS e INSS patronal não entram como desconto.
-            </CardDescription>
-          </CardHeader>
-          <CardContent>
-            <div className="scroll-thin overflow-x-auto rounded-xl border">
-              <table className="w-full min-w-[680px] text-left text-xs">
-                <thead className="bg-muted/60">
-                  <tr className="text-[10px] uppercase tracking-wider text-muted-foreground">
-                    <th className="px-3 py-2.5 font-medium">Código</th>
-                    <th className="px-3 py-2.5 font-medium">Descrição</th>
-                    <th className="px-3 py-2.5 font-medium">Fundamento legal trabalhista</th>
-                    <th className="px-3 py-2.5 text-right font-medium">Valor</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {deductions.map((item) => {
-                    const law = getLaborLawForRubric(item);
-                    return (
-                      <tr key={`${item.code}-${item.description}`} className="border-t align-top" data-testid={`payslip-row-${item.code}`}>
-                        <td className="px-3 py-2.5 font-mono text-muted-foreground">{item.code}</td>
-                        <td className="px-3 py-2.5">
-                          <div className="flex flex-wrap items-center gap-1 font-medium">
-                            <span>{item.description}</span>
-                            {item.kind === "TRANSFER" ? (
+        <div className="space-y-4">
+          <Card data-testid="payslip-deductions-card">
+            <CardHeader className="pb-2">
+              <CardTitle className="flex items-center gap-2 text-base">
+                <ReceiptText className="size-4 text-red-500" /> Descontos efetivos e base legal
+              </CardTitle>
+              <CardDescription>
+                Somente rubricas de desconto efetivo (EXPENSE); adiantamento, bases, FGTS e INSS
+                patronal não entram aqui.
+              </CardDescription>
+            </CardHeader>
+            <CardContent>
+              <div className="scroll-thin overflow-x-auto rounded-xl border">
+                <table className="w-full min-w-[680px] text-left text-xs">
+                  <thead className="bg-muted/60">
+                    <tr className="text-[10px] uppercase tracking-wider text-muted-foreground">
+                      <th className="px-3 py-2.5 font-medium">Código</th>
+                      <th className="px-3 py-2.5 font-medium">Descrição</th>
+                      <th className="px-3 py-2.5 font-medium">Fundamento legal trabalhista</th>
+                      <th className="px-3 py-2.5 text-right font-medium">Valor</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {deductionItems.map((item) => {
+                      const law = getLaborLawForRubric(item);
+                      return (
+                        <tr key={`${item.code}-${item.description}`} className="border-t align-top" data-testid={`payslip-row-${item.code}`}>
+                          <td className="px-3 py-2.5 font-mono text-muted-foreground">{item.code}</td>
+                          <td className="px-3 py-2.5">
+                            <div className="flex flex-wrap items-center gap-1 font-medium">
+                              <span>{item.description}</span>
+                            </div>
+                            {law ? (
+                              <p className="mt-0.5 text-[10px] font-medium text-primary/80" title={law.legalBasis}>
+                                {law.title}
+                              </p>
+                            ) : null}
+                          </td>
+                          <td className="max-w-[280px] px-3 py-2.5 text-[10px] leading-snug text-muted-foreground">
+                            {law ? <span title={law.explanation}>{law.explanation}</span> : "—"}
+                          </td>
+                          <td className="whitespace-nowrap px-3 py-2.5 text-right font-semibold text-red-600 dark:text-red-400">
+                            {formatBRL(item.amount)}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                    {deductionItems.length === 0 ? (
+                      <tr>
+                        <td colSpan={4} className="px-3 py-8 text-center text-muted-foreground">
+                          Nenhum desconto efetivo nesta competência.
+                        </td>
+                      </tr>
+                    ) : null}
+                  </tbody>
+                  <tfoot className="bg-muted/40">
+                    <tr className="border-t text-[11px]">
+                      <td colSpan={3} className="px-3 py-2.5 font-medium">
+                        Total de descontos efetivos (EXPENSE)
+                      </td>
+                      <td className="px-3 py-2.5 text-right font-semibold text-red-600 dark:text-red-400" data-testid="payslip-effective-deductions-total">
+                        {formatBRL(effectiveDeductions)}
+                      </td>
+                    </tr>
+                  </tfoot>
+                </table>
+              </div>
+            </CardContent>
+          </Card>
+
+          <Card className="border-violet-500/30" data-testid="payslip-advance-card">
+            <CardHeader className="pb-2">
+              <CardTitle className="flex items-center gap-2 text-base">
+                <ArrowLeftRight className="size-4 text-violet-500" /> Adiantamento Quinzenal
+                (Transferência neutra)
+              </CardTitle>
+              <CardDescription>
+                Já pago no dia 15 — lançado como TRANSFER. Não é desconto efetivo nem renda extra;
+                compensa o crédito do extrato bancário.
+              </CardDescription>
+            </CardHeader>
+            <CardContent>
+              <div className="scroll-thin overflow-x-auto rounded-xl border">
+                <table className="w-full min-w-[680px] text-left text-xs">
+                  <thead className="bg-muted/60">
+                    <tr className="text-[10px] uppercase tracking-wider text-muted-foreground">
+                      <th className="px-3 py-2.5 font-medium">Código</th>
+                      <th className="px-3 py-2.5 font-medium">Descrição</th>
+                      <th className="px-3 py-2.5 font-medium">Fundamento legal trabalhista</th>
+                      <th className="px-3 py-2.5 text-right font-medium">Valor</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {transferItems.map((item) => {
+                      const law = getLaborLawForRubric(item);
+                      return (
+                        <tr key={`${item.code}-${item.description}`} className="border-t align-top" data-testid={`payslip-row-${item.code}`}>
+                          <td className="px-3 py-2.5 font-mono text-muted-foreground">{item.code}</td>
+                          <td className="px-3 py-2.5">
+                            <div className="flex flex-wrap items-center gap-1 font-medium">
+                              <span>{item.description}</span>
                               <Badge variant="secondary" className="text-[9px]">
                                 Compensação · TRANSFER
                               </Badge>
+                            </div>
+                            {law ? (
+                              <p className="mt-0.5 text-[10px] font-medium text-primary/80" title={law.legalBasis}>
+                                {law.title}
+                              </p>
                             ) : null}
-                          </div>
-                          {law ? (
-                            <p className="mt-0.5 text-[10px] font-medium text-primary/80" title={law.legalBasis}>
-                              {law.title}
-                            </p>
-                          ) : null}
-                        </td>
-                        <td className="max-w-[280px] px-3 py-2.5 text-[10px] leading-snug text-muted-foreground">
-                          {law ? <span title={law.explanation}>{law.explanation}</span> : "—"}
-                        </td>
-                        <td
-                          className={cn(
-                            "whitespace-nowrap px-3 py-2.5 text-right font-semibold",
-                            item.kind === "TRANSFER"
-                              ? "text-violet-600 dark:text-violet-400"
-                              : "text-red-600 dark:text-red-400",
-                          )}
-                        >
-                          {formatBRL(item.amount)}
+                          </td>
+                          <td className="max-w-[280px] px-3 py-2.5 text-[10px] leading-snug text-muted-foreground">
+                            {law ? <span title={law.explanation}>{law.explanation}</span> : "—"}
+                          </td>
+                          <td className="whitespace-nowrap px-3 py-2.5 text-right font-semibold text-violet-600 dark:text-violet-400">
+                            {formatBRL(item.amount)}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                    {transferItems.length === 0 ? (
+                      <tr>
+                        <td colSpan={4} className="px-3 py-6 text-center text-muted-foreground">
+                          Nenhum adiantamento quinzenal nesta competência.
                         </td>
                       </tr>
-                    );
-                  })}
-                  {deductions.length === 0 ? (
-                    <tr>
-                      <td colSpan={4} className="px-3 py-8 text-center text-muted-foreground">
-                        Nenhum desconto nesta competência.
+                    ) : null}
+                  </tbody>
+                  <tfoot className="bg-muted/40">
+                    <tr className="border-t text-[11px]">
+                      <td colSpan={3} className="px-3 py-2.5 font-medium">
+                        Total de adiantamento (transferência neutra)
+                      </td>
+                      <td className="px-3 py-2.5 text-right font-semibold text-violet-600 dark:text-violet-400" data-testid="payslip-advance-total">
+                        {formatBRL(advanceTotal)}
                       </td>
                     </tr>
-                  ) : null}
-                </tbody>
-                <tfoot className="bg-muted/40">
-                  <tr className="border-t text-[11px]">
-                    <td colSpan={3} className="px-3 py-2.5 font-medium">
-                      Total de descontos (inclui adiantamento compensado)
-                    </td>
-                    <td className="px-3 py-2.5 text-right font-semibold">
-                      {formatBRL(payslip.deductionsTotal)}
-                    </td>
-                  </tr>
-                </tfoot>
-              </table>
-            </div>
-          </CardContent>
-        </Card>
+                    <tr className="border-t text-[10px] text-muted-foreground">
+                      <td colSpan={3} className="px-3 py-2 font-medium">
+                        Retenções totais no demonstrativo (descontos efetivos + adiantamento)
+                      </td>
+                      <td className="px-3 py-2 text-right font-semibold text-foreground">
+                        {formatBRL(payslip.deductionsTotal)}
+                      </td>
+                    </tr>
+                  </tfoot>
+                </table>
+              </div>
+            </CardContent>
+          </Card>
+        </div>
       </div>
 
       <Card data-testid="payslip-indicators">

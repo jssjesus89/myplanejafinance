@@ -43,6 +43,7 @@ import { detectReconciliation } from "@/lib/import/reconcile";
 import { extractInstallment } from "@/lib/import/parse";
 import { countPayslipPII } from "@/lib/import/payslip";
 import { inferPaymentMethod } from "@/lib/finance/payment-method";
+import { summarizePayslipItems } from "@/lib/finance/payslip";
 import type { DocumentMetadata } from "@/lib/import/types";
 import type {
   Category,
@@ -1298,9 +1299,28 @@ function MetadataPreview({
   }
 
   if (metadata.payslip) {
+    const rubricSummary = summarizePayslipItems(metadata.payslip.items ?? []);
+    const hasRubrics = (metadata.payslip.items?.length ?? 0) > 0;
     entries.push(
+      {
+        label: "Salário bruto (Vencimentos)",
+        value: money(metadata.payslip.grossTotal ?? (hasRubrics ? rubricSummary.earnings : null)),
+      },
+      {
+        label: "Descontos Efetivos (EXPENSE)",
+        value: money(hasRubrics ? rubricSummary.effectiveDeductions : metadata.payslip.deductionsTotal),
+        tone: "danger",
+      },
+      {
+        label: "Adiantamento Quinzenal (Transferência neutra)",
+        value: money(hasRubrics ? rubricSummary.advanceTotal : metadata.payslip.advance),
+      },
+      {
+        label: "Líquido Recebido no Fechamento",
+        value: money(metadata.payslip.netTotal),
+        tone: "success",
+      },
       { label: "Salário base", value: money(metadata.payslip.baseSalary) },
-      { label: "Adiantamento", value: money(metadata.payslip.advance) },
       { label: "INSS", value: money(metadata.payslip.inss), tone: "danger" },
       { label: "IRRF", value: money(metadata.payslip.irrf), tone: "danger" },
       { label: "Consignados", value: money(metadata.payslip.payrollLoans), tone: "danger" },

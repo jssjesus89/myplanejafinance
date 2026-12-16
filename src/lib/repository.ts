@@ -8,12 +8,28 @@ import {
 } from "@/lib/finance";
 import {
   buildPeriodCashflow,
+  periodActivityTransactions,
   periodTransactions as filterPeriodTransactions,
   resolveBankPeriod,
   summarizeTransactions,
 } from "@/lib/finance/periods";
+import {
+  accumulatedBalanceUntil,
+  buildMonthHistory,
+  buildPeriodComparison,
+  isRetroactiveMonth,
+} from "@/lib/finance/history";
 import { getLaborLawForRubric, payslipDeductionCategorySlug } from "@/lib/finance/labor-law";
+import { isAdvanceRubric, summarizePayslipItems } from "@/lib/finance/payslip";
 import { normalizePaymentMethod } from "@/lib/finance/payment-method";
+import {
+  isCardPaymentCandidate,
+  isCardPaymentDescription,
+  matchCardPaymentToStatement,
+  type CardPaymentStatementMatch,
+  type CardStatementPaymentCandidate,
+} from "@/lib/import/reconcile";
+import { SALARY_RECONCILED_NOTE } from "@/lib/reconciliation-display";
 import { sanitizeDescription } from "@/lib/sanitizer";
 import { env } from "@/lib/env";
 import { clearExpiredLock, isLockActive, nextFailureState } from "@/lib/auth/login-lock";
@@ -1424,6 +1440,8 @@ export async function updateTransaction(
     if (input.isReimbursable !== undefined) tx.isReimbursable = input.isReimbursable;
     if (input.reimbursementStatus !== undefined) tx.reimbursementStatus = input.reimbursementStatus;
     if (input.paymentMethod !== undefined) tx.paymentMethod = normalizePaymentMethod(input.paymentMethod);
+    if (input.statementId !== undefined) tx.statementId = input.statementId;
+    if (input.payslipId !== undefined) tx.payslipId = input.payslipId;
     if (input.notes !== undefined) tx.notes = input.notes;
     return { ...tx };
   }
@@ -1439,6 +1457,8 @@ export async function updateTransaction(
   if (input.paymentMethod !== undefined) {
     data.paymentMethod = normalizePaymentMethod(input.paymentMethod) as any;
   }
+  if (input.statementId !== undefined) data.statementId = input.statementId;
+  if (input.payslipId !== undefined) data.payslipId = input.payslipId;
   if (input.notes !== undefined) data.notesEncrypted = input.notes ? encryptSensitive(input.notes) : null;
   const row = await db().transaction.update({
     where: { id, userId },
@@ -1625,6 +1645,23 @@ export async function getCreditCardStatements(
   return rows.map(mapCreditCardStatement);
 }
 
+/**
+ * Fatura de cartão correspondente a um mês `YYYY-MM` (referenceMonth do
+ * fechamento com prioridade; fallback pelo mês do vencimento `dueDate`).
+ */
+export async function getCreditCardStatementForMonth(
+  userId: string,
+  month: string,
+): Promise<CreditCardStatement | null> {
+  if (!/^\d{4}-\d{2}$/.test(month)) return null;
+  const statements = await getCreditCardStatements(userId, 120);
+  return (
+    statements.find((statement) => statement.referenceMonth === month) ??
+    statements.find((statement) => monthKey(statement.dueDate) === month) ??
+    null
+  );
+}
+
 /** Compras vinculadas à fatura (statementId) com fallback pelo ciclo de datas. */
 export async function getCreditCardStatementTransactions(
   userId: string,
@@ -1761,6 +1798,20 @@ export async function getLatestPayslip(userId: string): Promise<Payslip | null> 
   return list[0] ?? null;
 }
 
+/**
+ * Holerite correspondente a um mês `YYYY-MM` (competência `referenceMonth`
+ * com prioridade; fallback pelo mês da data de pagamento/caixa `payDate`).
+ */
+export async function getPayslipForMonth(userId: string, month: string): Promise<Payslip | null> {
+  if (!/^\d{4}-\d{2}$/.test(month)) return null;
+  const list = await getPayslips(userId, 60);
+  return (
+    list.find((payslip) => payslip.referenceMonth === month) ??
+    list.find((payslip) => monthKey(payslip.payDate) === month) ??
+    null
+  );
+}
+
 export type PayslipImportInput = {
   metadata: PayslipMetadata;
   source: ImportSource;
@@ -1817,12 +1868,17 @@ function buildPayslipPlan(input: PayslipImportInput): PayslipPlan {
     .filter((item) => item.kind !== "INFO")
     .map((item) => {
       const sanitized = sanitizeDescription(item.description, { transactionContext: false }).text;
+      // Blindagem server-side: adiantamento quinzenal/salarial/13º é sempre
+      // persistido como TRANSFER (nunca DEDUCTION/EXPENSE), mesmo que o
+      // payload chegue com classificação divergente.
+      const kind: PayslipItemKind =
+        item.kind === "TRANSFER" || isAdvanceRubric(item) ? "TRANSFER" : item.kind;
       return {
         code: item.code,
         description: (sanitized || item.description).slice(0, 80),
         amount: round2(item.amount),
         quantity: item.quantity ?? null,
-        kind: item.kind,
+        kind,
       } satisfies PayslipRubricItem;
     });
 
@@ -2297,38 +2353,55 @@ export async function importPayslip(
   });
 }
 
-const SALARY_CREDIT_HINTS = /\b(ted|doc|pix|transferencia|salario|remuneracao|folha|adiantamento|decimo|13|ferias)\b/;
+const SALARY_CREDIT_HINTS =
+  /\b(ted|doc|pix|transferencia|salario|remuneracao|folha|adiantamento|decimo|13|ferias|recebida|recebido|credito|vencimento|pagamento)\b|cnpj removido|pessoa removida/;
+const SALARY_BANK_METHODS = new Set(["PIX", "TED_DOC"]);
 
 function payslipReconcileTargets(payslip: Payslip): number[] {
   const targets: number[] = [];
-  const advance = round2(
-    payslip.items
-      .filter((item) => item.kind === "TRANSFER")
-      .reduce((acc, item) => acc + item.amount, 0),
-  );
-  if (advance > 0) targets.push(advance);
-  if (payslip.netTotal > 0 && !targets.includes(round2(payslip.netTotal))) {
-    targets.push(round2(payslip.netTotal));
-  }
-  if (
-    payslip.fgts13Base &&
-    payslip.fgts13Base > 0 &&
-    !targets.includes(round2(payslip.fgts13Base))
-  ) {
-    targets.push(round2(payslip.fgts13Base));
+  const addTarget = (value: number) => {
+    const rounded = round2(value);
+    if (rounded > 0 && !targets.includes(rounded)) targets.push(rounded);
+  };
+  // Adiantamento quinzenal/salarial/13º (rubricas TRANSFER) e líquido.
+  const summary = summarizePayslipItems(payslip.items);
+  addTarget(summary.advanceTotal);
+  addTarget(payslip.netTotal);
+  // 1ª parcela/adiantamento do 13º via base 1301 ou rubrica correspondente.
+  if (payslip.fgts13Base) addTarget(payslip.fgts13Base);
+  for (const item of payslip.items) {
+    if (item.kind === "TRANSFER") continue;
+    const text = normalizeText(item.description);
+    if (/\b(13|decimo|decima)\b/.test(text) || isAdvanceRubric(item)) addTarget(item.amount);
   }
   return targets;
 }
 
+function daysBetweenIsoDates(later: string, earlier: string): number | null {
+  const toMs = (value: string) => {
+    const match = String(value ?? "").match(/^(\d{4})-(\d{2})-(\d{2})/);
+    if (!match) return null;
+    return Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3]));
+  };
+  const a = toMs(later);
+  const b = toMs(earlier);
+  if (a === null || b === null) return null;
+  return Math.round((a - b) / 86_400_000);
+}
+
 function isSalaryTEDCandidate(transaction: Transaction, targets: number[], payDate: string) {
   if (transaction.type !== "INCOME" || transaction.payslipId) return false;
-  if (normalizePaymentMethod(transaction.paymentMethod) === "PAYROLL") return false;
-  if (!targets.some((target) => Math.abs(transaction.amount - target) <= 0.01)) return false;
+  const method = normalizePaymentMethod(transaction.paymentMethod);
+  if (!method || !SALARY_BANK_METHODS.has(method)) return false;
+  if (!targets.some((target) => Math.abs(transaction.amount - target) <= 0.05 + 1e-9)) {
+    return false;
+  }
   const description = normalizeText(transaction.description);
   if (!SALARY_CREDIT_HINTS.test(description)) return false;
-  const when = new Date(transaction.occurredAt).getTime();
-  const pay = new Date(`${payDate.slice(0, 10)}T12:00:00`).getTime();
-  return Math.abs(when - pay) <= 45 * 86_400_000;
+  const diff = daysBetweenIsoDates(transaction.occurredAt, payDate);
+  if (diff === null) return false;
+  // Crédito do adiantamento (dia 15) ou do líquido: janela de -20 a +5 dias da data de pagamento.
+  return diff >= -20 && diff <= 5;
 }
 
 /**
@@ -2355,6 +2428,7 @@ export async function reconcilePayslipBankTransactions(userId: string): Promise<
         transaction.type = "TRANSFER";
         transaction.isReimbursable = false;
         transaction.reimbursementStatus = "NONE";
+        transaction.notes = SALARY_RECONCILED_NOTE;
         used.add(transaction.id);
         reconciled += 1;
       }
@@ -2391,7 +2465,12 @@ export async function reconcilePayslipBankTransactions(userId: string): Promise<
   if (ids.length > 0) {
     await client.transaction.updateMany({
       where: { id: { in: ids }, userId },
-      data: { type: "TRANSFER", isReimbursable: false, reimbursementStatus: "NONE" },
+      data: {
+        type: "TRANSFER",
+        isReimbursable: false,
+        reimbursementStatus: "NONE",
+        notesEncrypted: encryptSensitive(SALARY_RECONCILED_NOTE),
+      },
     });
   }
   return ids.length;
@@ -2752,14 +2831,228 @@ function buildCardStatementPlan(card: NonNullable<DocumentMetadata["creditCard"]
 
 const round2 = (value: number) => Number(value.toFixed(2));
 
-function isCardPaymentDescription(description: string) {
-  const normalized = normalizeText(description);
-  return normalized.includes("pagamento") && (normalized.includes("fatura") || normalized.includes("cartao"));
-}
-
 function matchesInvoicePayment(amount: number, invoiceTotal: number) {
   if (!Number.isFinite(invoiceTotal) || invoiceTotal <= 0) return false;
-  return Math.abs(amount - invoiceTotal) <= Math.max(0.05, invoiceTotal * 0.02);
+  return Math.abs(amount - invoiceTotal) <= Math.max(1, invoiceTotal * 0.02) + 1e-9;
+}
+
+/**
+ * Faturas do usuário enriquecidas com a soma/quantidade de compras
+ * `CREDIT_CARD` já vinculadas (statementId ou dentro do ciclo).
+ */
+function loadStatementCandidatesDemo(state: any): CardStatementPaymentCandidate[] {
+  return (state.creditCardStatements ?? []).map((statement: CreditCardStatement) => {
+    const opening = new Date(statement.openingDate);
+    const closing = new Date(statement.closingDate);
+    closing.setHours(23, 59, 59, 999);
+    const linked = (state.transactions as Transaction[]).filter((transaction) => {
+      if (
+        transaction.type !== "EXPENSE" ||
+        normalizePaymentMethod(transaction.paymentMethod) !== "CREDIT_CARD"
+      ) {
+        return false;
+      }
+      if (transaction.statementId) return transaction.statementId === statement.id;
+      const date = new Date(transaction.occurredAt);
+      return date >= opening && date <= closing;
+    });
+    return {
+      id: statement.id,
+      referenceMonth: statement.referenceMonth,
+      closingDate: statement.closingDate,
+      dueDate: statement.dueDate,
+      totalAmount: statement.totalInvoiceAmount,
+      linkedTransactionsTotal: round2(linked.reduce((acc, transaction) => acc + transaction.amount, 0)),
+      linkedTransactionsCount: linked.length,
+    };
+  });
+}
+
+async function loadStatementCandidatesPrisma(
+  client: any,
+  userId: string,
+): Promise<CardStatementPaymentCandidate[]> {
+  const statements = await client.creditCardStatement.findMany({ where: { userId } });
+  if (statements.length === 0) return [];
+  const statementIds = statements.map((statement: any) => statement.id);
+  const starts = statements.map((statement: any) => new Date(statement.openingDate).getTime());
+  const ends = statements.map((statement: any) => new Date(statement.closingDate).getTime());
+  const rangeStart = new Date(Math.min(...starts));
+  const rangeEnd = new Date(Math.max(...ends));
+  rangeEnd.setHours(23, 59, 59, 999);
+  const purchases = await client.transaction.findMany({
+    where: {
+      userId,
+      type: "EXPENSE",
+      paymentMethod: "CREDIT_CARD",
+      OR: [
+        { statementId: { in: statementIds } },
+        { statementId: null, occurredAt: { gte: rangeStart, lte: rangeEnd } },
+      ],
+    },
+    select: { statementId: true, occurredAt: true, amount: true },
+  });
+  return statements.map((statement: any) => {
+    const opening = new Date(statement.openingDate);
+    const closing = new Date(statement.closingDate);
+    closing.setHours(23, 59, 59, 999);
+    const linked = purchases.filter((purchase: any) => {
+      if (purchase.statementId) return purchase.statementId === statement.id;
+      const date = new Date(purchase.occurredAt);
+      return date >= opening && date <= closing;
+    });
+    const total = linked.reduce((acc: number, purchase: any) => acc + Number(purchase.amount), 0);
+    return {
+      id: statement.id,
+      referenceMonth: statement.referenceMonth,
+      closingDate: iso(statement.closingDate) ?? "",
+      dueDate: iso(statement.dueDate) ?? "",
+      totalAmount: n(statement.totalInvoiceAmount),
+      linkedTransactionsTotal: round2(total),
+      linkedTransactionsCount: linked.length,
+    };
+  });
+}
+
+function reconcileCardPaymentsInDemo(state: any): number {
+  const statements = loadStatementCandidatesDemo(state);
+  if (statements.length === 0) return 0;
+  let converted = 0;
+  for (const transaction of state.transactions as Transaction[]) {
+    const isExpense = transaction.type === "EXPENSE";
+    const isTransferCandidate =
+      transaction.type === "TRANSFER" && !transaction.statementId && !transaction.payslipId;
+    if (!isExpense && !isTransferCandidate) continue;
+    const match = matchCardPaymentToStatement(
+      {
+        description: transaction.description,
+        amount: transaction.amount,
+        occurredAt: transaction.occurredAt,
+        type: transaction.type,
+        paymentMethod: transaction.paymentMethod,
+      },
+      statements,
+      { acceptTransfer: isTransferCandidate },
+    );
+    if (!match) continue;
+    transaction.statementId = match.statementId;
+    if (isExpense) {
+      transaction.type = "TRANSFER";
+      transaction.isReimbursable = false;
+      transaction.reimbursementStatus = "NONE";
+    }
+    converted += 1;
+  }
+  return converted;
+}
+
+async function reconcileCardPaymentsPrisma(client: any, userId: string): Promise<number> {
+  const statements = await loadStatementCandidatesPrisma(client, userId);
+  if (statements.length === 0) return 0;
+  const candidates = await client.transaction.findMany({
+    where: {
+      userId,
+      OR: [{ type: "EXPENSE" }, { type: "TRANSFER", statementId: null }],
+    },
+    select: {
+      id: true,
+      description: true,
+      amount: true,
+      occurredAt: true,
+      paymentMethod: true,
+      type: true,
+      payslipId: true,
+      statementId: true,
+    },
+  });
+  let converted = 0;
+  for (const row of candidates) {
+    const method = normalizePaymentMethod(row.paymentMethod);
+    if (method === "CREDIT_CARD") continue;
+    const isExpense = row.type === "EXPENSE";
+    const isTransferCandidate =
+      row.type === "TRANSFER" && !row.statementId && !row.payslipId;
+    if (!isExpense && !isTransferCandidate) continue;
+    const match = matchCardPaymentToStatement(
+      {
+        description: row.description,
+        amount: n(row.amount),
+        occurredAt: iso(row.occurredAt) ?? "",
+        type: row.type,
+        paymentMethod: row.paymentMethod,
+      },
+      statements,
+      { acceptTransfer: isTransferCandidate },
+    );
+    if (!match) continue;
+    await client.transaction.update({
+      where: { id: row.id },
+      data: {
+        ...(isExpense
+          ? { type: "TRANSFER", isReimbursable: false, reimbursementStatus: "NONE" }
+          : {}),
+        statementId: match.statementId,
+      },
+    });
+    converted += 1;
+  }
+  return converted;
+}
+
+async function rebuildSnapshotsAfterReconcile(userId: string) {
+  try {
+    const { rebuildMonthlySnapshots } = await import("@/lib/monthly-snapshots");
+    await rebuildMonthlySnapshots(userId);
+  } catch (error) {
+    console.warn("[reconcile] falha ao reconstruir snapshots mensais", error);
+  }
+}
+
+/**
+ * Encontra a fatura compatível para um lançamento específico (usado na ação
+ * manual "Conciliar como pagamento de fatura" via PATCH /api/transactions/[id]).
+ * No modo manual o padrão de descrição não é obrigatório.
+ */
+export async function findCardStatementMatchForTransaction(
+  userId: string,
+  transaction: Pick<Transaction, "description" | "amount" | "occurredAt" | "type" | "paymentMethod">,
+): Promise<CardPaymentStatementMatch | null> {
+  if (transaction.type !== "EXPENSE") return null;
+  const payment = {
+    description: transaction.description,
+    amount: transaction.amount,
+    occurredAt: transaction.occurredAt,
+    type: transaction.type,
+    paymentMethod: transaction.paymentMethod,
+  };
+  if (isDemoMode()) {
+    const state = await getDemoState();
+    return matchCardPaymentToStatement(payment, loadStatementCandidatesDemo(state), {
+      requirePattern: false,
+    });
+  }
+  const statements = await loadStatementCandidatesPrisma(db(), userId);
+  return matchCardPaymentToStatement(payment, statements, { requirePattern: false });
+}
+
+/**
+ * Saneamento retroativo idempotente: varre os lançamentos do usuário,
+ * converte pagamentos de fatura duplicados (EXPENSE que casam com
+ * CreditCardStatement) em TRANSFER vinculados à fatura e reconstrói os
+ * MonthlySnapshots afetados. Executado após importações e exposto em
+ * POST /api/transactions/reconcile.
+ */
+export async function reconcileExistingUserDuplicates(userId: string): Promise<number> {
+  if (isDemoMode()) {
+    const state = await getDemoState();
+    if (!state.users.some((user) => user.id === userId)) return 0;
+    const converted = reconcileCardPaymentsInDemo(state);
+    await rebuildSnapshotsAfterReconcile(userId);
+    return converted;
+  }
+  const converted = await reconcileCardPaymentsPrisma(db(), userId);
+  await rebuildSnapshotsAfterReconcile(userId);
+  return converted;
 }
 
 function buildImportSyncPlan(input: ImportSyncInput): SyncPlan {
@@ -2993,28 +3286,6 @@ async function applySyncPlanPrisma(client: any, userId: string, plan: SyncPlan):
     }
   }
 
-  let cardPaymentsReconciled = 0;
-  if (plan.reconcileCardPayment) {
-    const candidates = await client.transaction.findMany({
-      where: { userId, type: "EXPENSE" },
-      select: { id: true, description: true, amount: true },
-    });
-    const ids = candidates
-      .filter(
-        (row: any) =>
-          isCardPaymentDescription(row.description) &&
-          matchesInvoicePayment(Number(row.amount), plan.reconcileCardPayment!),
-      )
-      .map((row: any) => row.id);
-    if (ids.length > 0) {
-      await client.transaction.updateMany({
-        where: { id: { in: ids } },
-        data: { type: "TRANSFER", isReimbursable: false, reimbursementStatus: "NONE" },
-      });
-      cardPaymentsReconciled = ids.length;
-    }
-  }
-
   let creditCardStatementId: string | null = null;
   if (plan.cardStatement) {
     const statementData = {
@@ -3048,17 +3319,45 @@ async function applySyncPlanPrisma(client: any, userId: string, plan: SyncPlan):
     });
     creditCardStatementId = statement.id;
 
+    const start = new Date(`${plan.cardStatement.openingDate}T00:00:00`);
     const end = new Date(`${plan.cardStatement.closingDate}T23:59:59`);
     await client.transaction.updateMany({
       where: {
         userId,
         type: "EXPENSE",
         paymentMethod: "CREDIT_CARD",
-        occurredAt: { lte: end },
+        occurredAt: { gte: start, lte: end },
         OR: [{ statementId: null }, { statementId: statement.id }],
       },
       data: { statementId: statement.id, paymentMethod: "CREDIT_CARD" },
     });
+  }
+
+  // Reconciliação bidirecional Extrato ↔ Fatura (qualquer ordem de importação):
+  // pagamentos de fatura no extrato viram TRANSFER vinculados ao statementId.
+  let cardPaymentsReconciled = await reconcileCardPaymentsPrisma(client, userId);
+  // Compatibilidade: faturas sem datas de ciclo (sem CreditCardStatement) ainda
+  // reconciliam pelo valor total informado no metadata.
+  if (plan.reconcileCardPayment && !plan.cardStatement) {
+    const candidates = await client.transaction.findMany({
+      where: { userId, type: "EXPENSE" },
+      select: { id: true, description: true, amount: true, paymentMethod: true },
+    });
+    const ids = candidates
+      .filter(
+        (row: any) =>
+          normalizePaymentMethod(row.paymentMethod) !== "CREDIT_CARD" &&
+          isCardPaymentDescription(row.description) &&
+          matchesInvoicePayment(Number(row.amount), plan.reconcileCardPayment!),
+      )
+      .map((row: any) => row.id);
+    if (ids.length > 0) {
+      await client.transaction.updateMany({
+        where: { id: { in: ids } },
+        data: { type: "TRANSFER", isReimbursable: false, reimbursementStatus: "NONE" },
+      });
+      cardPaymentsReconciled += ids.length;
+    }
   }
 
   return {
@@ -3164,22 +3463,6 @@ export async function syncEntitiesFromImport(
       }
     }
 
-    let cardPaymentsReconciled = 0;
-    if (plan.reconcileCardPayment) {
-      for (const transaction of state.transactions) {
-        if (
-          transaction.type === "EXPENSE" &&
-          isCardPaymentDescription(transaction.description) &&
-          matchesInvoicePayment(transaction.amount, plan.reconcileCardPayment)
-        ) {
-          transaction.type = "TRANSFER";
-          transaction.isReimbursable = false;
-          transaction.reimbursementStatus = "NONE";
-          cardPaymentsReconciled += 1;
-        }
-      }
-    }
-
     let creditCardStatementId: string | null = null;
     if (plan.cardStatement) {
       const existingStatement = state.creditCardStatements.find(
@@ -3206,6 +3489,8 @@ export async function syncEntitiesFromImport(
       else state.creditCardStatements.push(statement);
       creditCardStatementId = statement.id;
 
+      const start = new Date(statement.openingDate);
+      start.setHours(0, 0, 0, 0);
       const end = new Date(statement.closingDate);
       end.setHours(23, 59, 59, 999);
       for (const transaction of state.transactions) {
@@ -3213,6 +3498,7 @@ export async function syncEntitiesFromImport(
         if (
           transaction.type === "EXPENSE" &&
           transaction.paymentMethod === "CREDIT_CARD" &&
+          date >= start &&
           date <= end &&
           (!transaction.statementId || transaction.statementId === statement.id)
         ) {
@@ -3220,6 +3506,28 @@ export async function syncEntitiesFromImport(
           transaction.paymentMethod = "CREDIT_CARD";
         }
       }
+    }
+
+    // Reconciliação bidirecional Extrato ↔ Fatura (qualquer ordem de importação).
+    let cardPaymentsReconciled = reconcileCardPaymentsInDemo(state);
+    if (plan.reconcileCardPayment && !plan.cardStatement) {
+      for (const transaction of state.transactions) {
+        if (
+          transaction.type === "EXPENSE" &&
+          normalizePaymentMethod(transaction.paymentMethod) !== "CREDIT_CARD" &&
+          isCardPaymentDescription(transaction.description) &&
+          matchesInvoicePayment(transaction.amount, plan.reconcileCardPayment)
+        ) {
+          transaction.type = "TRANSFER";
+          transaction.isReimbursable = false;
+          transaction.reimbursementStatus = "NONE";
+          cardPaymentsReconciled += 1;
+        }
+      }
+    }
+
+    if (cardPaymentsReconciled > 0) {
+      await rebuildSnapshotsAfterReconcile(userId);
     }
 
     return {
@@ -3234,7 +3542,11 @@ export async function syncEntitiesFromImport(
     };
   }
 
-  return db().$transaction(async (tx) => applySyncPlanPrisma(tx, userId, plan));
+  const result = await db().$transaction(async (tx) => applySyncPlanPrisma(tx, userId, plan));
+  if (result.cardPaymentsReconciled > 0) {
+    await rebuildSnapshotsAfterReconcile(userId);
+  }
+  return result;
 }
 
 export async function createImportBatch(
@@ -3330,22 +3642,14 @@ export async function addAuditLog(data: {
   });
 }
 
-function dashboardMonths(transactions: Transaction[], referenceMonth: string) {
-  const currentMonth = monthKey(new Date());
-  const months = new Set(
-    transactions
-      .map((transaction) => monthKey(transaction.occurredAt))
-      .filter((month) => month <= currentMonth),
-  );
-  months.add(referenceMonth);
-  return Array.from(months).sort((a, b) => b.localeCompare(a));
-}
-
 export async function getDashboardData(
   userId: string,
-  options?: { month?: string; range?: "current" | "last"; days?: number },
+  options?: { month?: string; range?: "current" | "last"; days?: number; now?: Date },
 ): Promise<DashboardData> {
-  const period = resolveBankPeriod(options);
+  const now = options?.now ?? new Date();
+  const period = resolveBankPeriod(options, now);
+  const retroactive = isRetroactiveMonth(period.month, now);
+
   if (isDemoMode()) {
     const state = await getDemoState();
     const user = state.users.find((u) => u.id === userId) ?? state.users[0];
@@ -3360,10 +3664,20 @@ export async function getDashboardData(
       recurring: state.recurring,
       refundPocket,
       investments,
+      now,
     });
-    const periodRows = filterPeriodTransactions(transactions, period);
+    const periodRows = filterPeriodTransactions(transactions, period, now);
     const periodSummary = summarizeTransactions(periodRows);
     const referenceMonth = period.month ?? period.end.slice(0, 7);
+    const checking = state.accounts.find((account) => account.kind === "checking") ?? state.accounts[0];
+    const monthHistory = buildMonthHistory({
+      transactions,
+      statements: state.creditCardStatements,
+      payslips: state.payslips,
+      snapshots: state.monthlySnapshots,
+      referenceMonth,
+      now,
+    });
     return {
       user: toAppUser(user),
       metrics,
@@ -3374,11 +3688,27 @@ export async function getDashboardData(
       recurring: state.recurring,
       refundPocket,
       referenceMonth,
-      availableMonths: dashboardMonths(transactions, referenceMonth),
+      availableMonths: monthHistory.map((item) => item.month),
       period,
       periodSummary,
-      periodTransactions: periodRows,
+      periodTransactions: periodActivityTransactions(transactions, period, now),
       latestPayslip: sortPayslips(state.payslips)[0] ?? null,
+      monthHistory,
+      isRetroactive: retroactive,
+      historicalBalance: retroactive
+        ? accumulatedBalanceUntil({
+            transactions,
+            currentBalance: checking?.balance ?? 0,
+            periodEnd: period.end,
+            now,
+          })
+        : null,
+      periodComparison: buildPeriodComparison({
+        period,
+        current: periodSummary,
+        transactions,
+        now,
+      }),
       series: {
         byCategory: buildCategoryBreakdownFor(periodRows, state.categories),
         cashflow: buildPeriodCashflow(periodRows),
@@ -3399,6 +3729,8 @@ export async function getDashboardData(
     pocket,
     investments,
     payslipRows,
+    statementRows,
+    snapshotRows,
   ] = await Promise.all([
     client.user.findUnique({ where: { id: userId } }),
     client.transaction.findMany({
@@ -3417,7 +3749,17 @@ export async function getDashboardData(
       where: { userId },
       include: { items: true, loans: true },
       orderBy: [{ payDate: "desc" }, { referenceMonth: "desc" }, { createdAt: "desc" }],
-      take: 1,
+      take: 60,
+    }),
+    client.creditCardStatement.findMany({
+      where: { userId },
+      orderBy: { closingDate: "desc" },
+      take: 60,
+    }),
+    client.monthlySnapshot.findMany({
+      where: { userId },
+      orderBy: { month: "desc" },
+      take: 60,
     }),
   ]);
 
@@ -3428,6 +3770,9 @@ export async function getDashboardData(
   const mappedDebts = debts.map(mapDebt);
   const mappedAccounts = accounts.map(mapAccount);
   const mappedRecurring = recurring.map(mapRecurring);
+  const mappedPayslips = payslipRows.map(mapPayslip);
+  const mappedStatements = statementRows.map(mapCreditCardStatement);
+  const mappedSnapshots = snapshotRows.map(mapSnapshot);
   const refundPocket = n(pocket?.balance);
 
   const metrics = computeMetrics({
@@ -3437,10 +3782,21 @@ export async function getDashboardData(
     recurring: mappedRecurring,
     refundPocket,
     investments: investments.map(mapInvestment),
+    now,
   });
-  const periodRows = filterPeriodTransactions(mappedTransactions, period);
+  const periodRows = filterPeriodTransactions(mappedTransactions, period, now);
   const periodSummary = summarizeTransactions(periodRows);
   const referenceMonth = period.month ?? period.end.slice(0, 7);
+  const checking =
+    mappedAccounts.find((account) => account.kind === "checking") ?? mappedAccounts[0];
+  const monthHistory = buildMonthHistory({
+    transactions: mappedTransactions,
+    statements: mappedStatements,
+    payslips: mappedPayslips,
+    snapshots: mappedSnapshots,
+    referenceMonth,
+    now,
+  });
 
   return {
     user: mapPrismaUser(user),
@@ -3452,11 +3808,27 @@ export async function getDashboardData(
     recurring: mappedRecurring,
     refundPocket,
     referenceMonth,
-    availableMonths: dashboardMonths(mappedTransactions, referenceMonth),
+    availableMonths: monthHistory.map((item) => item.month),
     period,
     periodSummary,
-    periodTransactions: periodRows,
-    latestPayslip: payslipRows[0] ? mapPayslip(payslipRows[0]) : null,
+    periodTransactions: periodActivityTransactions(mappedTransactions, period, now),
+    latestPayslip: sortPayslips(mappedPayslips)[0] ?? null,
+    monthHistory,
+    isRetroactive: retroactive,
+    historicalBalance: retroactive
+      ? accumulatedBalanceUntil({
+          transactions: mappedTransactions,
+          currentBalance: checking?.balance ?? 0,
+          periodEnd: period.end,
+          now,
+        })
+      : null,
+    periodComparison: buildPeriodComparison({
+      period,
+      current: periodSummary,
+      transactions: mappedTransactions,
+      now,
+    }),
     series: {
       byCategory: buildCategoryBreakdownFor(periodRows, mappedCategories),
       cashflow: buildPeriodCashflow(periodRows),

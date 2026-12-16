@@ -15,6 +15,7 @@ import {
   getMerchantRules,
   getTransactions,
   importPayslip,
+  reconcileExistingUserDuplicates,
   reconcilePayslipBankTransactions,
   syncEntitiesFromImport,
   updateDebt,
@@ -314,6 +315,15 @@ export async function POST(request: Request) {
     skipFinancingDebt: contractInputs.length > 0,
   });
 
+  // Saneamento retroativo idempotente de pagamentos de fatura duplicados
+  // (também cobre importações anteriores ao deploy desta reconciliação).
+  let cardDuplicatesReconciled = 0;
+  try {
+    cardDuplicatesReconciled = await reconcileExistingUserDuplicates(auth.user.id);
+  } catch (error) {
+    console.warn("[import] reconciliacao fatura", error);
+  }
+
   // Reconciliação Holerite ↔ Extrato: TEDs salariais (adiantamento, líquido e
   // 1ª parcela do 13º) viram TRANSFER para não duplicar receitas.
   let bankReconciled = 0;
@@ -336,7 +346,8 @@ export async function POST(request: Request) {
     payslipBankReconciled: bankReconciled,
     payslipLoansClosed: payslipResult?.loansClosed ?? 0,
   };
-  const reconciledTotal = reconciled + bankReconciled;
+  const cardReconciledTotal = (sync.cardPaymentsReconciled ?? 0) + cardDuplicatesReconciled;
+  const reconciledTotal = reconciled + bankReconciled + cardReconciledTotal;
   const payslipChanged = Boolean(
     payslipResult &&
       !payslipKeptDefinitive &&
@@ -382,7 +393,7 @@ export async function POST(request: Request) {
       debtsCreated: sync.debtsCreated,
       debtsUpdated: sync.debtsUpdated,
       recurringUpserted: sync.recurringUpserted,
-      cardPaymentsReconciled: sync.cardPaymentsReconciled,
+      cardPaymentsReconciled: cardReconciledTotal,
       payslipId: sync.payslipId ?? null,
       payslipReplaced: sync.payslipReplaced ?? false,
       payslipKeptDefinitive,

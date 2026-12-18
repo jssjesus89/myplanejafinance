@@ -1,4 +1,6 @@
+import { cookies } from "next/headers";
 import { apiError, clientIpHash, getClientIp, guardRequest, json, readJson } from "@/lib/api";
+import { LOCALE_COOKIE_NAME, isSupportedLocale, normalizeLocale } from "@/lib/i18n/config";
 import { rateLimit } from "@/lib/auth/rate-limit";
 import { evaluatePassword, hashPassword } from "@/lib/auth/password";
 import { setSessionCookie, signSession } from "@/lib/auth/session";
@@ -40,10 +42,18 @@ export async function POST(request: Request) {
   }
 
   try {
+    let preferredLocale: string | undefined;
+    try {
+      const cookieLocale = (await cookies()).get(LOCALE_COOKIE_NAME)?.value;
+      if (isSupportedLocale(cookieLocale)) preferredLocale = normalizeLocale(cookieLocale);
+    } catch {
+      preferredLocale = undefined;
+    }
     const user = await createUser({
       firstName: parsed.data.firstName,
       email: parsed.data.email,
       passwordHash: await hashPassword(parsed.data.password),
+      locale: preferredLocale,
     });
 
     await provisionUserData(user.id);

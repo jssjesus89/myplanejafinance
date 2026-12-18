@@ -31,7 +31,7 @@ async function authed(page: Page, target: string) {
 }
 
 function cleanText(value: string) {
-  return value.replace(/\u00a0/g, " ");
+  return value.replace(/\u00a0/g, " ").replace(/\s+/g, " ").trim();
 }
 
 function currentMonthDays() {
@@ -180,11 +180,11 @@ test.describe("categoria Outros e edição de categorias", () => {
     await page.getByTestId("category-drilldown-button").click();
     const dialog = page.getByRole("dialog");
     await expect(dialog).toBeVisible();
-    expect(cleanText(await page.getByTestId("drilldown-chart-total").innerText())).toBe("R$ 390,00");
+    expect(cleanText(await page.getByTestId("drilldown-chart-total").innerText())).toBe("− R$ 390,00");
     await page.getByTestId("drilldown-filter-Alimentação").click();
     await expect
       .poll(async () => cleanText(await page.getByTestId("drilldown-top-total").innerText()))
-      .toBe("R$ 200,00");
+      .toBe("− R$ 200,00");
 
     const firstRow = dialog.locator('[data-testid^="drilldown-row-"]').first();
     const firstRowText = await firstRow.innerText();
@@ -196,7 +196,7 @@ test.describe("categoria Outros e edição de categorias", () => {
     const remainingLabel = remaining.toLocaleString("pt-BR", { minimumFractionDigits: 2 });
     await expect
       .poll(async () => cleanText(await page.getByTestId("drilldown-top-total").innerText()))
-      .toBe(`R$ ${remainingLabel}`);
+      .toBe(`− R$ ${remainingLabel}`);
     await expect(page.getByTestId("drilldown-filter-Outros")).toBeVisible();
 
     // Aplica a mesma categoria ao outro lançamento de mesmo estabelecimento.
@@ -207,7 +207,7 @@ test.describe("categoria Outros e edição de categorias", () => {
     await page.getByTestId("drilldown-filter-Outros").click();
     await expect
       .poll(async () => cleanText(await page.getByTestId("drilldown-top-total").innerText()))
-      .toBe("R$ 390,00");
+      .toBe("− R$ 390,00");
     await expect(page.getByTestId("drilldown-category-total")).toContainText("390,00");
     await expect(dialog).toContainText("PIX ENVIADO MERCADO CENTRAL");
 

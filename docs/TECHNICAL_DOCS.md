@@ -3,7 +3,7 @@
 > Documento vivo. Partes geradas por `scripts/generate-docs.ts` são marcadas com
 > `<!-- BEGIN GENERATED -->
 
-<!-- Gerado automaticamente por scripts/generate-docs.ts em 2026-12-16. -->
+<!-- Gerado automaticamente por scripts/generate-docs.ts em 2026-12-18. -->
 
 ### Categorias padrão
 
@@ -1028,7 +1028,7 @@ Playwright). Eles não são necessários para o deploy automático e podem ser a
 npm test
 ```
 
-A suíte cobre 211 casos em `tests/` (26 arquivos): remoção de
+A suíte cobre 234 casos em `tests/` (28 arquivos), incluindo paridade de dicionários i18n, detecção/normalização de locale, categorias padrão x customizadas, métodos de pagamento, códigos de erro de API, `labor-law` bilíngue, matriz de `resolveAmountTone`, renderização SSR de `<AmountValue />` em pt-BR/en-US, schemas bilíngues e `PATCH /api/account/locale` (CSRF, auth, `Zod.strict`, persistência e cookie): remoção de
 CPF/CNPJ/cartão/conta/endereço/PIS/matrícula/contrato/chave Pix aleatória, cartão mascarado, linha
 digitável de boleto, raiz de CNPJ de MEI, homoglyphs, titular dinâmico sem rótulo e terceiros em
 Pix/TED, preservação de descrições comerciais, parsers de extrato/holerite/fatura/financiamento/outras
@@ -1088,7 +1088,11 @@ de texto livre, wizard e seleção de tipo), a sincronização de conta/dívidas
 `R$ 0,00` após extrato + cartão + financiamento, o seletor de mês, o parecer (quatro seções, exportação
 e API), a evolução mensal (página, API e estado vazio), a carteira de investimentos
 (criar/atualizar/remover), o reset financeiro (senha + `ZERAR`, preservação da conta e estado vazio) e
-o acesso às páginas `/termos` e `/privacidade`. Os 37 testes E2E incluem também a importação de
+o acesso às páginas `/termos` e `/privacidade`. Os 39 testes E2E incluem também o seletor de idioma
+(`PT | EN`) em `/login` e no fluxo autenticado (dashboard nas 4 abas, `/transacoes`, `/evolucao`,
+`/configuracoes` e `/manual`), persistência de `cf_locale`/`User.locale` após reload, formatação BRL
+em `en-US`, tons semânticos `in`/`out`/`transfer`/`neutral`, preservação de `Category.color` nos
+badges e retorno completo para `pt-BR`, além da importação de
 holerite pelo wizard (PDF local, receitas/descontos/leis trabalhistas, segregação de descontos
 efetivos x adiantamento na pré-visualização e visão de holerite), a
 substituição provisório → definitivo com reconciliação de TEDs e preservação do consignado, o
@@ -1150,6 +1154,130 @@ Efetivos** x **Adiantamento Quinzenal (Transferência neutra)** na aba Holerite.
 - Cotações e indicadores dependem de APIs públicas.
 - O modo demo não persiste dados.
 - Seed usa dados anonimizados de referência; não representa uma pessoa real.
+
+## 18. Internacionalização (i18n) e cores semânticas
+
+### 18.1 Arquitetura i18n (pt-BR padrão + en-US)
+
+- **Sem prefixar URLs**: todas as rotas existentes permanecem inalteradas (`/dashboard`,
+  `/transacoes`, `/importar`, `/cartao`, `/reembolsos`, `/cambio`, `/investimentos`, `/simulador`,
+  `/parecer`, `/evolucao`, `/configuracoes`, `/manual`, `/login`, `/cadastro`, etc.). O idioma é
+  resolvido por cookie e preferência do usuário, preservando o middleware de CSP com nonce dinâmico
+  (`src/middleware.ts`) e a validação CSRF (`guardRequest`).
+- **Configuração** (`src/lib/i18n/config.ts`): `SUPPORTED_LOCALES = ["pt-BR", "en-US"] as const`,
+  `DEFAULT_LOCALE = "pt-BR"`, `LOCALE_COOKIE_NAME = "cf_locale"`,
+  `LOCALE_COOKIE_MAX_AGE = 31536000` (1 ano), `normalizeLocale(input)`,
+  `detectLocaleFromAcceptLanguage(header)` (respeita q-values), `isSupportedLocale`,
+  `localeToHtmlLang` (`en-US` → `en`, `pt-BR` → `pt-BR`) e `localeShortLabel`.
+- **Dicionários tipados com paridade estrita** (`src/lib/i18n/messages/pt-BR.ts`,
+  `en-US.ts`, `index.ts`): `ptBR` é a fonte canônica; `Messages = { [K in keyof typeof ptBR]: string }`
+  e `enUS satisfies Messages`. Chaves planas com interpolação `{nome}`. Cobertura: navegação, auth,
+  dashboard (4 abas), drill-down, lançamentos, categorias, regras, importação, reembolsos, câmbio,
+  investimentos, simulador, parecer, evolução, configurações, manual, termos/privacidade, nomes das
+  13 categorias padrão por slug, métodos de pagamento, tipos/status e códigos de erro de API.
+  O teste unitário valida paridade de chaves e ausência de valores vazios.
+- **Helper universal** (`src/lib/i18n/index.ts`): `translate`, `formatCurrencyForLocale`
+  (`Intl.NumberFormat(locale, { style: "currency", currency: "BRL" })`, com espaçamento normalizado
+  `R$ 2.501,66` / `R$ 2,501.66` — a moeda contábil permanece BRL), `formatDateForLocale`,
+  `formatMonthLabelForLocale`, `formatPercentForLocale`, `categoryDisplayName`, `paymentMethodDisplayName`,
+  `apiErrorMessage`, `monthShortNameForLocale`, `monthLongNameForLocale`, `periodLabelForLocale`.
+  Nenhum valor é convertido para USD ao trocar o idioma.
+- **Categorias padrão x customizadas**: `categoryDisplayName` traduz apenas categorias padrão por
+  `slug` (13 slugs) quando o idioma é `en-US`; categorias com `isDefault === false` preservam o nome
+  do usuário. O backend continua armazenando os nomes em português, mantendo `slug`, `Category.keywords`,
+  `MerchantRule`, deduplicação SHA-256 (`cleanFingerprint`) e câmbio inalterados.
+- **Resolução no servidor** (`src/lib/i18n/server.ts` → `getServerLocale()`): lê `User.locale` se
+  autenticado → cookie `cf_locale` → cabeçalho `Accept-Language` → fallback `pt-BR`.
+- **Provider e hook** (`src/lib/i18n/provider.tsx`): `LocaleProvider` recebe `locale` e `messages`
+  do layout raiz; `useI18n()` expõe `t`, `locale`, `messages`, `setLocale`, `formatCurrency`,
+  `formatDate`, `formatMonthLabel`, `formatPercent`, `categoryName` e `paymentMethodLabel`
+  (com fallback `pt-BR` fora do provider, útil em testes isolados).
+  `setLocale` atualiza o estado, grava o cookie `cf_locale` (`Path=/`, `SameSite=Strict`, `Secure` em
+  HTTPS, `Max-Age` 1 ano), envia `PATCH /api/account/locale` (ignorando 401 para visitantes) e chama
+  `router.refresh()` para revalidar Server Components (incluindo `<html lang>` e metadados) sem perder
+  filtros ativos (`?month=`, `?view=`).
+- **Layout raiz e metadados** (`src/app/layout.tsx`): `generateMetadata` dinâmico e
+  `<html lang={localeToHtmlLang(locale)}>`; layout autenticado e layout de auth renderizam o
+  `LanguageSwitcher` (`PT | EN`, component `src/components/language-switcher.tsx`) no cabeçalho
+  principal, nas telas de autenticação, em Configurações e na landing page.
+- **Persistência e LGPD**: campo `User.locale String @default("pt-BR")` em `prisma/schema.prisma` e
+  migração `prisma/migrations/20261220000000_user_locale/migration.sql`. `AppUser` expõe `locale?`;
+  `repository.ts` (`mapPrismaUser`, `updateUserLocale`, `createUser`, `exportUserData`) e o
+  `demo-store` mantêm o campo sincronizado. `GET /api/account` inclui `locale` na exportação LGPD.
+  No login/cadastro, o cookie `cf_locale` é sincronizado com `User.locale` quando presente.
+- **`PATCH /api/account/locale`** (`src/app/api/account/locale/route.ts`): exige `guardRequest`
+  (Origin/CSRF), `requireApiUser`, body validado por `Zod.strict({ locale: z.enum(["pt-BR", "en-US"]) })`,
+  atualiza `User.locale` com escopo por `userId`, registra `AuditLog` (`account.locale_update`) e
+  renova o cookie `cf_locale` (`HttpOnly: false`, `SameSite=Strict`, `Secure` em produção, `Path=/`,
+  1 ano).
+- **Auth e páginas legais**: login, cadastro, recuperação e renovação de senha usam
+  `useI18n`/`apiErrorMessage` e seletor de idioma; `/termos` e `/privacidade` têm conteúdo bilíngue;
+  `/manual` renderiza `docs/USER_MANUAL.en.md` em `en-US` e `docs/USER_MANUAL.md` em `pt-BR` via
+  `react-markdown` (sem `dangerouslySetInnerHTML`).
+- **Módulos puros bilíngues**: `labor-law.ts` (`LABOR_LAW` pt + `LABOR_LAW_EN`, funções aceitam
+  `locale` opcional) traduz títulos/explicações mantendo as referências legais brasileiras oficiais;
+  `advisory.ts`, `evolution.ts`, `debt-classifier.ts` e `buildInvestmentSuggestion` aceitam `locale`
+  (default `pt-BR`, preservando os testes existentes) e as APIs `/api/advisory`, `/api/evolution`,
+  `/api/investments` e `/api/import` resolvem o idioma via `getServerLocale()`. O relatório CSV de
+  reembolso (`buildReimbursementCsv`) e o PDF de reembolso usam cabeçalhos/rodapé no idioma ativo.
+- **Confirmações bilíngues**: `deleteAccountSchema` aceita `EXCLUIR` ou `DELETE`;
+  `resetFinancialSchema` aceita `ZERAR` ou `RESET`. Os modais em Configurações exibem a palavra
+  esperada no idioma ativo (`confirmWord.delete` / `confirmWord.reset`).
+
+### 18.2 Tokens semânticos e fonte única de verdade
+
+- **`src/lib/finance/amount-tone.ts`**: `resolveAmountTone({ value, transactionType?,
+  payslipItemKind?, mode? })` com precedência determinística:
+  1. `mode === "informative"` ou `payslipItemKind === "INFO"` → `neutral`;
+  2. `transactionType === "TRANSFER"` ou `payslipItemKind === "TRANSFER"` → `transfer`;
+  3. `|value| < 0.005` → `neutral`;
+  4. `mode === "debt"` → `value > 0 ? "out" : "neutral"`;
+  5. `INCOME`/`REFUND`/`EARNING` → `in`;
+  6. `EXPENSE`/`DEDUCTION` → `out`;
+  7. fallback `mode === "signed"`: `> 0` `in`, `< 0` `out`, `0` `neutral`.
+  Também exporta `amountTonePrefix` (`+`, `−`, `⇄`, vazio) e
+  `FINANCE_CHART_COLORS = { income: "#059669", expense: "#dc2626", transfer: "#2563eb", neutral: "#64748b" }`.
+- **Tokens visuais** (`src/app/globals.css` e `tailwind.config.ts`):
+  - `.money-in` (`emerald-700` / dark `emerald-400`, print `#065f46`), superfície
+    `.money-surface-in` (`emerald-50`/`emerald-200`); `money-in` no Tailwind `#047857`.
+  - `.money-out` (`rose-700` / dark `rose-400`, print `#991b1b`), superfície `.money-surface-out`;
+    `money-out` `#be123c`.
+  - `.money-transfer` (`blue-700` / dark `blue-400`, print `#1e40af`), superfície
+    `.money-surface-transfer`; `money-transfer` `#1d4ed8`.
+  - `.money-neutral` (`slate-600` / dark `slate-400`, print `#334155`), superfície
+    `.money-surface-neutral`; `money-neutral` `#475569`.
+  - `@media print` aplica `print-color-adjust: exact` em `html`/`body` e cores de impressão com
+    contraste; os sinais `+`, `−`, `⇄` preservam a leitura em preto e branco. Cores de texto usam
+    tons 700 no tema claro para atender WCAG AA (≥ 4.5:1).
+- **Componentes** (`src/components/ui/amount-value.tsx`):
+  - `<AmountValue value transactionType? payslipItemKind? mode? showIcon? showSign? locale? />`
+    formata em BRL via `Intl.NumberFormat(locale, { style: "currency", currency: "BRL" })`, aplica
+    `money-{tone}`, `tabular-nums font-semibold whitespace-nowrap`, define
+    `data-amount-tone="in|out|transfer|neutral"`, exibe sinal explícito (`+`, `−`, `⇄`) e
+    `aria-label`/tooltip traduzidos (`Entrada de ...` / `Income of ...`,
+    `Transferência neutra de ...` / `Neutral transfer of ...`), com ícones opcionais `lucide-react`
+    (`ArrowUpRight`, `ArrowDownRight`, `ArrowLeftRight`) para acessibilidade.
+  - `<AmountTypeBadge type />` exibe o tipo traduzido com cor semântica.
+  - `<MoneyColorLegend />` exibe a micro-legenda traduzida no topo de tabelas financeiras
+    (`dashboard-money-legend`, `ledger-money-legend`, `card-money-legend`, `work-money-legend`,
+    `refunds-money-legend`, `payslip-money-legend`, etc.).
+- **Aplicação**: dashboards (conta corrente, cartão, despesas de trabalho, holerite), drill-down de
+  categorias, lançamentos, importação/pré-visualização, reembolsos, evolução mensal, parecer,
+  investimentos, simulador, câmbio, configurações e relatórios CSV/PDF. A **exceção preservada** é o
+  gráfico de rosca *Gastos por categoria* e os badges de categoria, que mantêm `Category.color`;
+  apenas valores, sinais, setas e badges de tipo seguem a convenção semântica.
+- **Gráficos Recharts**: `chart-tooltip.tsx` compartilhado formata valores no locale ativo com cor
+  semântica e sinal; `cashflow-chart` (verde/vermelho), `debt-curve-chart` e `amortization-chart`
+  (saldo sem aporte em vermelho, cenário acelerado em verde), `card-statements-chart`,
+  `evolution-charts` (fluxo livre e transferências em azul) e `category-chart` (mantém as cores das
+  fatias e usa `AmountValue` nos valores/centro/legenda). Eixos mensais usam os nomes localizados de
+  mês (`monthShortNameForLocale`).
+- **Testes**: `tests/i18n-and-tones.test.ts` (paridade de dicionários, normalize/Accept-Language,
+  categorias padrão vs. customizadas, métodos de pagamento, códigos de erro, `labor-law` bilíngue,
+  matriz de `resolveAmountTone`, renderização SSR de `<AmountValue />` em pt-BR/en-US, schemas
+  bilíngues) e `tests/api-locale-route.test.ts` (CSRF, autenticação, `Zod.strict`, persistência,
+  auditoria e cookie). A configuração do Vitest usa `oxc: { jsx: { runtime: "automatic" } }` para
+  permitir o render SSR de componentes TSX nos testes unitários.
 
 <!-- BEGIN GENERATED -->
 <!-- END GENERATED -->

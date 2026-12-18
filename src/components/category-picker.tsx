@@ -6,6 +6,7 @@ import { useRouter } from "next/navigation";
 import { Check, ChevronDown, Loader2, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { NewCategoryDialog } from "@/components/category-form";
+import { useI18n } from "@/lib/i18n/provider";
 import { ApiError, patchJson, postJson } from "@/lib/client";
 import { normalizeMerchantKey } from "@/lib/categorizer";
 import type { Category, Transaction, TransactionType } from "@/lib/types";
@@ -36,6 +37,7 @@ export function CategoryMenu({
   transactionType?: TransactionType | null;
 }) {
   const router = useRouter();
+  const { t, categoryName } = useI18n();
   const [open, setOpen] = React.useState(false);
   const [showOther, setShowOther] = React.useState(false);
   const [createdCategories, setCreatedCategories] = React.useState<Category[]>([]);
@@ -152,9 +154,9 @@ export function CategoryMenu({
           className="size-2.5 shrink-0 rounded-full"
           style={{ backgroundColor: category.color }}
         />
-        <span className="min-w-0 flex-1 truncate">{category.name}</span>
+        <span className="min-w-0 flex-1 truncate">{categoryName(category)}</span>
         {isFallback ? (
-          <span className="text-[9px] uppercase tracking-wider text-muted-foreground">padrão</span>
+          <span className="text-[9px] uppercase tracking-wider text-muted-foreground">{t("category.menu.default")}</span>
         ) : null}
         {selected ? <Check className="size-3 shrink-0" /> : null}
       </button>
@@ -170,7 +172,7 @@ export function CategoryMenu({
         onClick={toggle}
         aria-haspopup="menu"
         aria-expanded={open}
-        aria-label={value ? `Categoria: ${value.name}. Clique para alterar` : "Selecionar categoria"}
+        aria-label={value ? t("category.menu.ariaValue", { name: categoryName(value) }) : t("category.menu.aria")}
         data-testid={testId}
         className={cn(
           "inline-flex items-center gap-1.5 rounded-full border bg-background px-2 py-1 text-[11px] transition hover:border-primary/50 hover:bg-accent disabled:cursor-not-allowed disabled:opacity-50",
@@ -181,7 +183,7 @@ export function CategoryMenu({
           className="size-2 shrink-0 rounded-full"
           style={{ backgroundColor: value?.color ?? "#94a3b8" }}
         />
-        <span className="max-w-[140px] truncate">{value?.name ?? "Sem categoria"}</span>
+        <span className="max-w-[140px] truncate">{value ? categoryName(value) : t("category.menu.none")}</span>
         <ChevronDown className="size-3 shrink-0 text-muted-foreground" />
       </button>
 
@@ -190,7 +192,7 @@ export function CategoryMenu({
             <div
               ref={menuRef}
               role="menu"
-              aria-label="Selecionar categoria"
+              aria-label={t("category.menu.aria")}
               data-testid="category-menu-popover"
               style={{
                 position: "fixed",
@@ -203,13 +205,13 @@ export function CategoryMenu({
               {context === "ALL" ? (
                 <>
                   <MenuGroup
-                    label="Categorias de entrada (Receitas)"
+                    label={t("category.menu.incomeGroup")}
                     categories={incomeCategories}
                     renderOption={renderOption}
                   />
                   <div className="mt-1 border-t pt-1">
                     <MenuGroup
-                      label="Categorias de saída (Despesas)"
+                      label={t("category.menu.expenseGroup")}
                       categories={expenseCategories}
                       renderOption={renderOption}
                     />
@@ -220,8 +222,8 @@ export function CategoryMenu({
                   <MenuGroup
                     label={
                       context === "INCOME"
-                        ? "Categorias de entrada (Receitas)"
-                        : "Categorias de saída (Despesas)"
+                        ? t("category.menu.incomeGroup")
+                        : t("category.menu.expenseGroup")
                     }
                     categories={primary}
                     renderOption={renderOption}
@@ -231,8 +233,8 @@ export function CategoryMenu({
                       <MenuGroup
                         label={
                           context === "INCOME"
-                            ? "Categorias de saída (Despesas)"
-                            : "Categorias de entrada (Receitas)"
+                            ? t("category.menu.expenseGroup")
+                            : t("category.menu.incomeGroup")
                         }
                         categories={secondary}
                         renderOption={renderOption}
@@ -250,8 +252,8 @@ export function CategoryMenu({
                     className="flex w-full items-center rounded-lg px-2 py-1.5 text-left text-[10px] text-muted-foreground transition hover:bg-accent hover:text-foreground"
                   >
                     {context === "INCOME"
-                      ? "Mostrar categorias de saída"
-                      : "Mostrar categorias de entrada"}
+                      ? t("category.menu.showOtherIncome")
+                      : t("category.menu.showOtherExpense")}
                   </button>
                 ) : null}
                 <button
@@ -263,7 +265,7 @@ export function CategoryMenu({
                   }}
                   className="flex w-full items-center rounded-lg px-2 py-1.5 text-left text-[11px] font-medium text-primary transition hover:bg-primary/10"
                 >
-                  + Nova categoria
+                  {t("category.menu.new")}
                 </button>
               </div>
             </div>,
@@ -302,6 +304,7 @@ function MenuGroup({
   categories: Category[];
   renderOption: (category: Category) => React.ReactNode;
 }) {
+  const { t } = useI18n();
   return (
     <div className="py-0.5">
       <p className="px-2 pb-1 pt-1 text-[9px] font-semibold uppercase tracking-wider text-muted-foreground">
@@ -309,7 +312,7 @@ function MenuGroup({
       </p>
       {categories.length === 0 ? (
         <p className="px-2 py-1.5 text-[10px] text-muted-foreground">
-          Nenhuma categoria deste tipo.
+          {t("category.menu.empty")}
         </p>
       ) : (
         categories.map(renderOption)
@@ -345,6 +348,7 @@ export function CategoryEditToast({
   onApplySame?: () => void;
   onDismiss: () => void;
 }) {
+  const { t } = useI18n();
   if (!notice) return null;
   return (
     <div
@@ -355,7 +359,7 @@ export function CategoryEditToast({
       <div className="flex items-start justify-between gap-2">
         <div className="min-w-0">
           <p className="text-xs font-semibold">
-            Categoria alterada para{" "}
+            {t("toast.categoryChanged")}{" "}
             <span className="inline-flex items-center gap-1">
               <span
                 className="size-2 rounded-full"
@@ -368,7 +372,7 @@ export function CategoryEditToast({
         </div>
         <button
           type="button"
-          aria-label="Fechar aviso"
+          aria-label={t("common.closeAria")}
           onClick={onDismiss}
           className="rounded p-1 text-muted-foreground transition hover:bg-accent"
         >
@@ -391,7 +395,7 @@ export function CategoryEditToast({
           ) : memoized ? (
             <Check className="size-3" />
           ) : null}
-          {memoized ? "Regra memorizada" : "Memorizar para este estabelecimento"}
+          {memoized ? t("toast.memorized") : t("toast.memorize")}
         </Button>
         {onApplySame && notice.sameIds.length > 0 ? (
           <Button
@@ -404,7 +408,7 @@ export function CategoryEditToast({
             data-testid="category-toast-apply-same"
           >
             {busyAction === "apply" ? <Loader2 className="size-3 animate-spin" /> : null}
-            Aplicar aos demais iguais ({notice.sameIds.length})
+            {t("toast.applySame", { count: notice.sameIds.length })}
           </Button>
         ) : null}
       </div>
@@ -423,6 +427,7 @@ type CategoryOverride = {
  */
 export function useCategoryQuickEdit({ transactions }: { transactions: Transaction[] }) {
   const router = useRouter();
+  const { t } = useI18n();
   const [overrides, setOverrides] = React.useState<Record<string, CategoryOverride>>({});
   const [notice, setNotice] = React.useState<CategoryChangeNotice | null>(null);
   const [memoized, setMemoized] = React.useState(false);
@@ -505,7 +510,7 @@ export function useCategoryQuickEdit({ transactions }: { transactions: Transacti
           return next;
         });
         setNotice(null);
-        setError(err instanceof ApiError ? err.message : "Não foi possível alterar a categoria.");
+        setError(err instanceof ApiError ? err.message : t("toast.changeError"));
       }
     },
     [router, transactions],
@@ -527,7 +532,7 @@ export function useCategoryQuickEdit({ transactions }: { transactions: Transacti
       });
       setMemoized(true);
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : "Não foi possível memorizar a regra.");
+      setError(err instanceof ApiError ? err.message : t("toast.memorizeError"));
     } finally {
       setBusyAction(null);
     }
@@ -553,12 +558,12 @@ export function useCategoryQuickEdit({ transactions }: { transactions: Transacti
       router.refresh();
     } catch (err) {
       setError(
-        err instanceof ApiError ? err.message : "Não foi possível aplicar aos demais lançamentos.",
+        err instanceof ApiError ? err.message : t("toast.applySameError"),
       );
     } finally {
       setBusyAction(null);
     }
-  }, [notice, router]);
+  }, [notice, router, t]);
 
   const dismissNotice = React.useCallback(() => {
     setNotice(null);

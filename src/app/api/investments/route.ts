@@ -16,6 +16,7 @@ import {
 } from "@/lib/repository";
 import { firstError, investmentSchema } from "@/lib/validators";
 import { revalidateFinancialPaths } from "@/lib/revalidate";
+import { getServerLocale } from "@/lib/i18n/server";
 
 export const dynamic = "force-dynamic";
 
@@ -24,6 +25,7 @@ export async function GET() {
   if (auth.response) return auth.response;
 
   try {
+    const locale = await getServerLocale();
     const [dashboard, indicators, investments] = await Promise.all([
       getDashboardData(auth.user.id),
       getIndicators(),
@@ -46,6 +48,7 @@ export async function GET() {
       cdiMonthly: indicators.cdiMonthly,
       selicMonthly: indicators.selicMonthly,
       maxDebtRate,
+      locale,
     });
 
     return json({

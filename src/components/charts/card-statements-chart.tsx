@@ -10,7 +10,9 @@ import {
   XAxis,
   YAxis,
 } from "recharts";
-import { formatBRL, formatBRLCompact } from "@/lib/utils";
+import { ChartTooltip } from "@/components/charts/chart-tooltip";
+import { useI18n } from "@/lib/i18n/provider";
+import { FINANCE_CHART_COLORS } from "@/lib/finance/amount-tone";
 
 type Point = {
   label: string;
@@ -18,33 +20,8 @@ type Point = {
   totalPurchasesAmount: number;
 };
 
-function ChartTooltip({
-  active,
-  payload,
-  label,
-}: {
-  active?: boolean;
-  payload?: Array<{ name: string; value: number; color: string }>;
-  label?: string;
-}) {
-  if (!active || !payload?.length) return null;
-  return (
-    <div className="min-w-[150px] rounded-lg border bg-card px-3 py-2 text-xs shadow-soft">
-      <p className="mb-1 font-medium">{label}</p>
-      {payload.map((item) => (
-        <p key={item.name} className="flex items-center justify-between gap-4 text-muted-foreground">
-          <span className="inline-flex items-center gap-1.5">
-            <span className="size-2 rounded-full" style={{ backgroundColor: item.color }} />
-            {item.name}
-          </span>
-          <span className="font-medium text-foreground">{formatBRL(item.value)}</span>
-        </p>
-      ))}
-    </div>
-  );
-}
-
 export function CardStatementsChart({ data }: { data: Point[] }) {
+  const { t, locale } = useI18n();
   return (
     <div className="h-64 w-full">
       <ResponsiveContainer width="100%" height="100%">
@@ -60,22 +37,37 @@ export function CardStatementsChart({ data }: { data: Point[] }) {
             tickLine={false}
             axisLine={false}
             tick={{ fontSize: 10, fill: "hsl(var(--muted-foreground))" }}
-            tickFormatter={(value) => formatBRLCompact(Number(value))}
+            tickFormatter={(value) =>
+              new Intl.NumberFormat(locale, {
+                style: "currency",
+                currency: "BRL",
+                notation: "compact",
+                maximumFractionDigits: 1,
+              }).format(Number(value))
+            }
             width={64}
           />
-          <Tooltip content={<ChartTooltip />} cursor={{ fill: "hsl(var(--accent) / .35)" }} />
+          <Tooltip
+            content={
+              <ChartTooltip
+                tones={{ totalInvoiceAmount: "out", totalPurchasesAmount: "out" }}
+              />
+            }
+            cursor={{ fill: "hsl(var(--accent) / .35)" }}
+          />
           <Legend wrapperStyle={{ fontSize: 11, paddingTop: 8 }} iconType="circle" iconSize={7} />
           <Bar
             dataKey="totalInvoiceAmount"
-            name="Total da fatura"
-            fill="#6366f1"
+            name={t("chart.card.invoiceTotal")}
+            fill={FINANCE_CHART_COLORS.expense}
             radius={[4, 4, 0, 0]}
             maxBarSize={26}
           />
           <Bar
             dataKey="totalPurchasesAmount"
-            name="Compras"
-            fill="#10b981"
+            name={t("chart.card.purchases")}
+            fill={FINANCE_CHART_COLORS.expense}
+            fillOpacity={0.5}
             radius={[4, 4, 0, 0]}
             maxBarSize={26}
           />

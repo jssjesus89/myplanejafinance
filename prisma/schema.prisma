@@ -101,6 +101,7 @@ model User {
   twoFactorSecret     String? // AES-256-GCM ciphertext
   totpLastUsedCounter Int? // anti-replay do TOTP (janela de 30s)
   acceptedTermsAt     DateTime?
+  locale              String    @default("pt-BR")
   createdAt           DateTime  @default(now())
   updatedAt           DateTime  @updatedAt
 

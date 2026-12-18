@@ -405,7 +405,9 @@ test.describe("meses retroativos, reconciliação de fatura e holerite", () => {
 
     // Volta para Conta corrente mantendo o mês e retorna ao Mês atual pelo banner.
     await page.getByTestId("tab-current").click();
+    await expect(page.getByTestId("tab-current")).toHaveAttribute("aria-selected", "true");
     await expect(page).toHaveURL(new RegExp(`month=${targetMonth}`));
+    await expect(page).not.toHaveURL(/view=payslip/);
     await expect(page.getByTestId("retroactive-back-current")).toBeVisible();
     await page.getByTestId("retroactive-back-current").click();
     await expect(page).not.toHaveURL(new RegExp(`month=${targetMonth}`));

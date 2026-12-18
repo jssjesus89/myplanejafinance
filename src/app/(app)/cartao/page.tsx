@@ -7,8 +7,13 @@ import {
   getCreditCardStatements,
 } from "@/lib/repository";
 import { CreditCardPanel } from "./credit-card-panel";
+import { getServerLocale } from "@/lib/i18n/server";
+import { getMessages } from "@/lib/i18n/messages";
 
-export const metadata: Metadata = { title: "Cartão de crédito" };
+export async function generateMetadata(): Promise<Metadata> {
+  const locale = await getServerLocale();
+  return { title: getMessages(locale)["meta.card"] };
+}
 export const dynamic = "force-dynamic";
 
 export default async function CreditCardPage({

@@ -20,6 +20,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Dialog } from "@/components/ui/dialog";
+import { AmountValue, MoneyColorLegend } from "@/components/ui/amount-value";
 import { CategoryChart } from "@/components/charts/category-chart";
 import {
   CategoryEditToast,
@@ -28,7 +29,7 @@ import {
 } from "@/components/category-picker";
 import { ApiError, patchJson } from "@/lib/client";
 import { sanitizeDescription } from "@/lib/sanitizer";
-import { PAYMENT_METHOD_DESCRIPTIONS, paymentMethodLabel } from "@/lib/finance/payment-method";
+import { useI18n } from "@/lib/i18n/provider";
 import {
   buildReimbursementCsv,
   buildWorkExpensesSummary,
@@ -36,7 +37,7 @@ import {
   reimbursementCreditCandidates,
 } from "@/lib/finance/work-expenses";
 import type { Category, ReimbursementStatus, Transaction } from "@/lib/types";
-import { cn, formatBRL, formatDate, formatPercent } from "@/lib/utils";
+import { cn } from "@/lib/utils";
 
 type Override = {
   isReimbursable?: boolean;
@@ -73,6 +74,8 @@ export function WorkExpensesPanel({
   categories: Category[];
 }) {
   const router = useRouter();
+  const { t, locale, formatDate, formatCurrency, formatPercent, categoryName, paymentMethodLabel } =
+    useI18n();
   const categoryEdit = useCategoryQuickEdit({ transactions: periodTransactions });
   const [overrides, setOverrides] = React.useState<Record<string, Override>>({});
   const [pocket, setPocket] = React.useState(refundPocket);
@@ -131,7 +134,10 @@ export function WorkExpensesPanel({
     [applyOverrides, allTransactions],
   );
 
-  const summary = React.useMemo(() => buildWorkExpensesSummary(mergedPeriod), [mergedPeriod]);
+  const summary = React.useMemo(
+    () => buildWorkExpensesSummary(mergedPeriod, new Date(), locale),
+    [mergedPeriod, locale],
+  );
   const workTransactions = summary.transactions;
   const chartData = summary.byCategory.map((item) => ({
     name: item.name,
@@ -207,12 +213,10 @@ export function WorkExpensesPanel({
           reimbursementStatus: "RECEIVED",
         },
       }));
-      setNotice(`Recebimento de ${formatBRL(transaction.amount)} confirmado e creditado no cofre.`);
+      setNotice(t("work.receiptConfirmed", { value: formatCurrency(transaction.amount) }));
       router.refresh();
     } catch (err) {
-      setError(
-        err instanceof ApiError ? err.message : "Não foi possível confirmar o recebimento.",
-      );
+      setError(err instanceof ApiError ? err.message : t("work.receiptError"));
     } finally {
       setBusyId(null);
     }
@@ -238,10 +242,10 @@ export function WorkExpensesPanel({
           reimbursementStatus: "NONE",
         },
       }));
-      setNotice("Despesa reclassificada como Pessoal.");
+      setNotice(t("work.personalDone"));
       router.refresh();
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : "Não foi possível reclassificar a despesa.");
+      setError(err instanceof ApiError ? err.message : t("work.reclassifyError"));
     } finally {
       setBusyId(null);
     }
@@ -257,12 +261,12 @@ export function WorkExpensesPanel({
   );
 
   const downloadCsv = () => {
-    const csv = buildReimbursementCsv(selectedRowsForExport, { periodLabel });
+    const csv = buildReimbursementCsv(selectedRowsForExport, { periodLabel, locale });
     const blob = new Blob([`\uFEFF${csv}`], { type: "text/csv;charset=utf-8;" });
     const url = URL.createObjectURL(blob);
     const anchor = document.createElement("a");
     anchor.href = url;
-    anchor.download = `relatorio-reembolso-${periodLabel
+    anchor.download = `${t("work.csvFilePrefix")}-${periodLabel
       .normalize("NFD")
       .replace(/[\u0300-\u036f]/g, "")
       .replace(/[^a-zA-Z0-9]+/g, "-")
@@ -276,7 +280,7 @@ export function WorkExpensesPanel({
   const openPdfReport = () => {
     const win = window.open("", "_blank", "width=920,height=720");
     if (!win) {
-      setError("Permita janelas pop-up para gerar o relatório em PDF.");
+      setError(t("work.pdfPopups"));
       return;
     }
     const rowsHtml = selectedRowsForExport
@@ -284,46 +288,56 @@ export function WorkExpensesPanel({
         const method = paymentMethodForTransaction(transaction);
         const status =
           transaction.reimbursementStatus === "RECEIVED"
-            ? "Recebido"
+            ? t("reimbursementStatus.RECEIVED")
             : transaction.reimbursementStatus === "REJECTED"
-              ? "Rejeitado"
-              : "Pendente";
+              ? t("reimbursementStatus.REJECTED")
+              : t("reimbursementStatus.PENDING");
+        const category = transaction.category
+          ? categoryName(transaction.category)
+          : t("category.menu.none");
         return `<tr>
           <td>${escapeHtml(formatDate(transaction.occurredAt))}</td>
           <td>${escapeHtml(transaction.description)}</td>
-          <td>${escapeHtml(transaction.category?.name ?? "Sem categoria")}</td>
+          <td>${escapeHtml(category)}</td>
           <td>${escapeHtml(paymentMethodLabel(method))}</td>
           <td>${escapeHtml(status)}</td>
-          <td class="num">${escapeHtml(formatBRL(transaction.amount))}</td>
+          <td class="num out">− ${escapeHtml(formatCurrency(transaction.amount))}</td>
         </tr>`;
       })
       .join("");
-    const html = `<!doctype html><html lang="pt-BR"><head><meta charset="utf-8" />
-      <title>Relatório de Reembolso (anonimizado)</title>
+    const generatedAt = new Date().toLocaleString(locale === "en-US" ? "en-US" : "pt-BR");
+    const html = `<!doctype html><html lang="${locale === "en-US" ? "en" : "pt-BR"}"><head><meta charset="utf-8" />
+      <title>${escapeHtml(t("work.pdfTitle"))}</title>
       <style>
+        html, body { -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important; }
         body { font-family: Arial, Helvetica, sans-serif; margin: 32px; color: #0f172a; }
         h1 { font-size: 18px; margin: 0 0 4px; }
         p { font-size: 11px; color: #475569; margin: 4px 0; }
         table { width: 100%; border-collapse: collapse; margin-top: 16px; font-size: 11px; }
         th, td { border-bottom: 1px solid #e2e8f0; padding: 6px 8px; text-align: left; }
         th { background: #f1f5f9; text-transform: uppercase; font-size: 9px; letter-spacing: .04em; }
-        .num { text-align: right; white-space: nowrap; }
+        .num { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; font-weight: 600; }
         tfoot td { font-weight: bold; }
+        .in { color: #065f46; }
+        .out { color: #991b1b; }
+        .pend { color: #92400e; }
         .note { margin-top: 18px; font-size: 10px; color: #64748b; }
+        .legend { margin-top: 8px; font-size: 10px; color: #334155; }
       </style></head><body>
-      <h1>Relatório de Reembolso — Despesas de Trabalho</h1>
-      <p>Período: ${escapeHtml(periodLabel)} · Gerado em ${escapeHtml(new Date().toLocaleString("pt-BR"))}</p>
-      <p>Documento anonimizado para prestação de contas: sem nome, e-mail, CPF, conta ou identificadores pessoais.</p>
+      <h1>${escapeHtml(t("work.pdfTitle"))}</h1>
+      <p>${escapeHtml(t("work.pdfPeriod", { period: periodLabel, date: generatedAt }))}</p>
+      <p>${escapeHtml(t("work.pdfAnonymized"))}</p>
       <table>
-        <thead><tr><th>Data</th><th>Estabelecimento</th><th>Categoria</th><th>Forma de pagamento</th><th>Status</th><th class="num">Valor</th></tr></thead>
-        <tbody>${rowsHtml || '<tr><td colspan="6">Nenhuma despesa de trabalho no período.</td></tr>'}</tbody>
+        <thead><tr><th>${escapeHtml(t("common.date"))}</th><th>${escapeHtml(t("drilldown.merchant"))}</th><th>${escapeHtml(t("common.category"))}</th><th>${escapeHtml(t("drilldown.paymentMethod"))}</th><th>${escapeHtml(t("common.status"))}</th><th class="num">${escapeHtml(t("common.value"))}</th></tr></thead>
+        <tbody>${rowsHtml || `<tr><td colspan="6">${escapeHtml(t("work.pdfNone"))}</td></tr>`}</tbody>
         <tfoot>
-          <tr><td colspan="5">Total</td><td class="num">${escapeHtml(formatBRL(summary.total))}</td></tr>
-          <tr><td colspan="5">Pendente</td><td class="num">${escapeHtml(formatBRL(summary.pending))}</td></tr>
-          <tr><td colspan="5">Recebido</td><td class="num">${escapeHtml(formatBRL(summary.received))}</td></tr>
+          <tr><td colspan="5">${escapeHtml(t("common.total"))}</td><td class="num out">− ${escapeHtml(formatCurrency(summary.total))}</td></tr>
+          <tr><td colspan="5">${escapeHtml(t("reimbursementStatus.PENDING"))}</td><td class="num pend">${escapeHtml(formatCurrency(summary.pending))}</td></tr>
+          <tr><td colspan="5">${escapeHtml(t("reimbursementStatus.RECEIVED"))}</td><td class="num in">+ ${escapeHtml(formatCurrency(summary.received))}</td></tr>
         </tfoot>
       </table>
-      <p class="note">Relatório gerado localmente pelo Consultor Financeiro. Nenhum dado pessoal foi incluído.</p>
+      <p class="legend">${escapeHtml(t("refunds.pdfNote"))}</p>
+      <p class="note">${escapeHtml(t("work.pdfFooter"))}</p>
       </body></html>`;
     win.document.open();
     win.document.write(html);
@@ -348,7 +362,7 @@ export function WorkExpensesPanel({
     if (!selectedCredit) return;
     if (selectedExpenseIds.length === 0) return;
     if (selectedTotal > selectedCredit.available + 0.005) {
-      setError("O valor selecionado excede o crédito disponível.");
+      setError(t("work.exceedsCredit"));
       return;
     }
     setLinking(true);
@@ -376,27 +390,30 @@ export function WorkExpensesPanel({
         return next;
       });
       setNotice(
-        `Reembolso de ${formatBRL(selectedTotal)} vinculado ao crédito de ${formatBRL(
-          selectedCredit.credit.amount,
-        )} e creditado no cofre.`,
+        t("work.linkNotice", {
+          value: formatCurrency(selectedTotal),
+          credit: formatCurrency(selectedCredit.credit.amount),
+        }),
       );
       setLinkOpen(false);
       setSelectedExpenseIds([]);
       router.refresh();
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : "Não foi possível vincular o reembolso.");
+      setError(err instanceof ApiError ? err.message : t("work.linkError"));
     } finally {
       setLinking(false);
     }
   };
 
+  const displayPeriod = locale === "pt-BR" ? periodLabel.toLowerCase() : periodLabel;
+
   return (
     <div className="space-y-4" data-testid="work-expenses-panel">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
         <div>
-          <h2 className="text-xl font-semibold tracking-tight">Despesas de trabalho</h2>
+          <h2 className="text-xl font-semibold tracking-tight">{t("work.title")}</h2>
           <p className="mt-1 text-sm text-muted-foreground">
-            Gastos corporativos do período {periodLabel.toLowerCase()}, reembolsos e prestação de contas.
+            {t("work.periodSubtitle", { period: displayPeriod })}
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
@@ -408,7 +425,7 @@ export function WorkExpensesPanel({
             onClick={() => setExportOpen(true)}
             data-testid="work-export-button"
           >
-            <Download className="size-3.5" /> Exportar Relatório de Reembolso (CSV/PDF)
+            <Download className="size-3.5" /> {t("work.exportReport")}
           </Button>
           <Button
             type="button"
@@ -422,7 +439,7 @@ export function WorkExpensesPanel({
             }}
             data-testid="work-link-button"
           >
-            <Link2 className="size-3.5" /> Vincular Reembolso Recebido
+            <Link2 className="size-3.5" /> {t("work.linkReimbursement")}
           </Button>
         </div>
       </div>
@@ -433,40 +450,50 @@ export function WorkExpensesPanel({
       <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
         <Card className="p-4" data-testid="work-total">
           <div className="flex items-center gap-2 text-[10px] uppercase tracking-wider text-muted-foreground">
-            <BriefcaseBusiness className="size-3.5 text-primary" /> Total de despesas de trabalho
+            <BriefcaseBusiness className="size-3.5 text-primary" /> {t("work.totalLabel")}
           </div>
-          <p className="mt-1.5 text-xl font-semibold">{formatBRL(summary.total)}</p>
+          <AmountValue
+            value={summary.total}
+            transactionType="EXPENSE"
+            className="mt-1.5 text-xl"
+          />
           <p className="text-[10px] text-muted-foreground">
-            {summary.transactions.length} lançamento(s) no período
+            {t("work.countPeriod", { count: summary.transactions.length })}
           </p>
         </Card>
         <Card className="p-4" data-testid="work-pending">
           <div className="flex items-center gap-2 text-[10px] uppercase tracking-wider text-muted-foreground">
-            <HandCoins className="size-3.5 text-amber-500" /> A receber (pendentes)
+            <HandCoins className="size-3.5 text-amber-500" /> {t("work.pendingReceivable")}
           </div>
-          <p className="mt-1.5 text-xl font-semibold text-amber-600 dark:text-amber-400">
-            {formatBRL(summary.pending)}
+          <p className="mt-1.5 whitespace-nowrap text-xl font-semibold tabular-nums text-amber-700 dark:text-amber-300">
+            {formatCurrency(summary.pending)}
           </p>
-          <p className="text-[10px] text-muted-foreground">{summary.pendingCount} pendente(s)</p>
+          <p className="text-[10px] text-muted-foreground">
+            {t("work.pendingCount", { count: summary.pendingCount })}
+          </p>
         </Card>
         <Card className="p-4" data-testid="work-received">
           <div className="flex items-center gap-2 text-[10px] uppercase tracking-wider text-muted-foreground">
-            <PiggyBank className="size-3.5 text-emerald-500" /> Já reembolsado (cofre)
+            <PiggyBank className="size-3.5 text-emerald-600" /> {t("work.reimbursedPocket")}
           </div>
-          <p className="mt-1.5 text-xl font-semibold text-emerald-600 dark:text-emerald-400">
-            {formatBRL(summary.received)}
-          </p>
+          <AmountValue
+            value={summary.received}
+            transactionType="INCOME"
+            className="mt-1.5 text-xl"
+          />
           <p className="text-[10px] text-muted-foreground">
-            Cofre blindado: {formatBRL(pocket)}
+            {t("work.pocketValue", { value: formatCurrency(pocket) })}
           </p>
         </Card>
         <Card className="p-4" data-testid="work-share">
           <div className="flex items-center gap-2 text-[10px] uppercase tracking-wider text-muted-foreground">
-            <Percent className="size-3.5 text-sky-500" /> % sobre os gastos totais
+            <Percent className="size-3.5 text-sky-500" /> {t("work.shareExpenses")}
           </div>
-          <p className="mt-1.5 text-xl font-semibold">{formatPercent(summary.shareOfExpenses)}</p>
+          <p className="mt-1.5 text-xl font-semibold tabular-nums">
+            {formatPercent(summary.shareOfExpenses)}
+          </p>
           <p className="text-[10px] text-muted-foreground">
-            de {formatBRL(summary.totalExpensesInPeriod)} em gastos no período
+            {t("work.shareOfExpenses", { value: formatCurrency(summary.totalExpensesInPeriod) })}
           </p>
         </Card>
       </div>
@@ -475,8 +502,8 @@ export function WorkExpensesPanel({
         <Card>
           <CardHeader className="flex-row items-start justify-between space-y-0">
             <div>
-              <CardTitle className="text-base">Despesas de trabalho por categoria</CardTitle>
-              <CardDescription>Distribuição das despesas reembolsáveis no período</CardDescription>
+              <CardTitle className="text-base">{t("work.byCategoryTitle")}</CardTitle>
+              <CardDescription>{t("work.byCategoryDesc")}</CardDescription>
             </div>
             <Badge variant="outline">{periodLabel}</Badge>
           </CardHeader>
@@ -486,13 +513,13 @@ export function WorkExpensesPanel({
         </Card>
         <Card>
           <CardHeader className="pb-2">
-            <CardTitle className="text-base">Despesas de trabalho por forma de pagamento</CardTitle>
-            <CardDescription>Como os gastos corporativos foram pagos</CardDescription>
+            <CardTitle className="text-base">{t("work.byPaymentTitle")}</CardTitle>
+            <CardDescription>{t("work.byPaymentDesc")}</CardDescription>
           </CardHeader>
           <CardContent>
             {summary.byPaymentMethod.length === 0 ? (
               <p className="flex h-56 items-center justify-center text-sm text-muted-foreground">
-                Nenhuma despesa de trabalho no período.
+                {t("work.nonePeriod")}
               </p>
             ) : (
               <div className="space-y-3" data-testid="work-payment-methods">
@@ -503,8 +530,13 @@ export function WorkExpensesPanel({
                         <Wallet className="size-3 text-muted-foreground" />
                         {item.label}
                       </span>
-                      <span className="text-muted-foreground">
-                        {formatBRL(item.value)} · {formatPercent(item.share, 0)}
+                      <span className="inline-flex items-center gap-1 text-muted-foreground">
+                        <AmountValue
+                          value={item.value}
+                          transactionType="EXPENSE"
+                          className="text-[11px]"
+                        />
+                        · {formatPercent(item.share, 0)}
                       </span>
                     </div>
                     <div className="mt-1 h-2 overflow-hidden rounded-full bg-muted">
@@ -524,25 +556,26 @@ export function WorkExpensesPanel({
       <Card>
         <CardHeader className="flex-row items-start justify-between space-y-0">
           <div>
-            <CardTitle>Despesas de trabalho detalhadas</CardTitle>
-            <CardDescription>
-              Data, estabelecimento, categoria, forma de pagamento, escopo e status do reembolso.
-            </CardDescription>
+            <CardTitle>{t("work.detailedTitle")}</CardTitle>
+            <CardDescription>{t("work.detailedDesc")}</CardDescription>
           </div>
-          <Badge variant="outline">{workTransactions.length} lançamento(s)</Badge>
+          <Badge variant="outline">
+            {t("table.count", { count: workTransactions.length })}
+          </Badge>
         </CardHeader>
         <CardContent>
+          <MoneyColorLegend className="mb-2" testId="work-money-legend" />
           <div className="scroll-thin max-h-[520px] overflow-auto rounded-xl border">
             <table className="w-full min-w-[980px] text-left text-xs">
               <thead className="sticky top-0 bg-muted/90 backdrop-blur">
                 <tr className="text-[10px] uppercase tracking-wider text-muted-foreground">
-                  <th className="px-3 py-2.5 font-medium">Data</th>
-                  <th className="px-3 py-2.5 font-medium">Estabelecimento</th>
-                  <th className="px-3 py-2.5 font-medium">Categoria</th>
-                  <th className="px-3 py-2.5 font-medium">Forma de pagamento</th>
-                  <th className="px-3 py-2.5 font-medium">Profissional / Pessoal</th>
-                  <th className="px-3 py-2.5 font-medium">Status do reembolso</th>
-                  <th className="px-3 py-2.5 text-right font-medium">Valor</th>
+                  <th className="px-3 py-2.5 font-medium">{t("common.date")}</th>
+                  <th className="px-3 py-2.5 font-medium">{t("drilldown.merchant")}</th>
+                  <th className="px-3 py-2.5 font-medium">{t("common.category")}</th>
+                  <th className="px-3 py-2.5 font-medium">{t("drilldown.paymentMethod")}</th>
+                  <th className="px-3 py-2.5 font-medium">{t("work.scopeHeader")}</th>
+                  <th className="px-3 py-2.5 font-medium">{t("work.reimbursementStatus")}</th>
+                  <th className="px-3 py-2.5 text-right font-medium">{t("common.value")}</th>
                 </tr>
               </thead>
               <tbody>
@@ -572,7 +605,7 @@ export function WorkExpensesPanel({
                         />
                       </td>
                       <td className="whitespace-nowrap px-3 py-2.5">
-                        <Badge variant="outline" title={PAYMENT_METHOD_DESCRIPTIONS[method]}>
+                        <Badge variant="outline" title={paymentMethodLabel(method, { description: true })}>
                           {paymentMethodLabel(method)}
                         </Badge>
                       </td>
@@ -582,8 +615,8 @@ export function WorkExpensesPanel({
                           onClick={() => void toggleToPersonal(transaction)}
                           disabled={busy}
                           data-testid={`work-personal-toggle-${transaction.id}`}
-                          aria-label={`Marcar ${transaction.description} como Pessoal`}
-                          title="Clique para reclassificar como Pessoal"
+                          aria-label={t("work.togglePersonalAria", { description: transaction.description })}
+                          title={t("work.togglePersonalTitle")}
                           className="disabled:opacity-60"
                         >
                           <Badge variant="warning" className="cursor-pointer">
@@ -592,20 +625,20 @@ export function WorkExpensesPanel({
                             ) : (
                               <BriefcaseBusiness className="size-3" />
                             )}
-                            Profissional
+                            {t("work.professional")}
                           </Badge>
                         </button>
                       </td>
                       <td className="px-3 py-2.5">
                         {transaction.reimbursementStatus === "RECEIVED" ? (
                           <Badge variant="success">
-                            <Check className="size-3" /> Recebido
+                            <Check className="size-3" /> {t("reimbursementStatus.RECEIVED")}
                           </Badge>
                         ) : transaction.reimbursementStatus === "REJECTED" ? (
-                          <Badge variant="destructive">Rejeitado</Badge>
+                          <Badge variant="destructive">{t("reimbursementStatus.REJECTED")}</Badge>
                         ) : (
                           <div className="flex items-center gap-2">
-                            <Badge variant="warning">Pendente</Badge>
+                            <Badge variant="warning">{t("reimbursementStatus.PENDING")}</Badge>
                             <Button
                               type="button"
                               size="sm"
@@ -620,13 +653,17 @@ export function WorkExpensesPanel({
                               ) : (
                                 <Check className="size-3" />
                               )}
-                              Confirmar recebimento
+                              {t("work.confirmReceipt")}
                             </Button>
                           </div>
                         )}
                       </td>
-                      <td className="whitespace-nowrap px-3 py-2.5 text-right font-semibold">
-                        {formatBRL(transaction.amount)}
+                      <td className="whitespace-nowrap px-3 py-2.5 text-right">
+                        <AmountValue
+                          value={transaction.amount}
+                          transactionType="EXPENSE"
+                          className="justify-end text-xs"
+                        />
                       </td>
                     </tr>
                   );
@@ -634,8 +671,7 @@ export function WorkExpensesPanel({
                 {workTransactions.length === 0 ? (
                   <tr>
                     <td colSpan={7} className="px-3 py-10 text-center text-sm text-muted-foreground">
-                      Nenhuma despesa de trabalho no período selecionado. Marque lançamentos como
-                      Profissional no detalhamento de categorias ou importe um extrato/fatura.
+                      {t("work.emptyLong")}
                     </td>
                   </tr>
                 ) : null}
@@ -643,10 +679,14 @@ export function WorkExpensesPanel({
               <tfoot className="sticky bottom-0 bg-muted/95 backdrop-blur">
                 <tr className="border-t text-[11px]">
                   <td colSpan={6} className="px-3 py-2.5 font-medium">
-                    Total de despesas de trabalho no período
+                    {t("work.totalPeriodFooter")}
                   </td>
-                  <td className="px-3 py-2.5 text-right font-semibold">
-                    {formatBRL(summary.total)}
+                  <td className="px-3 py-2.5 text-right" data-testid="work-total-footer">
+                    <AmountValue
+                      value={summary.total}
+                      transactionType="EXPENSE"
+                      className="justify-end text-xs"
+                    />
                   </td>
                 </tr>
               </tfoot>
@@ -658,41 +698,51 @@ export function WorkExpensesPanel({
       <Dialog
         open={exportOpen}
         onOpenChange={setExportOpen}
-        title="Exportar Relatório de Reembolso (CSV/PDF)"
-        description="Documento anonimizado para prestação de contas na empresa — sem nome, e-mail, CPF, conta ou identificadores pessoais."
+        title={t("work.exportReport")}
+        description={t("work.exportDialogDesc")}
       >
         <div className="space-y-4">
           <div className="grid gap-2 sm:grid-cols-3">
             <div className="rounded-xl border bg-muted/20 p-3">
               <p className="text-[10px] uppercase tracking-wider text-muted-foreground">
-                Lançamentos
+                {t("work.entries")}
               </p>
               <p className="mt-1 text-sm font-semibold">{workTransactions.length}</p>
             </div>
             <div className="rounded-xl border bg-muted/20 p-3">
-              <p className="text-[10px] uppercase tracking-wider text-muted-foreground">Total</p>
-              <p className="mt-1 text-sm font-semibold">{formatBRL(summary.total)}</p>
+              <p className="text-[10px] uppercase tracking-wider text-muted-foreground">
+                {t("common.total")}
+              </p>
+              <AmountValue
+                value={summary.total}
+                transactionType="EXPENSE"
+                className="mt-1 text-sm"
+              />
             </div>
             <div className="rounded-xl border bg-muted/20 p-3">
               <p className="text-[10px] uppercase tracking-wider text-muted-foreground">
-                Pendente / Recebido
+                {t("work.pendingSlashReceived")}
               </p>
-              <p className="mt-1 text-sm font-semibold">
-                {formatBRL(summary.pending)} / {formatBRL(summary.received)}
+              <p className="mt-1 text-sm font-semibold tabular-nums">
+                <span className="text-amber-700 dark:text-amber-300">
+                  {formatCurrency(summary.pending)}
+                </span>{" "}
+                /{" "}
+                <span className="text-emerald-700 dark:text-emerald-300">
+                  {formatCurrency(summary.received)}
+                </span>
               </p>
             </div>
           </div>
           <p className="text-[11px] leading-relaxed text-muted-foreground">
-            Período: <strong>{periodLabel}</strong>. O CSV inclui as mesmas colunas da tabela; o PDF
-            abre uma versão para impressão/salvar como PDF. Nenhum dado pessoal do titular ou da
-            conta é incluído.
+            {t("work.exportDialogNote", { period: periodLabel })}
           </p>
           <div className="flex flex-wrap justify-end gap-2">
             <Button type="button" variant="outline" onClick={downloadCsv} data-testid="work-download-csv">
-              <Download className="size-4" /> Baixar CSV
+              <Download className="size-4" /> {t("work.downloadCsv")}
             </Button>
             <Button type="button" onClick={openPdfReport} data-testid="work-download-pdf">
-              <FileText className="size-4" /> Gerar PDF
+              <FileText className="size-4" /> {t("work.generatePdf")}
             </Button>
           </div>
         </div>
@@ -701,20 +751,19 @@ export function WorkExpensesPanel({
       <Dialog
         open={linkOpen}
         onOpenChange={setLinkOpen}
-        title="Vincular Reembolso Recebido"
-        description="Dê baixa em despesas pendentes usando créditos do empregador identificados no extrato."
+        title={t("work.linkReimbursement")}
+        description={t("work.linkDialogDesc")}
         className="sm:max-w-2xl"
       >
         <div className="space-y-4">
           {error ? <Alert variant="destructive">{error}</Alert> : null}
           <div>
             <p className="mb-1.5 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
-              1. Crédito recebido no extrato
+              {t("work.step1")}
             </p>
             {creditsWithAvailability.length === 0 ? (
               <p className="rounded-xl border bg-muted/20 p-3 text-[11px] text-muted-foreground">
-                Nenhum crédito de reembolso disponível. Importe o extrato bancário para identificar
-                créditos do empregador (Pix/TED) que não sejam folha de pagamento.
+                {t("work.noCredits")}
               </p>
             ) : (
               <div className="scroll-thin max-h-[180px] space-y-1.5 overflow-auto rounded-xl border p-2">
@@ -740,12 +789,19 @@ export function WorkExpensesPanel({
                       <span>
                         <span className="block font-medium">{credit.description}</span>
                         <span className="text-[10px] text-muted-foreground">
-                          {formatDate(credit.occurredAt)} · disponível {formatBRL(available)} de{" "}
-                          {formatBRL(credit.amount)}
+                          {t("work.availableOf", {
+                            date: formatDate(credit.occurredAt),
+                            available: formatCurrency(available),
+                            total: formatCurrency(credit.amount),
+                          })}
                         </span>
                       </span>
                     </span>
-                    <span className="font-semibold">{formatBRL(credit.amount)}</span>
+                    <AmountValue
+                      value={credit.amount}
+                      transactionType="INCOME"
+                      className="text-[11px]"
+                    />
                   </label>
                 ))}
               </div>
@@ -754,11 +810,11 @@ export function WorkExpensesPanel({
 
           <div>
             <p className="mb-1.5 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
-              2. Despesas pendentes para dar baixa
+              {t("work.step2")}
             </p>
             {pendingWork.length === 0 ? (
               <p className="rounded-xl border bg-muted/20 p-3 text-[11px] text-muted-foreground">
-                Nenhuma despesa de trabalho pendente no período.
+                {t("work.noPending")}
               </p>
             ) : (
               <div className="scroll-thin max-h-[200px] space-y-1.5 overflow-auto rounded-xl border p-2">
@@ -784,11 +840,17 @@ export function WorkExpensesPanel({
                           <span className="block font-medium">{transaction.description}</span>
                           <span className="text-[10px] text-muted-foreground">
                             {formatDate(transaction.occurredAt)} ·{" "}
-                            {transaction.category?.name ?? "Sem categoria"}
+                            {transaction.category
+                              ? categoryName(transaction.category)
+                              : t("category.menu.none")}
                           </span>
                         </span>
                       </span>
-                      <span className="font-semibold">{formatBRL(transaction.amount)}</span>
+                      <AmountValue
+                        value={transaction.amount}
+                        transactionType="EXPENSE"
+                        className="text-[11px]"
+                      />
                     </label>
                   );
                 })}
@@ -797,26 +859,33 @@ export function WorkExpensesPanel({
           </div>
 
           <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border bg-muted/20 px-3 py-2 text-[11px]">
-            <span className="text-muted-foreground">
-              Selecionado: <strong className="text-foreground">{formatBRL(selectedTotal)}</strong>
+            <span className="inline-flex flex-wrap items-center gap-1 text-muted-foreground">
+              {t("work.selected")}{" "}
+              <AmountValue
+                value={selectedTotal}
+                transactionType="EXPENSE"
+                className="text-[11px]"
+              />
               {selectedCredit ? (
                 <>
                   {" "}
-                  · Crédito disponível:{" "}
-                  <strong className="text-foreground">{formatBRL(selectedCredit.available)}</strong>
+                  · {t("work.creditAvailable")}{" "}
+                  <AmountValue
+                    value={selectedCredit.available}
+                    transactionType="INCOME"
+                    className="text-[11px]"
+                  />
                 </>
               ) : null}
             </span>
             {selectedCredit && selectedTotal > selectedCredit.available + 0.005 ? (
-              <span className="text-red-600 dark:text-red-400">
-                O valor selecionado excede o crédito disponível.
-              </span>
+              <span className="text-red-600 dark:text-red-400">{t("work.exceedsCredit")}</span>
             ) : null}
           </div>
 
           <div className="flex justify-end gap-2">
             <Button type="button" variant="ghost" onClick={() => setLinkOpen(false)}>
-              Cancelar
+              {t("common.cancel")}
             </Button>
             <Button
               type="button"
@@ -834,7 +903,7 @@ export function WorkExpensesPanel({
               ) : (
                 <RefreshCw className="size-4" />
               )}
-              Vincular e confirmar recebimento
+              {t("work.linkConfirm")}
             </Button>
           </div>
         </div>

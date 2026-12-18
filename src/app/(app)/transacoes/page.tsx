@@ -7,11 +7,16 @@ import {
   getCategoryTransactionCounts,
   getTransactions,
 } from "@/lib/repository";
+import { getServerLocale } from "@/lib/i18n/server";
+import { getMessages } from "@/lib/i18n/messages";
 import { cn } from "@/lib/utils";
 import { CategoriesManager } from "./categories-manager";
 import { TransactionsManager } from "./transactions-manager";
 
-export const metadata: Metadata = { title: "Lançamentos" };
+export async function generateMetadata(): Promise<Metadata> {
+  const locale = await getServerLocale();
+  return { title: getMessages(locale)["meta.transactions"] };
+}
 export const dynamic = "force-dynamic";
 
 export default async function TransactionsPage({
@@ -21,6 +26,9 @@ export default async function TransactionsPage({
 }) {
   const user = await getAuthenticatedUser();
   if (!user) redirect("/login");
+
+  const locale = await getServerLocale();
+  const messages = getMessages(locale);
 
   const [transactions, categories, categoryCounts, params] = await Promise.all([
     getTransactions(user.id, { limit: 500 }),
@@ -34,7 +42,7 @@ export default async function TransactionsPage({
   return (
     <div className="space-y-4">
       <nav
-        aria-label="Navegação de lançamentos"
+        aria-label={messages["transactions.navAria"]}
         className="inline-flex rounded-lg border bg-card p-0.5"
       >
         <Link
@@ -47,7 +55,7 @@ export default async function TransactionsPage({
               : "text-muted-foreground hover:text-foreground",
           )}
         >
-          Lançamentos
+          {messages["transactions.tab.transactions"]}
         </Link>
         <Link
           href="/transacoes?tab=categorias"
@@ -59,7 +67,7 @@ export default async function TransactionsPage({
               : "text-muted-foreground hover:text-foreground",
           )}
         >
-          Categorias
+          {messages["transactions.tab.categories"]}
         </Link>
       </nav>
 

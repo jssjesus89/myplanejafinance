@@ -14,6 +14,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Progress } from "@/components/ui/progress";
+import { AmountValue, MoneyColorLegend } from "@/components/ui/amount-value";
 import { CategoryChart } from "@/components/charts/category-chart";
 import { CardStatementsChart } from "@/components/charts/card-statements-chart";
 import {
@@ -21,13 +22,15 @@ import {
   CategoryMenu,
   useCategoryQuickEdit,
 } from "@/components/category-picker";
-import { monthFullLabel } from "@/lib/finance/history";
+import { useI18n } from "@/lib/i18n/provider";
+import { monthFullLabelForLocale } from "@/lib/i18n";
+import type { Locale } from "@/lib/i18n/config";
 import type { Category, CreditCardStatement, Transaction } from "@/lib/types";
-import { cn, formatBRL, formatDate, formatPercent } from "@/lib/utils";
+import { cn } from "@/lib/utils";
 
-function statementLabel(statement: CreditCardStatement) {
+function statementLabel(statement: CreditCardStatement, locale: Locale) {
   const [year, month] = statement.referenceMonth.split("-").map(Number);
-  return new Intl.DateTimeFormat("pt-BR", { month: "short", year: "2-digit" }).format(
+  return new Intl.DateTimeFormat(locale, { month: "short", year: "2-digit" }).format(
     new Date(year, month - 1, 1, 12),
   );
 }
@@ -48,6 +51,7 @@ export function CreditCardPanel({
   periodMonth?: string | null;
 }) {
   const router = useRouter();
+  const { t, locale, formatDate, formatPercent, categoryName } = useI18n();
   const quickEdit = useCategoryQuickEdit({ transactions });
   const mergedTransactions = quickEdit.merged;
 
@@ -62,16 +66,17 @@ export function CreditCardPanel({
             </span>
             <div>
               <p className="font-semibold" data-testid="card-empty-title">
-                {periodMonth ? `Nenhuma fatura em ${monthFullLabel(periodMonth)}` : "Nenhuma fatura importada"}
+                {periodMonth
+                  ? t("card.emptyTitleMonth", { month: monthFullLabelForLocale(periodMonth, locale) })
+                  : t("card.emptyTitle")}
               </p>
               <p className="mt-1 text-sm text-muted-foreground" data-testid="card-empty-message">
-                {emptyMessage ??
-                  "Importe uma fatura de cartão de crédito para ver ciclo, limites, categorias e compras."}
+                {emptyMessage ?? t("card.emptyMessage")}
               </p>
             </div>
             <Button asChild>
               <Link href="/importar">
-                Importar fatura <ReceiptText className="size-4" />
+                {t("card.import")} <ReceiptText className="size-4" />
               </Link>
             </Button>
           </CardContent>
@@ -82,7 +87,7 @@ export function CreditCardPanel({
 
   const categoryMap = new Map<string, { name: string; value: number; color: string }>();
   for (const transaction of mergedTransactions) {
-    const name = transaction.category?.name ?? "Sem categoria";
+    const name = transaction.category ? categoryName(transaction.category) : t("category.menu.none");
     const current = categoryMap.get(name) ?? {
       name,
       value: 0,
@@ -99,9 +104,10 @@ export function CreditCardPanel({
   const limitAvailable =
     selected.creditLimitAvailable ?? Math.max(0, limitTotal - limitUsed);
   const limitUsage = limitTotal > 0 ? Math.min(100, (limitUsed / limitTotal) * 100) : 0;
+  const selectedLabel = statementLabel(selected, locale);
 
   const history = [...statements].reverse().map((statement) => ({
-    label: statementLabel(statement),
+    label: statementLabel(statement, locale),
     totalInvoiceAmount: statement.totalInvoiceAmount,
     totalPurchasesAmount: statement.totalPurchasesAmount,
   }));
@@ -113,7 +119,7 @@ export function CreditCardPanel({
       <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
         <div className="flex flex-wrap items-center gap-2">
           <span className="text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
-            Faturas
+            {t("card.invoices")}
           </span>
           {statements.map((statement) => (
             <button
@@ -127,7 +133,7 @@ export function CreditCardPanel({
                   : "border-border text-muted-foreground hover:border-primary/40",
               )}
             >
-              {statementLabel(statement)}
+              {statementLabel(statement, locale)}
             </button>
           ))}
         </div>
@@ -139,7 +145,7 @@ export function CreditCardPanel({
             disabled={!statements[0] || statements[0].id === selected.id}
             onClick={() => statements[0] && router.push(`/cartao?statement=${statements[0].id}`)}
           >
-            Fatura atual
+            {t("card.currentInvoice")}
           </Button>
           <Button
             type="button"
@@ -148,51 +154,66 @@ export function CreditCardPanel({
             disabled={!statements[1]}
             onClick={() => statements[1] && router.push(`/cartao?statement=${statements[1].id}`)}
           >
-            Fatura anterior
+            {t("card.previousInvoice")}
           </Button>
         </div>
       </div>
 
+      <MoneyColorLegend testId="card-money-legend" />
+
       <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
         <Card className="p-4">
           <div className="flex items-center gap-2 text-[10px] uppercase tracking-wider text-muted-foreground">
-            <ReceiptText className="size-3.5 text-primary" /> Valor total da fatura
+            <ReceiptText className="size-3.5 text-primary" /> {t("card.totalInvoice")}
           </div>
-          <p className="mt-1.5 text-lg font-semibold">{formatBRL(selected.totalInvoiceAmount)}</p>
-          <p className="text-[10px] text-muted-foreground">
-            compras {formatBRL(selected.totalPurchasesAmount)} · encargos{" "}
-            {formatBRL(selected.chargesAmount)}
+          <AmountValue
+            value={selected.totalInvoiceAmount}
+            transactionType="EXPENSE"
+            className="mt-1.5 text-lg"
+          />
+          <p className="mt-0.5 flex flex-wrap items-center gap-1 text-[10px] text-muted-foreground">
+            {t("card.purchases")}{" "}
+            <AmountValue value={selected.totalPurchasesAmount} transactionType="EXPENSE" className="text-[10px]" />
+            · {t("card.chargesLabel")}{" "}
+            <AmountValue value={selected.chargesAmount} transactionType="EXPENSE" className="text-[10px]" />
           </p>
         </Card>
         <Card className="p-4">
           <div className="flex items-center gap-2 text-[10px] uppercase tracking-wider text-muted-foreground">
-            <Wallet className="size-3.5 text-amber-500" /> Limite usado
+            <Wallet className="size-3.5 text-amber-500" /> {t("card.limitUsed")}
           </div>
-          <p className="mt-1.5 text-lg font-semibold">{formatBRL(limitUsed)}</p>
+          <AmountValue value={limitUsed} mode="debt" className="mt-1.5 text-lg" />
           <Progress value={limitUsage} className="mt-2 h-1.5" indicatorClassName="bg-amber-500" />
-          <p className="mt-1 text-[10px] text-muted-foreground">{formatPercent(limitUsage / 100)} do limite</p>
-        </Card>
-        <Card className="p-4">
-          <div className="flex items-center gap-2 text-[10px] uppercase tracking-wider text-muted-foreground">
-            <ShieldCheck className="size-3.5 text-emerald-500" /> Limite disponível
-          </div>
-          <p className="mt-1.5 text-lg font-semibold text-emerald-600 dark:text-emerald-400">
-            {formatBRL(limitAvailable)}
+          <p className="mt-1 text-[10px] text-muted-foreground">
+            {t("card.limitUsedPercent", { percent: formatPercent(limitUsage / 100) })}
           </p>
-          <p className="text-[10px] text-muted-foreground">de {formatBRL(limitTotal)} totais</p>
         </Card>
         <Card className="p-4">
           <div className="flex items-center gap-2 text-[10px] uppercase tracking-wider text-muted-foreground">
-            <CalendarRange className="size-3.5 text-sky-500" /> Datas do ciclo
+            <ShieldCheck className="size-3.5 text-emerald-600" /> {t("card.limitAvailable")}
+          </div>
+          <AmountValue value={limitAvailable} mode="signed" className="mt-1.5 text-lg" />
+          <p className="text-[10px] text-muted-foreground">
+            {t("card.limitOf", {
+              value: new Intl.NumberFormat(locale, { style: "currency", currency: "BRL" }).format(limitTotal),
+            })}
+          </p>
+        </Card>
+        <Card className="p-4">
+          <div className="flex items-center gap-2 text-[10px] uppercase tracking-wider text-muted-foreground">
+            <CalendarRange className="size-3.5 text-sky-500" /> {t("card.cycleDates")}
           </div>
           <p className="mt-1 text-[11px] text-muted-foreground">
-            Abertura <strong className="text-foreground">{formatDate(selected.openingDate)}</strong>
+            {t("card.opening")}{" "}
+            <strong className="text-foreground">{formatDate(selected.openingDate)}</strong>
           </p>
           <p className="text-[11px] text-muted-foreground">
-            Fechamento <strong className="text-foreground">{formatDate(selected.closingDate)}</strong>
+            {t("card.closing")}{" "}
+            <strong className="text-foreground">{formatDate(selected.closingDate)}</strong>
           </p>
           <p className="text-[11px] text-muted-foreground">
-            Vencimento <strong className="text-foreground">{formatDate(selected.dueDate)}</strong>
+            {t("card.due")}{" "}
+            <strong className="text-foreground">{formatDate(selected.dueDate)}</strong>
           </p>
         </Card>
       </div>
@@ -200,8 +221,8 @@ export function CreditCardPanel({
       <div className="grid gap-4 lg:grid-cols-[1fr_1fr]">
         <Card>
           <CardHeader className="pb-2">
-            <CardTitle className="text-base">Totais por categoria</CardTitle>
-            <CardDescription>Compras do ciclo {statementLabel(selected)}</CardDescription>
+            <CardTitle className="text-base">{t("card.byCategory")}</CardTitle>
+            <CardDescription>{t("card.byCategoryDesc", { period: selectedLabel })}</CardDescription>
           </CardHeader>
           <CardContent>
             <CategoryChart data={categorySlices} />
@@ -219,8 +240,8 @@ export function CreditCardPanel({
                       />
                       {category.name}
                     </span>
-                    <span className="font-medium">
-                      {formatBRL(category.value)}{" "}
+                    <span className="inline-flex items-center gap-1">
+                      <AmountValue value={category.value} transactionType="EXPENSE" className="text-[11px]" />
                       <span className="text-muted-foreground">
                         ({categoryBase > 0 ? formatPercent(category.value / categoryBase, 0) : "0%"})
                       </span>
@@ -234,8 +255,8 @@ export function CreditCardPanel({
 
         <Card>
           <CardHeader className="pb-2">
-            <CardTitle className="text-base">Evolução das últimas faturas</CardTitle>
-            <CardDescription>Total da fatura x compras (até 6 ciclos)</CardDescription>
+            <CardTitle className="text-base">{t("card.history")}</CardTitle>
+            <CardDescription>{t("card.historyDesc")}</CardDescription>
           </CardHeader>
           <CardContent>
             <CardStatementsChart data={history} />
@@ -246,26 +267,27 @@ export function CreditCardPanel({
       <Card>
         <CardHeader className="flex-row items-start justify-between space-y-0">
           <div>
-            <CardTitle>Compras detalhadas</CardTitle>
+            <CardTitle>{t("card.detailedTitle")}</CardTitle>
             <CardDescription>
-              {formatDate(selected.openingDate)} a {formatDate(selected.closingDate)} ·{" "}
-              {mergedTransactions.length} compra(s)
+              {formatDate(selected.openingDate)} — {formatDate(selected.closingDate)} ·{" "}
+              {t("card.purchasesCount", { count: mergedTransactions.length })}
             </CardDescription>
           </div>
-          <Badge variant="outline">{statementLabel(selected)}</Badge>
+          <Badge variant="outline">{selectedLabel}</Badge>
         </CardHeader>
         <CardContent>
+          <MoneyColorLegend className="mb-2" testId="card-detail-money-legend" />
           <div className="scroll-thin max-h-[560px] overflow-auto rounded-xl border">
             <table className="w-full min-w-[900px] text-left text-xs">
               <thead className="sticky top-0 bg-muted/90 backdrop-blur">
                 <tr className="text-[10px] uppercase tracking-wider text-muted-foreground">
-                  <th className="px-3 py-2.5 font-medium">Data</th>
-                  <th className="px-3 py-2.5 font-medium">Estabelecimento</th>
-                  <th className="px-3 py-2.5 font-medium">Cidade</th>
-                  <th className="px-3 py-2.5 font-medium">Parcela</th>
-                  <th className="px-3 py-2.5 font-medium">Categoria</th>
-                  <th className="px-3 py-2.5 font-medium">Reembolso</th>
-                  <th className="px-3 py-2.5 text-right font-medium">Valor</th>
+                  <th className="px-3 py-2.5 font-medium">{t("common.date")}</th>
+                  <th className="px-3 py-2.5 font-medium">{t("drilldown.merchant")}</th>
+                  <th className="px-3 py-2.5 font-medium">{t("card.city")}</th>
+                  <th className="px-3 py-2.5 font-medium">{t("card.installment")}</th>
+                  <th className="px-3 py-2.5 font-medium">{t("common.category")}</th>
+                  <th className="px-3 py-2.5 font-medium">{t("card.reimbursement")}</th>
+                  <th className="px-3 py-2.5 text-right font-medium">{t("common.value")}</th>
                 </tr>
               </thead>
               <tbody>
@@ -283,7 +305,7 @@ export function CreditCardPanel({
                     <td className="whitespace-nowrap px-3 py-2.5 text-muted-foreground">
                       {transaction.installmentTotal
                         ? `${transaction.installmentCurrent ?? 1}/${transaction.installmentTotal}`
-                        : "À vista"}
+                        : t("card.cash")}
                     </td>
                     <td className="whitespace-nowrap px-3 py-2.5">
                       <CategoryMenu
@@ -297,21 +319,27 @@ export function CreditCardPanel({
                     <td className="px-3 py-2.5">
                       {transaction.isReimbursable ? (
                         <Badge variant="warning" className="text-[9px]">
-                          {transaction.reimbursementStatus === "PENDING" ? "pendente" : "recebido"}
+                          {transaction.reimbursementStatus === "PENDING"
+                            ? t("table.reimbursementPending")
+                            : t("table.reimbursementReceived")}
                         </Badge>
                       ) : (
                         <span className="text-[10px] text-muted-foreground">—</span>
                       )}
                     </td>
-                    <td className="whitespace-nowrap px-3 py-2.5 text-right font-semibold">
-                      {formatBRL(transaction.amount)}
+                    <td className="whitespace-nowrap px-3 py-2.5 text-right">
+                      <AmountValue
+                        value={transaction.amount}
+                        transactionType={transaction.type}
+                        className="justify-end text-xs"
+                      />
                     </td>
                   </tr>
                 ))}
                 {mergedTransactions.length === 0 ? (
                   <tr>
                     <td colSpan={7} className="px-3 py-10 text-center text-muted-foreground">
-                      Nenhuma compra vinculada a esta fatura.
+                      {t("card.noPurchasesLinked")}
                     </td>
                   </tr>
                 ) : null}
@@ -319,18 +347,29 @@ export function CreditCardPanel({
               <tfoot className="sticky bottom-0 bg-muted/95 backdrop-blur">
                 <tr className="border-t text-[11px]">
                   <td colSpan={6} className="px-3 py-2.5 font-medium">
-                    Total das compras da fatura
+                    {t("card.totalPurchasesShort")}
                   </td>
-                  <td className="px-3 py-2.5 text-right font-semibold">
-                    {formatBRL(purchasesTotal || selected.totalPurchasesAmount)}
+                  <td className="px-3 py-2.5 text-right">
+                    <AmountValue
+                      value={purchasesTotal || selected.totalPurchasesAmount}
+                      transactionType="EXPENSE"
+                      className="justify-end text-xs"
+                      testId="card-total-purchases"
+                    />
                   </td>
                 </tr>
               </tfoot>
             </table>
           </div>
           <p className="mt-2 text-[10px] text-muted-foreground">
-            Encargos de {formatBRL(selected.chargesAmount)} completam o total de{" "}
-            {formatBRL(selected.totalInvoiceAmount)}.
+            {t("card.totalChargesNote", {
+              charges: new Intl.NumberFormat(locale, { style: "currency", currency: "BRL" }).format(
+                selected.chargesAmount,
+              ),
+              total: new Intl.NumberFormat(locale, { style: "currency", currency: "BRL" }).format(
+                selected.totalInvoiceAmount,
+              ),
+            })}
           </p>
         </CardContent>
       </Card>
@@ -349,28 +388,27 @@ export function CreditCardPanel({
 }
 
 function Header() {
+  const { t } = useI18n();
   return (
     <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
       <div>
         <div className="flex flex-wrap items-center gap-2">
-          <h1 className="text-2xl font-semibold tracking-tight sm:text-3xl">Cartão de crédito</h1>
+          <h1 className="text-2xl font-semibold tracking-tight sm:text-3xl">{t("card.title")}</h1>
           <Badge variant="success" className="gap-1">
-            <CreditCard className="size-3" /> ciclo da fatura
+            <CreditCard className="size-3" /> {t("card.invoiceBadge")}
           </Badge>
         </div>
-        <p className="mt-1 max-w-2xl text-sm text-muted-foreground">
-          Fatura, limites, ciclo, categorias e compras detalhadas do cartão.
-        </p>
+        <p className="mt-1 max-w-2xl text-sm text-muted-foreground">{t("card.subtitle")}</p>
       </div>
       <div className="flex gap-2">
         <Button asChild variant="outline">
           <Link href="/dashboard">
-            <ArrowLeft className="size-4" /> Dashboard da conta
+            <ArrowLeft className="size-4" /> {t("card.backToAccount")}
           </Link>
         </Button>
         <Button asChild>
           <Link href="/importar">
-            <ReceiptText className="size-4" /> Importar fatura
+            <ReceiptText className="size-4" /> {t("card.import")}
           </Link>
         </Button>
       </div>

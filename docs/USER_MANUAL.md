@@ -26,6 +26,7 @@
 17. [Holerite e descontos trabalhistas](#17-holerite-e-descontos-trabalhistas)
 18. [Detalhamento de gastos por categoria](#18-detalhamento-de-gastos-por-categoria)
 19. [Despesas de trabalho e prestação de contas](#19-despesas-de-trabalho-e-prestação-de-contas)
+20. [Idioma e cores semânticas](#20-idioma-e-cores-semânticas)
 
 ---
 
@@ -1012,6 +1013,66 @@ filtros de período superiores.
   CPF, conta ou identificadores pessoais) para prestação de contas na empresa: baixe o CSV ou gere a
   versão PDF para impressão/salvar como PDF. O relatório inclui data, estabelecimento, categoria,
   forma de pagamento, status, valor e totalizadores (Total, Pendente, Recebido).
+
+---
+
+## 20. Idioma e cores semânticas
+
+### 20.1 Alternar entre Português e English
+
+O aplicativo suporta **Português (`pt-BR`, padrão)** e **Inglês (`en-US`)** sem alterar as URLs.
+O seletor **PT | EN** fica disponível:
+
+- no **cabeçalho principal** da aplicação (ao lado do alternador de tema);
+- nas **telas de autenticação** (`/login`, `/cadastro`, `/recuperar-senha`, `/renovar-senha`);
+- em **Configurações → Idioma da interface** (`/configuracoes`);
+- na página inicial pública.
+
+Ao trocar o idioma:
+
+- A interface, navegação, formulários, mensagens de erro, tooltips, gráficos, datas,
+  `aria-label`, relatórios exportáveis, metadados e o atributo `<html lang>` são atualizados
+  imediatamente, preservando filtros ativos (`?month=AAAA-MM`, `?view=card|work|payslip`) e a sessão.
+- A preferência é gravada no cookie `cf_locale` (`SameSite=Strict`, `Secure` em produção, validade de
+  1 ano) e, para usuários autenticados, persistida no campo `User.locale` via
+  `PATCH /api/account/locale`. Ao entrar novamente, o idioma salvo na conta é aplicado.
+- **A moeda contábil continua sendo BRL (R$)**. Trocar para inglês adapta apenas a formatação
+  `Intl` (separadores e datas): `R$ 2.501,66` passa a ser exibido como `R$ 2,501.66`. Nenhum valor é
+  convertido para USD.
+- As **13 categorias padrão** são traduzidas apenas na exibição (pelo `slug`). Categorias
+  personalizadas mantêm exatamente o nome escolhido pelo usuário, e o banco continua armazenando os
+  nomes originais — a deduplicação, as regras de comerciante e as palavras-chave não são afetadas.
+- Em `/manual`, o conteúdo em inglês é renderizado a partir de `docs/USER_MANUAL.en.md`; em
+  português, de `docs/USER_MANUAL.md`.
+
+### 20.2 Significado das cores dos valores
+
+Todos os valores monetários seguem uma convenção semântica única em dashboards, tabelas, gráficos,
+impressão/PDF e relatórios:
+
+| Cor | Tom (`data-amount-tone`) | Significado | Exemplos |
+| --- | --- | --- | --- |
+| **Verde** | `in` (sinal `+`) | Entrada, receita ou valor positivo favorável | `INCOME`, `EARNING`, saldo positivo, fluxo livre positivo, reembolso recebido, economia de juros |
+| **Vermelho** | `out` (sinal `−`) | Saída, débito, despesa, dívida ativa ou valor negativo | `EXPENSE`, `DEDUCTION`, cheque especial usado, fatura do cartão, saldo devedor, juros/IOF |
+| **Azul** | `transfer` (sinal `⇄`) | Transferência ou compensação neutra (não soma em receitas nem despesas) | `TRANSFER`, pagamento de fatura conciliado, adiantamento quinzenal compensado, TED/Pix salarial conciliado |
+| **Cinza/slate** | `neutral` (sem sinal) | Valor zerado (`R$ 0,00` / `R$ 0.00`) ou indicador estritamente informativo | `PayslipItemKind.INFO`, bases de INSS/IR, FGTS depositado, limites e valores de referência |
+| **Âmbar** | status | Alerta, transição, pendência ou provisoriedade | `Atenção`/`Attention` na Evolução mensal, `Pendente`/`Pending` em reembolsos, `Provisório`/`Provisional` em holerites |
+
+- Cada valor exibe também um **sinal explícito** (`+`, `−` ou `⇄`) e um `aria-label` traduzido
+  (por exemplo, `Entrada de R$ 2.501,66` / `Income of R$ 2,501.66`), garantindo acessibilidade para
+  pessoas com daltonismo e contraste legível em impressão preto e branco.
+- As tabelas financeiras principais trazem a micro-legenda **Entrada / Positivo · Saída / Débito /
+  Negativo · Transferência neutra · Zerado / Informativo · Atenção / Pendente / Provisório**
+  (`Income / Positive · Expense / Debit / Negative · Neutral transfer · Zero / Informative ·
+  Attention / Pending / Provisional`).
+- **Exceção preservada:** os badges de categoria e as fatias do gráfico de rosca *Gastos por
+  categoria* / *Spending by category* mantêm a cor personalizada de cada categoria (`Category.color`).
+  Apenas os valores monetários, sinais, setas e badges de tipo seguem verde/vermelho/azul.
+- Em relatórios PDF e no Parecer, `print-color-adjust: exact` preserva as cores na impressão, e os
+  sinais `+`, `−` e `⇄` mantêm a leitura em preto e branco.
+- O contraste mínimo é **WCAG AA (≥ 4,5:1)** em tema claro e escuro; tons como `emerald-500` não são
+  usados como cor de texto sobre fundo branco (o token usa `emerald-700`/`rose-700`/`blue-700` no
+  claro e `emerald-400`/`rose-400`/`blue-400` no escuro).
 
 ---
 

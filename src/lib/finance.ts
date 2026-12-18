@@ -244,11 +244,15 @@ export function buildDebtCurve(debts: Debt[], extraMonthly = 500, months = 36) {
   const base = simulate(0);
   const scenario = simulate(extraMonthly);
   const now = new Date();
-  return Array.from({ length: months + 1 }, (_, i) => ({
-    month: monthLabel(monthKey(addMonths(now, i))),
-    saldo: Number(base[i].toFixed(2)),
-    cenario: Number(scenario[i].toFixed(2)),
-  }));
+  return Array.from({ length: months + 1 }, (_, i) => {
+    const key = monthKey(addMonths(now, i));
+    return {
+      month: monthLabel(key),
+      monthKey: key,
+      saldo: Number(base[i].toFixed(2)),
+      cenario: Number(scenario[i].toFixed(2)),
+    };
+  });
 }
 
 export function buildInvestmentSuggestion(input: {
@@ -261,7 +265,12 @@ export function buildInvestmentSuggestion(input: {
   selicMonthly: number;
   ipcaAnnual?: number;
   maxDebtRate?: number;
+  locale?: "pt-BR" | "en-US";
 }): InvestmentSuggestion {
+  const en = input.locale === "en-US";
+  const tr = (pt: string, enText: string) => (en ? enText : pt);
+  const money = (value: number) =>
+    value.toLocaleString(en ? "en-US" : "pt-BR", { style: "currency", currency: "BRL" });
   const cdi = Math.max(0.001, input.cdiMonthly);
   const selic = Math.max(0.001, input.selicMonthly);
   const maxDebtRate = input.maxDebtRate ?? MONTHLY_REFERENCE.payrollRateMax;
@@ -271,22 +280,28 @@ export function buildInvestmentSuggestion(input: {
 
   const comparison = [
     {
-      label: "Cheque especial (rotativo)",
+      label: tr("Cheque especial (rotativo)", "Overdraft (revolving)"),
       monthlyRate: MONTHLY_REFERENCE.overdraftMonthlyRate,
       annualRate: Math.pow(1 + MONTHLY_REFERENCE.overdraftMonthlyRate, 12) - 1,
-      verdict: "Custo destrutivo: prioridade zero.",
+      verdict: tr("Custo destrutivo: prioridade zero.", "Destructive cost: top priority."),
     },
     {
-      label: "Consignado CLT",
+      label: tr("Consignado CLT", "CLT payroll loan"),
       monthlyRate: maxDebtRate,
       annualRate: Math.pow(1 + maxDebtRate, 12) - 1,
-      verdict: "Comparar com CDI líquido antes de investir.",
+      verdict: tr(
+        "Comparar com CDI líquido antes de investir.",
+        "Compare with net CDI before investing.",
+      ),
     },
     {
-      label: "CDI líquido (após IR)",
+      label: tr("CDI líquido (após IR)", "Net CDI (after income tax)"),
       monthlyRate: cdi * 0.85,
       annualRate: Math.pow(1 + cdi * 0.85, 12) - 1,
-      verdict: "Rende menos que o consignado no cenário atual.",
+      verdict: tr(
+        "Rende menos que o consignado no cenário atual.",
+        "Yields less than the payroll loan in the current scenario.",
+      ),
     },
   ];
 
@@ -295,35 +310,49 @@ export function buildInvestmentSuggestion(input: {
   if (debtIsExpensive) {
     return {
       phase: 1,
-      title: "Fase 1 — Saneamento prioritário",
-      summary:
+      title: tr("Fase 1 - Saneamento prioritário", "Phase 1 — Priority cleanup"),
+      summary: tr(
         "Seu custo de dívida supera o retorno líquido da renda fixa. A recomendação matemática é amortizar dívidas antes de investir.",
-      rationale: `O consignado custa até ${(maxDebtRate * 100).toFixed(2)}% a.m., enquanto o CDI líquido de IR rende cerca de ${(cdi * 0.85 * 100).toFixed(2)}% a.m. Cada real que quita dívida "rende" o equivalente à taxa da dívida, com risco zero.`,
+        "Your debt cost exceeds the net return of fixed income. The mathematical recommendation is to amortize debts before investing.",
+      ),
+      rationale: tr(
+        `O consignado custa até ${(maxDebtRate * 100).toFixed(2)}% a.m., enquanto o CDI líquido de IR rende cerca de ${(cdi * 0.85 * 100).toFixed(2)}% a.m. Cada real que quita dívida "rende" o equivalente à taxa da dívida, com risco zero.`,
+        `The payroll loan costs up to ${(maxDebtRate * 100).toFixed(2)}% per month, while net CDI after income tax yields about ${(cdi * 0.85 * 100).toFixed(2)}% per month. Every real that pays off debt "earns" the equivalent of the debt rate, with zero risk.`,
+      ),
       comparison,
       products: [
         {
-          name: "Amortização extraordinária do consignado",
-          liquidity: "Imediata (reduz saldo)",
-          risk: "Nenhum",
+          name: tr("Amortização extraordinária do consignado", "Extraordinary payroll loan amortization"),
+          liquidity: tr("Imediata (reduz saldo)", "Immediate (reduces balance)"),
+          risk: tr("Nenhum", "None"),
           expectedMonthly: contribution * (1 + maxDebtRate),
           expectedAnnual: contribution * (Math.pow(1 + maxDebtRate, 12) - 1),
-          taxNote: "Retorno implícito livre de IR.",
+          taxNote: tr("Retorno implícito livre de IR.", "Implicit return free of income tax."),
         },
         {
-          name: "Quitação parcial do cheque especial",
-          liquidity: "Imediata",
-          risk: "Nenhum",
+          name: tr("Quitação parcial do cheque especial", "Partial overdraft payoff"),
+          liquidity: tr("Imediata", "Immediate"),
+          risk: tr("Nenhum", "None"),
           expectedMonthly: contribution * (1 + MONTHLY_REFERENCE.overdraftMonthlyRate),
           expectedAnnual: contribution * (Math.pow(1 + MONTHLY_REFERENCE.overdraftMonthlyRate, 12) - 1),
-          taxNote: "Prioridade máxima: ~8% a.m. de juros rotativos.",
+          taxNote: tr(
+            "Prioridade máxima: ~8% a.m. de juros rotativos.",
+            "Top priority: ~8% per month revolving interest.",
+          ),
         },
         {
-          name: "Reserva mínima operacional (Tesouro Selic)",
+          name: tr(
+            "Reserva mínima operacional (Tesouro Selic)",
+            "Minimum operating reserve (Tesouro Selic)",
+          ),
           liquidity: "D+1",
-          risk: "Baixo",
+          risk: tr("Baixo", "Low"),
           expectedMonthly: contribution * selic,
           expectedAnnual: contribution * (Math.pow(1 + selic, 12) - 1),
-          taxNote: "IR regressivo; mantenha apenas o colchão de 1 mês.",
+          taxNote: tr(
+            "IR regressivo; mantenha apenas o colchão de 1 mês.",
+            "Regressive income tax; keep only the 1-month cushion.",
+          ),
         },
       ],
     };
@@ -332,34 +361,49 @@ export function buildInvestmentSuggestion(input: {
   if (emergencyMonths < 6) {
     return {
       phase: 2,
-      title: "Fase 2 — Reserva de emergência",
-      summary: `Sua reserva cobre ${emergencyMonths.toFixed(1)} de 6 meses desejados. Priorize liquidez diária e baixo risco.`,
-      rationale: `Meta de reserva: ${(emergencyTarget).toLocaleString("pt-BR", { style: "currency", currency: "BRL" })}. Com fluxo positivo, direcione o excedente para produtos D+0/D+1 até completar o colchão.`,
+      title: tr("Fase 2 - Reserva de emergência", "Phase 2 — Emergency reserve"),
+      summary: tr(
+        `Sua reserva cobre ${emergencyMonths.toFixed(1)} de 6 meses desejados. Priorize liquidez diária e baixo risco.`,
+        `Your reserve covers ${emergencyMonths.toFixed(1)} of the desired 6 months. Prioritize daily liquidity and low risk.`,
+      ),
+      rationale: tr(
+        `Meta de reserva: ${money(emergencyTarget)}. Com fluxo positivo, direcione o excedente para produtos D+0/D+1 até completar o colchão.`,
+        `Reserve target: ${money(emergencyTarget)}. With positive cash flow, direct the surplus to D+0/D+1 products until completing the cushion.`,
+      ),
       comparison,
       products: [
         {
           name: "Tesouro Selic 2029",
           liquidity: "D+1",
-          risk: "Baixo (soberano)",
+          risk: tr("Baixo (soberano)", "Low (sovereign)"),
           expectedMonthly: contribution * selic,
           expectedAnnual: contribution * (Math.pow(1 + selic, 12) - 1),
-          taxNote: "IR regressivo de 22,5% a 15%.",
+          taxNote: tr("IR regressivo de 22,5% a 15%.", "Regressive income tax from 22.5% to 15%."),
         },
         {
-          name: "CDB liquidez diária 100%–110% do CDI",
+          name: tr(
+            "CDB liquidez diária 100%-110% do CDI",
+            "Daily-liquidity CDB 100%-110% of CDI",
+          ),
           liquidity: "D+0/D+1",
-          risk: "Baixo (FGC até R$ 250 mil)",
+          risk: tr("Baixo (FGC até R$ 250 mil)", "Low (FGC up to R$ 250k)"),
           expectedMonthly: contribution * cdi * 1.05,
           expectedAnnual: contribution * (Math.pow(1 + cdi * 1.05, 12) - 1),
-          taxNote: "IR regressivo; confira cobertura do FGC.",
+          taxNote: tr(
+            "IR regressivo; confira cobertura do FGC.",
+            "Regressive income tax; check FGC coverage.",
+          ),
         },
         {
-          name: "Fundo DI taxa zero",
+          name: tr("Fundo DI taxa zero", "Zero-fee DI Fund"),
           liquidity: "D+0",
-          risk: "Muito baixo",
+          risk: tr("Muito baixo", "Very low"),
           expectedMonthly: contribution * cdi * 0.98,
           expectedAnnual: contribution * (Math.pow(1 + cdi * 0.98, 12) - 1),
-          taxNote: "Taxa de administração reduz o rendimento.",
+          taxNote: tr(
+            "Taxa de administração reduz o rendimento.",
+            "Management fee reduces the yield.",
+          ),
         },
       ],
     };
@@ -367,36 +411,43 @@ export function buildInvestmentSuggestion(input: {
 
   return {
     phase: 3,
-    title: "Fase 3 — Diversificação e crescimento",
-    summary:
+    title: tr("Fase 3 - Diversificação e crescimento", "Phase 3 — Diversification and growth"),
+    summary: tr(
       "Reserva completa e dívidas sob controle. Hora de diversificar com isenção de IR e proteção inflacionária.",
-    rationale:
+      "Complete reserve and debts under control. Time to diversify with income-tax exemption and inflation protection.",
+    ),
+    rationale: tr(
       "Com o colchão de 6 meses formado, amplie o horizonte: LCI/LCA isentas, Tesouro IPCA+ para objetivos longos e ETFs/FIIs para crescimento com diversificação.",
+      "With the 6-month cushion built, extend your horizon: tax-exempt LCI/LCA, Tesouro IPCA+ for long goals and ETFs/FIIs for diversified growth.",
+    ),
     comparison,
     products: [
       {
-        name: "LCI/LCA 90%–95% do CDI",
-        liquidity: "D+90 (carência)",
-        risk: "Baixo",
+        name: tr("LCI/LCA 90%-95% do CDI", "LCI/LCA 90%-95% of CDI"),
+        liquidity: tr("D+90 (carência)", "D+90 (lock-up)"),
+        risk: tr("Baixo", "Low"),
         expectedMonthly: contribution * cdi * 0.92,
         expectedAnnual: contribution * (Math.pow(1 + cdi * 0.92, 12) - 1),
-        taxNote: "Isenta de IR para pessoa física.",
+        taxNote: tr("Isenta de IR para pessoa física.", "Income-tax exempt for individuals."),
       },
       {
         name: "Tesouro IPCA+ 2035",
-        liquidity: "D+1 (mercado)",
-        risk: "Médio (marcação a mercado)",
+        liquidity: tr("D+1 (mercado)", "D+1 (market)"),
+        risk: tr("Médio (marcação a mercado)", "Medium (mark-to-market)"),
         expectedMonthly: contribution * (Math.pow(1 + (input.ipcaAnnual ?? 0.045), 1 / 12) - 1),
         expectedAnnual: (input.ipcaAnnual ?? 0.045) + 0.06,
-        taxNote: "Proteção contra inflação + prêmio real.",
+        taxNote: tr("Proteção contra inflação + prêmio real.", "Inflation protection + real premium."),
       },
       {
-        name: "ETF amplo (BOVA11/IWDA) + FIIs",
+        name: tr("ETF amplo (BOVA11/IWDA) + FIIs", "Broad ETF (BOVA11/IWDA) + FIIs"),
         liquidity: "D+2",
-        risk: "Alto (volatilidade)",
+        risk: tr("Alto (volatilidade)", "High (volatility)"),
         expectedMonthly: contribution * 0.009,
         expectedAnnual: contribution * 0.11,
-        taxNote: "Renda variável: apenas com reserva intacta.",
+        taxNote: tr(
+          "Renda variável: apenas com reserva intacta.",
+          "Equities: only with the reserve intact.",
+        ),
       },
     ],
   };

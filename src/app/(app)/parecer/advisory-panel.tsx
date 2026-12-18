@@ -23,9 +23,12 @@ import { Alert } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { AmountValue, MoneyColorLegend } from "@/components/ui/amount-value";
 import { getJson } from "@/lib/client";
+import { useI18n } from "@/lib/i18n/provider";
+import type { MessageKey } from "@/lib/i18n";
 import type { AdvisoryReport } from "@/lib/types";
-import { cn, formatBRL, formatDateTime, formatPercent, formatRate } from "@/lib/utils";
+import { cn } from "@/lib/utils";
 
 type AdvisoryResponse = { ok: boolean; report: AdvisoryReport };
 
@@ -37,6 +40,12 @@ const severityVariant = {
   low: "secondary",
 } as const;
 
+const severityKey: Record<string, MessageKey> = {
+  high: "advisory.severity.high",
+  medium: "advisory.severity.medium",
+  low: "advisory.severity.low",
+};
+
 const levelVariant = {
   1: "destructive",
   2: "warning",
@@ -45,8 +54,9 @@ const levelVariant = {
 } as const;
 
 export function AdvisoryPanel() {
+  const { t, locale, formatDate, formatPercent, formatCurrency } = useI18n();
   const { data, error, isLoading, isValidating, mutate } = useSWR<AdvisoryResponse>(
-    "/api/advisory",
+    `/api/advisory?locale=${locale}`,
     fetcher,
     { revalidateOnFocus: true },
   );
@@ -62,12 +72,12 @@ export function AdvisoryPanel() {
   if (error || !data?.report) {
     return (
       <div className="space-y-4">
-        <h1 className="text-2xl font-semibold tracking-tight">Parecer do Consultor</h1>
-        <Alert variant="destructive" title="Não foi possível gerar o parecer">
-          Tente novamente em instantes.
+        <h1 className="text-2xl font-semibold tracking-tight">{t("advisory.pageTitle")}</h1>
+        <Alert variant="destructive" title={t("advisory.loadErrorTitle")}>
+          {t("advisory.loadErrorText")}
         </Alert>
         <Button variant="outline" onClick={() => mutate()}>
-          <RefreshCw className="size-4" /> Tentar novamente
+          <RefreshCw className="size-4" /> {t("advisory.retry")}
         </Button>
       </div>
     );
@@ -75,114 +85,133 @@ export function AdvisoryPanel() {
 
   const report = data.report;
   const { diagnosis, leaks, debtPlan, investments } = report;
+  const generatedAt = formatDate(report.generatedAt, { dateStyle: "short", timeStyle: "short" });
+  const perMonth = locale === "en-US" ? "/month" : "/mês";
+  const perYear = locale === "en-US" ? "/year" : "/ano";
 
   return (
     <div className="space-y-6">
       <div className="print-only mb-4 hidden">
-        <h1 className="text-xl font-semibold">Parecer do Consultor Financeiro</h1>
+        <h1 className="text-xl font-semibold">{t("advisory.printTitle")}</h1>
         <p className="text-xs text-muted-foreground">
-          Gerado em {formatDateTime(report.generatedAt)} · dados sanitizados
+          {t("advisory.generatedAt", { date: generatedAt })}
         </p>
       </div>
 
       <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
         <div>
           <div className="flex flex-wrap items-center gap-2">
-            <h1 className="text-2xl font-semibold tracking-tight sm:text-3xl">Parecer do Consultor</h1>
+            <h1 className="text-2xl font-semibold tracking-tight sm:text-3xl">
+              {t("advisory.pageTitle")}
+            </h1>
             <Badge variant="success" className="gap-1">
-              <Sparkles className="size-3" /> Selic/CDI em tempo real
+              <Sparkles className="size-3" /> {t("advisory.realtimeBadge")}
             </Badge>
             <Badge variant="outline" className="gap-1">
-              <LockKeyhole className="size-3" /> dados sanitizados
+              <LockKeyhole className="size-3" /> {t("advisory.sanitizedBadge")}
             </Badge>
           </div>
-          <p className="mt-1 max-w-3xl text-sm text-muted-foreground">
-            Diagnóstico executivo, mapa de vazamentos, plano matemático de dívidas e alocação de
-            investimentos em 3 fases.
-          </p>
+          <p className="mt-1 max-w-3xl text-sm text-muted-foreground">{t("advisory.pageSubtitle")}</p>
           <p className="mt-1 text-[11px] text-muted-foreground">
-            Gerado em {formatDateTime(report.generatedAt)} · Selic {formatRate(report.indicators.selicAnnual)} a.a.
-            · CDI {formatRate(report.indicators.cdiAnnual)} a.a. · fonte {report.indicators.source === "bcb" ? "BCB" : "fallback"}
+            {t("advisory.generatedLine", {
+              date: generatedAt,
+              selic: formatPercent(report.indicators.selicAnnual, 2),
+              cdi: formatPercent(report.indicators.cdiAnnual, 2),
+              source: report.indicators.source === "bcb" ? "BCB" : t("investments.sourceFallback"),
+            })}
           </p>
         </div>
         <div className="print-hide flex gap-2">
           <Button variant="outline" size="sm" onClick={() => mutate()} disabled={isValidating}>
             {isValidating ? <Loader2 className="size-3.5 animate-spin" /> : <RefreshCw className="size-3.5" />}
-            Recalcular
+            {t("advisory.recalculate")}
           </Button>
           <Button size="sm" onClick={() => window.print()}>
-            <Printer className="size-3.5" /> Exportar / imprimir
+            <Printer className="size-3.5" /> {t("advisory.exportPrint")}
           </Button>
         </div>
       </div>
 
       <section className="space-y-3">
         <h2 className="text-sm font-semibold uppercase tracking-wider text-muted-foreground">
-          1. Diagnóstico executivo
+          {t("advisory.section.diagnosis")}
         </h2>
         <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
           <MetricCard
             icon={Wallet}
-            label="Renda Líquida Real"
-            value={formatBRL(diagnosis.netRealIncome)}
-            hint={diagnosis.importedDocument === "PAYSLIP" ? "extraída do holerite" : "das transações"}
-            tone="success"
+            label={t("advisory.metric.netRealIncome")}
+            value={<AmountValue value={diagnosis.netRealIncome} transactionType="INCOME" className="text-lg" />}
+            hint={
+              diagnosis.importedDocument === "PAYSLIP"
+                ? t("advisory.metric.hintPayslip")
+                : t("advisory.metric.hintTransactions")
+            }
           />
           <MetricCard
             icon={CircleDollarSign}
-            label="Fluxo de caixa livre"
-            value={formatBRL(diagnosis.freeCashFlow)}
-            hint={`taxa de poupança ${formatPercent(diagnosis.savingsRate)}`}
-            tone={diagnosis.freeCashFlow >= 0 ? "success" : "danger"}
+            label={t("advisory.metric.freeCashFlow")}
+            value={<AmountValue value={diagnosis.freeCashFlow} mode="signed" className="text-lg" />}
+            hint={t("advisory.metric.hintSavingsRate", {
+              rate: formatPercent(diagnosis.savingsRate, 1),
+            })}
           />
           <MetricCard
             icon={Landmark}
-            label="Dívida total"
-            value={formatBRL(diagnosis.totalDebt)}
-            hint={`${formatPercent(diagnosis.debtToAnnualIncome)} da renda anual`}
-            tone="danger"
+            label={t("advisory.metric.totalDebt")}
+            value={<AmountValue value={diagnosis.totalDebt} mode="debt" className="text-lg" />}
+            hint={t("advisory.metric.hintDebtIncome", {
+              pct: formatPercent(diagnosis.debtToAnnualIncome, 1),
+            })}
           />
           <MetricCard
             icon={ShieldCheck}
-            label="Patrimônio líquido"
-            value={formatBRL(diagnosis.netWorth)}
-            hint={`reserva cobre ${diagnosis.emergencyMonths.toFixed(1)} mês(es)`}
-            tone={diagnosis.netWorth >= 0 ? "success" : "danger"}
+            label={t("advisory.metric.netWorth")}
+            value={<AmountValue value={diagnosis.netWorth} mode="signed" className="text-lg" />}
+            hint={t("advisory.metric.hintEmergencyMonths", {
+              months: diagnosis.emergencyMonths.toFixed(1),
+            })}
           />
           <MetricCard
             icon={TrendingDown}
-            label="Despesas pessoais"
-            value={formatBRL(diagnosis.personalExpenses)}
-            hint="não reembolsáveis"
+            label={t("advisory.metric.personalExpenses")}
+            value={<AmountValue value={diagnosis.personalExpenses} transactionType="EXPENSE" className="text-lg" />}
+            hint={t("advisory.metric.hintPersonal")}
           />
           <MetricCard
             icon={PieChart}
-            label="Despesas corporativas"
-            value={formatBRL(diagnosis.corporateExpenses)}
-            hint={`${formatBRL(diagnosis.reimbursementsPending)} a reembolsar`}
+            label={t("advisory.metric.corporateExpenses")}
+            value={<AmountValue value={diagnosis.corporateExpenses} transactionType="EXPENSE" className="text-lg" />}
+            hint={t("advisory.metric.hintCorporate", {
+              value: formatCurrency(diagnosis.reimbursementsPending),
+            })}
           />
           <MetricCard
             icon={Target}
-            label="Reserva / cofre"
-            value={formatBRL(diagnosis.emergencyFund)}
-            hint={`meta de 3 a 6 meses`}
+            label={t("advisory.metric.reservePocket")}
+            value={<AmountValue value={diagnosis.emergencyFund} mode="signed" className="text-lg" />}
+            hint={t("advisory.metric.hintReserve")}
           />
           <MetricCard
             icon={BadgePercent}
-            label="CDI líquido (após IR)"
-            value={`${formatRate(investments.cdiNetMonthly)} a.m.`}
-            hint={`${formatRate(investments.cdiNetAnnual)} a.a.`}
+            label={t("advisory.metric.cdiNet")}
+            value={
+              <span className="tabular-nums">
+                {formatPercent(investments.cdiNetMonthly, 2)}{" "}
+                {locale === "en-US" ? "per month" : "a.m."}
+              </span>
+            }
+            hint={`${formatPercent(investments.cdiNetAnnual, 2)} ${locale === "en-US" ? "p.a." : "a.a."}`}
           />
         </div>
       </section>
 
       <section className="space-y-3">
         <h2 className="text-sm font-semibold uppercase tracking-wider text-muted-foreground">
-          2. Mapa de vazamentos e alertas
+          {t("advisory.section.leaks")}
         </h2>
         {leaks.length === 0 ? (
-          <Alert variant="success" title="Nenhum vazamento relevante identificado">
-            Mantenha o acompanhamento mensal para preservar o resultado.
+          <Alert variant="success" title={t("advisory.noLeaksTitle")}>
+            {t("advisory.noLeaksText")}
           </Alert>
         ) : (
           <div className="grid gap-3 lg:grid-cols-2">
@@ -210,16 +239,23 @@ export function AdvisoryPanel() {
                         </p>
                       </div>
                     </div>
-                    <Badge variant={severityVariant[leak.severity]}>{leak.severity === "high" ? "alto" : leak.severity === "medium" ? "médio" : "baixo"}</Badge>
+                    <Badge variant={severityVariant[leak.severity]}>
+                      {t(severityKey[leak.severity] ?? "advisory.severity.low")}
+                    </Badge>
                   </div>
                   <div className="mt-3 flex items-center justify-between gap-3 rounded-lg bg-muted/40 px-3 py-2">
-                    <span className="text-[11px] text-muted-foreground">Impacto estimado</span>
-                    <span className="text-sm font-semibold text-red-600 dark:text-red-400">
-                      {formatBRL(leak.amount)}
+                    <span className="text-[11px] text-muted-foreground">
+                      {t("advisory.estimatedImpact")}
                     </span>
+                    <AmountValue
+                      value={leak.amount}
+                      transactionType="EXPENSE"
+                      className="text-sm"
+                    />
                   </div>
                   <p className="mt-2 text-[11px] leading-relaxed text-muted-foreground">
-                    <strong className="text-foreground">Ação:</strong> {leak.recommendation}
+                    <strong className="text-foreground">{t("advisory.actionLabel")}</strong>{" "}
+                    {leak.recommendation}
                   </p>
                 </CardContent>
               </Card>
@@ -230,7 +266,7 @@ export function AdvisoryPanel() {
 
       <section className="space-y-3">
         <h2 className="text-sm font-semibold uppercase tracking-wider text-muted-foreground">
-          3. Plano de ação para dívidas
+          {t("advisory.section.debtPlan")}
         </h2>
         <div className="grid gap-3 lg:grid-cols-2">
           {debtPlan.steps.map((step) => (
@@ -245,8 +281,8 @@ export function AdvisoryPanel() {
                   <p className="mt-2 text-[11px] font-medium text-emerald-700 dark:text-emerald-300">
                     {step.impact}
                   </p>
-                  <p className="mt-1 text-[10px] text-muted-foreground">
-                    Valor de referência: {formatBRL(step.amount)}
+                  <p className="mt-1 flex flex-wrap items-center gap-1 text-[10px] text-muted-foreground">
+                    {t("advisory.referenceValue", { value: formatCurrency(step.amount) })}
                   </p>
                 </div>
               </CardContent>
@@ -257,27 +293,26 @@ export function AdvisoryPanel() {
         <Card className="print-card">
           <CardHeader>
             <CardTitle className="flex items-center gap-2">
-              <ArrowDownRight className="size-4 text-primary" /> Ordem matemática de quitação (Método Avalanche)
+              <ArrowDownRight className="size-4 text-primary" /> {t("advisory.avalancheTitle")}
             </CardTitle>
-            <CardDescription>
-              Dívidas ordenadas pelo maior CET. Juros mensais mostram o custo de manter cada saldo.
-            </CardDescription>
+            <CardDescription>{t("advisory.avalancheDesc")}</CardDescription>
           </CardHeader>
           <CardContent>
+            <MoneyColorLegend className="mb-2" testId="advisory-money-legend" />
             <div className="scroll-thin overflow-x-auto">
               <table className="w-full min-w-[980px] text-left text-xs">
                 <thead>
                   <tr className="border-b text-[10px] uppercase tracking-wider text-muted-foreground">
                     <th className="px-2 py-2 font-medium">#</th>
-                    <th className="px-2 py-2 font-medium">Dívida</th>
-                    <th className="px-2 py-2 font-medium">Nível</th>
-                    <th className="px-2 py-2 text-right font-medium">CET a.m.</th>
-                    <th className="px-2 py-2 text-right font-medium">CET a.a.</th>
-                    <th className="px-2 py-2 text-right font-medium">Spread CDI</th>
-                    <th className="px-2 py-2 text-right font-medium">Presente</th>
-                    <th className="px-2 py-2 text-right font-medium">A prazo</th>
-                    <th className="px-2 py-2 text-right font-medium">Renda</th>
-                    <th className="px-2 py-2 text-right font-medium">Juros/mês</th>
+                    <th className="px-2 py-2 font-medium">{t("advisory.table.debt")}</th>
+                    <th className="px-2 py-2 font-medium">{t("advisory.table.level")}</th>
+                    <th className="px-2 py-2 text-right font-medium">{t("advisory.table.cetMonthly")}</th>
+                    <th className="px-2 py-2 text-right font-medium">{t("advisory.table.cetAnnual")}</th>
+                    <th className="px-2 py-2 text-right font-medium">{t("advisory.table.spread")}</th>
+                    <th className="px-2 py-2 text-right font-medium">{t("advisory.table.present")}</th>
+                    <th className="px-2 py-2 text-right font-medium">{t("advisory.table.future")}</th>
+                    <th className="px-2 py-2 text-right font-medium">{t("advisory.table.income")}</th>
+                    <th className="px-2 py-2 text-right font-medium">{t("advisory.table.monthlyInterest")}</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -291,21 +326,45 @@ export function AdvisoryPanel() {
                       <td className="px-2 py-2.5">
                         <Badge variant={levelVariant[item.level]}>{item.level}</Badge>
                       </td>
-                      <td className="px-2 py-2.5 text-right font-semibold">{formatRate(item.cetMonthly)}</td>
-                      <td className="px-2 py-2.5 text-right text-muted-foreground">{formatRate(item.cetAnnual)}</td>
+                      <td className="px-2 py-2.5 text-right font-semibold tabular-nums">
+                        {formatPercent(item.cetMonthly, 2)}
+                      </td>
+                      <td className="px-2 py-2.5 text-right tabular-nums text-muted-foreground">
+                        {formatPercent(item.cetAnnual, 2)}
+                      </td>
                       <td
                         className={cn(
-                          "px-2 py-2.5 text-right",
-                          item.spreadMonthly > 0 ? "text-red-600 dark:text-red-400" : "text-emerald-600 dark:text-emerald-400",
+                          "px-2 py-2.5 text-right tabular-nums",
+                          item.spreadMonthly > 0
+                            ? "text-red-600 dark:text-red-400"
+                            : "text-emerald-700 dark:text-emerald-400",
                         )}
                       >
-                        {formatRate(item.spreadMonthly)}
+                        {formatPercent(item.spreadMonthly, 2)}
                       </td>
-                      <td className="px-2 py-2.5 text-right">{formatBRL(item.presentBalance)}</td>
-                      <td className="px-2 py-2.5 text-right text-muted-foreground">{formatBRL(item.futureBalance)}</td>
-                      <td className="px-2 py-2.5 text-right">{formatPercent(item.incomeCommitment)}</td>
-                      <td className="px-2 py-2.5 text-right font-semibold text-red-600 dark:text-red-400">
-                        {formatBRL(item.monthlyInterestCost)}
+                      <td className="px-2 py-2.5 text-right">
+                        <AmountValue
+                          value={item.presentBalance}
+                          mode="debt"
+                          className="justify-end text-xs"
+                        />
+                      </td>
+                      <td className="px-2 py-2.5 text-right">
+                        <AmountValue
+                          value={item.futureBalance}
+                          mode="debt"
+                          className="justify-end text-xs"
+                        />
+                      </td>
+                      <td className="px-2 py-2.5 text-right tabular-nums">
+                        {formatPercent(item.incomeCommitment, 1)}
+                      </td>
+                      <td className="px-2 py-2.5 text-right">
+                        <AmountValue
+                          value={item.monthlyInterestCost}
+                          transactionType="EXPENSE"
+                          className="justify-end text-xs"
+                        />
                       </td>
                     </tr>
                   ))}
@@ -324,14 +383,25 @@ export function AdvisoryPanel() {
                     <CardTitle className="text-sm">{item.name}</CardTitle>
                     <CardDescription>{item.levelLabel}</CardDescription>
                   </div>
-                  <Badge variant={levelVariant[item.level]}>Nível {item.level}</Badge>
+                  <Badge variant={levelVariant[item.level]}>
+                    {t("advisory.levelN", { n: item.level })}
+                  </Badge>
                 </div>
               </CardHeader>
               <CardContent className="space-y-2">
                 <div className="grid grid-cols-3 gap-2 text-[10px]">
-                  <MiniStat label="CET a.m." value={formatRate(item.cetMonthly)} />
-                  <MiniStat label="Spread CDI" value={formatRate(item.spreadMonthly)} />
-                  <MiniStat label="Comprom. renda" value={formatPercent(item.incomeCommitment)} />
+                  <MiniStat
+                    label={t("advisory.mini.cetMonthly")}
+                    value={formatPercent(item.cetMonthly, 2)}
+                  />
+                  <MiniStat
+                    label={t("advisory.mini.spread")}
+                    value={formatPercent(item.spreadMonthly, 2)}
+                  />
+                  <MiniStat
+                    label={t("advisory.mini.commitment")}
+                    value={formatPercent(item.incomeCommitment, 1)}
+                  />
                 </div>
                 {item.recommendations.map((recommendation) => (
                   <p key={recommendation} className="text-[11px] leading-relaxed text-muted-foreground">
@@ -354,9 +424,9 @@ export function AdvisoryPanel() {
 
       <section className="space-y-3">
         <h2 className="text-sm font-semibold uppercase tracking-wider text-muted-foreground">
-          4. Investimentos em 3 fases
+          {t("advisory.section.investments")}
         </h2>
-        <Alert variant="info" title="Recomendação atual">
+        <Alert variant="info" title={t("advisory.recommendationTitle")}>
           {investments.recommendation}
         </Alert>
         <div className="grid gap-4 lg:grid-cols-3">
@@ -364,8 +434,12 @@ export function AdvisoryPanel() {
             <Card key={phase.phase} className="print-card flex flex-col">
               <CardHeader className="pb-3">
                 <div className="flex items-center justify-between">
-                  <Badge variant={phase.phase === 1 ? "destructive" : phase.phase === 2 ? "warning" : "success"}>
-                    Fase {phase.phase}
+                  <Badge
+                    variant={
+                      phase.phase === 1 ? "destructive" : phase.phase === 2 ? "warning" : "success"
+                    }
+                  >
+                    {t("investments.phaseN", { n: phase.phase })}
                   </Badge>
                   <span className="text-[10px] text-muted-foreground">{phase.horizon}</span>
                 </div>
@@ -374,22 +448,46 @@ export function AdvisoryPanel() {
               </CardHeader>
               <CardContent className="flex flex-1 flex-col gap-3">
                 <div className="grid grid-cols-2 gap-2 text-[11px]">
-                  <MiniStat label="Meta" value={phase.targetAmount > 0 ? formatBRL(phase.targetAmount) : "livre"} />
                   <MiniStat
-                    label="Aporte mensal"
-                    value={formatBRL(phase.monthlyContribution)}
-                  />
-                  <MiniStat
-                    label="Tempo estimado"
+                    label={t("advisory.mini.target")}
                     value={
-                      phase.monthsToTarget === null
-                        ? "sem fluxo"
-                        : phase.monthsToTarget === 0
-                          ? "atingido"
-                          : `${phase.monthsToTarget} mês(es)`
+                      phase.targetAmount > 0 ? (
+                        <AmountValue
+                          value={phase.targetAmount}
+                          mode="informative"
+                          className="text-[11px]"
+                        />
+                      ) : (
+                        t("advisory.mini.freeTarget")
+                      )
                     }
                   />
-                  <MiniStat label="CDI líquido" value={`${formatRate(investments.cdiNetMonthly)} a.m.`} />
+                  <MiniStat
+                    label={t("advisory.mini.monthlyContribution")}
+                    value={
+                      <AmountValue
+                        value={phase.monthlyContribution}
+                        mode="informative"
+                        className="text-[11px]"
+                      />
+                    }
+                  />
+                  <MiniStat
+                    label={t("advisory.mini.estimatedTime")}
+                    value={
+                      phase.monthsToTarget === null
+                        ? t("advisory.mini.noCashflow")
+                        : phase.monthsToTarget === 0
+                          ? t("advisory.mini.reached")
+                          : t("advisory.mini.months", { n: phase.monthsToTarget })
+                    }
+                  />
+                  <MiniStat
+                    label={t("advisory.mini.netCdi")}
+                    value={`${formatPercent(investments.cdiNetMonthly, 2)} ${
+                      locale === "en-US" ? "per month" : "a.m."
+                    }`}
+                  />
                 </div>
                 <p className="text-[11px] leading-relaxed text-muted-foreground">{phase.rationale}</p>
                 <div className="space-y-2">
@@ -399,8 +497,19 @@ export function AdvisoryPanel() {
                       <p className="text-[10px] text-muted-foreground">
                         {product.liquidity} · {product.risk}
                       </p>
-                      <p className="mt-1 text-[10px] text-emerald-700 dark:text-emerald-300">
-                        {formatBRL(product.expectedMonthly)}/mês · {formatBRL(product.expectedAnnual)}/ano
+                      <p className="mt-1 inline-flex flex-wrap items-center gap-1 text-[10px]">
+                        <AmountValue
+                          value={product.expectedMonthly}
+                          transactionType="INCOME"
+                          className="text-[10px]"
+                        />
+                        <span className="text-muted-foreground">{perMonth} ·</span>
+                        <AmountValue
+                          value={product.expectedAnnual}
+                          transactionType="INCOME"
+                          className="text-[10px]"
+                        />
+                        <span className="text-muted-foreground">{perYear}</span>
                       </p>
                       <p className="text-[10px] text-muted-foreground">{product.taxNote}</p>
                     </div>
@@ -415,8 +524,7 @@ export function AdvisoryPanel() {
       <Alert variant="info" className="text-[11px] print-card">
         <span className="inline-flex items-start gap-1.5">
           <ShieldCheck className="mt-0.5 size-3.5 shrink-0" />
-          {report.privacy.notice} Conteúdo educacional e informativo gerado a partir dos seus próprios
-          dados; não constitui recomendação individual de investimento (CVM).
+          {report.privacy.notice} {t("advisory.disclaimerExtra")}
         </span>
       </Alert>
     </div>
@@ -428,38 +536,28 @@ function MetricCard({
   label,
   value,
   hint,
-  tone,
 }: {
   icon: React.ComponentType<{ className?: string }>;
   label: string;
-  value: string;
+  value: React.ReactNode;
   hint?: string;
-  tone?: "danger" | "success";
 }) {
   return (
     <Card className="print-card p-4">
       <div className="flex items-center gap-2 text-[10px] uppercase tracking-wider text-muted-foreground">
         <Icon className="size-3.5 text-primary" /> {label}
       </div>
-      <p
-        className={cn(
-          "mt-1.5 text-lg font-semibold",
-          tone === "danger" && "text-red-600 dark:text-red-400",
-          tone === "success" && "text-emerald-600 dark:text-emerald-400",
-        )}
-      >
-        {value}
-      </p>
+      <div className="mt-1.5 text-lg font-semibold">{value}</div>
       {hint ? <p className="text-[10px] text-muted-foreground">{hint}</p> : null}
     </Card>
   );
 }
 
-function MiniStat({ label, value }: { label: string; value: string }) {
+function MiniStat({ label, value }: { label: string; value: React.ReactNode }) {
   return (
     <div className="rounded-lg bg-muted/40 p-2">
       <p className="text-muted-foreground">{label}</p>
-      <p className="mt-0.5 font-semibold">{value}</p>
+      <div className="mt-0.5 font-semibold">{value}</div>
     </div>
   );
 }

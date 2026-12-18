@@ -14,7 +14,9 @@ import {
 import { Button } from "@/components/ui/button";
 import { Select } from "@/components/ui/input";
 import { DAY_WINDOWS } from "@/lib/finance/periods";
-import { monthShortLabel, monthShortName, shiftMonth } from "@/lib/finance/history";
+import { shiftMonth } from "@/lib/finance/history";
+import { monthFullLabelForLocale, monthLongNameForLocale, monthShortLabelForLocale, monthShortNameForLocale, periodLabelForLocale } from "@/lib/i18n";
+import { useI18n } from "@/lib/i18n/provider";
 import type { DashboardMonthHistory, SnapshotHealthStatus } from "@/lib/types";
 import { cn, monthKey } from "@/lib/utils";
 
@@ -47,9 +49,9 @@ const STATUS_DOT: Record<SnapshotHealthStatus, string> = {
   CRITICO: "bg-red-500",
 };
 
-function monthLabel(month: string) {
+function formatMonthOptionLabel(month: string, locale: "pt-BR" | "en-US") {
   const [year, monthNumber] = month.split("-").map(Number);
-  return new Intl.DateTimeFormat("pt-BR", { month: "long", year: "numeric" }).format(
+  return new Intl.DateTimeFormat(locale, { month: "long", year: "numeric" }).format(
     new Date(year, monthNumber - 1, 1, 12),
   );
 }
@@ -77,7 +79,13 @@ export function BankPeriodFilter({
   currentMonth?: string;
 }) {
   const router = useRouter();
+  const { t, locale } = useI18n();
   const todayMonth = currentMonth ?? monthKey(new Date());
+  const statusLabel: Record<SnapshotHealthStatus, string> = {
+    SAUDAVEL: t("snapshotStatus.SAUDAVEL"),
+    ATENCAO: t("snapshotStatus.ATENCAO"),
+    CRITICO: t("snapshotStatus.CRITICO"),
+  };
   const activeMonth = period.month ?? todayMonth;
   const options = months.length > 0 ? months : [period.month ?? todayMonth];
 
@@ -181,7 +189,7 @@ export function BankPeriodFilter({
             onClick={() => go({ range: "current" })}
             data-testid="bank-period-current"
           >
-            Mês atual
+            {t("period.current")}
           </Button>
           <Button
             type="button"
@@ -191,7 +199,7 @@ export function BankPeriodFilter({
             onClick={() => go({ range: "last" })}
             data-testid="bank-period-last"
           >
-            Último mês
+            {t("period.last")}
           </Button>
         </div>
 
@@ -201,8 +209,8 @@ export function BankPeriodFilter({
             variant="ghost"
             size="sm"
             className="h-7 w-7 p-0 text-[11px]"
-            aria-label="◀ Mês anterior"
-            title="Mês anterior"
+            aria-label={t("period.prevAria")}
+            title={t("period.prevTitle")}
             data-testid="bank-period-prev"
             onClick={() => go({ month: previousMonth })}
           >
@@ -213,8 +221,8 @@ export function BankPeriodFilter({
             variant="ghost"
             size="sm"
             className="h-7 w-7 p-0 text-[11px]"
-            aria-label="▶ Próximo mês"
-            title={canGoNext ? "Próximo mês" : "Você já está no mês atual"}
+            aria-label={t("period.nextAria")}
+            title={canGoNext ? t("period.nextTitle") : t("period.nextDisabledTitle")}
             data-testid="bank-period-next"
             disabled={!canGoNext}
             onClick={() => {
@@ -240,13 +248,13 @@ export function BankPeriodFilter({
             onClick={toggleHistory}
           >
             <CalendarDays className="size-3.5" />
-            <span>Meses anteriores</span>
+            <span>{t("period.previous")}</span>
             {historyActive ? (
               <span
                 className="rounded-full bg-primary/15 px-1.5 text-[10px] font-semibold"
                 data-testid="bank-period-active-month"
               >
-                {monthShortLabel(activeMonth)}
+                {monthShortLabelForLocale(activeMonth, locale)}
               </span>
             ) : null}
           </Button>
@@ -254,20 +262,20 @@ export function BankPeriodFilter({
           {open ? (
             <div
               role="dialog"
-              aria-label="Meses anteriores"
+              aria-label={t("period.historyDialog")}
               data-testid="bank-period-history-popover"
               className="absolute left-0 top-full z-50 mt-2 w-[min(340px,calc(100vw-2rem))] rounded-2xl border bg-card p-3 shadow-2xl sm:left-auto sm:right-0"
             >
               <div className="flex items-center justify-between gap-2">
-                <p className="text-xs font-semibold">Histórico mensal</p>
-                <span className="text-[10px] text-muted-foreground">Selecione o mês</span>
+                <p className="text-xs font-semibold">{t("period.historyTitle")}</p>
+                <span className="text-[10px] text-muted-foreground">{t("period.historySubtitle")}</span>
               </div>
 
               <div className="mt-2 flex items-center justify-center gap-1.5">
                 <button
                   type="button"
-                  aria-label="< Ano anterior"
-                  title="Ano anterior"
+                  aria-label={t("period.yearPrev")}
+                  title={t("period.yearPrevTitle")}
                   data-testid="bank-period-year-prev"
                   disabled={year <= minYear}
                   onClick={() => moveYear(-1)}
@@ -296,8 +304,8 @@ export function BankPeriodFilter({
                 </div>
                 <button
                   type="button"
-                  aria-label="> Próximo ano"
-                  title="Próximo ano"
+                  aria-label={t("period.yearNext")}
+                  title={t("period.yearNextTitle")}
                   data-testid="bank-period-year-next"
                   disabled={year >= maxYear}
                   onClick={() => moveYear(1)}
@@ -308,8 +316,8 @@ export function BankPeriodFilter({
               </div>
 
               <div className="mt-3 grid grid-cols-4 gap-1.5">
-                {MONTH_NAMES.map((name, index) => {
-                  const monthNumber = index + 1;
+                {Array.from({ length: 12 }, (_, index) => index + 1).map((monthNumber) => {
+                  const name = monthLongNameForLocale(monthNumber, locale);
                   const key = `${year}-${String(monthNumber).padStart(2, "0")}`;
                   const item = historyByMonth.get(key);
                   const isFuture = key > todayMonth;
@@ -319,7 +327,11 @@ export function BankPeriodFilter({
                       key={key}
                       type="button"
                       disabled={isFuture}
-                      aria-label={`${monthShortName(monthNumber)}/${year} — ${name} de ${year}`}
+                      aria-label={t("period.monthAria", {
+                        short: monthShortNameForLocale(monthNumber, locale),
+                        year,
+                        name,
+                      })}
                       aria-pressed={isActiveMonth}
                       data-testid={`bank-period-month-${key}`}
                       data-active={isActiveMonth ? "true" : "false"}
@@ -337,19 +349,21 @@ export function BankPeriodFilter({
                       )}
                     >
                       <span className="flex w-full items-center justify-between gap-1">
-                        <span>{monthShortName(monthNumber)}</span>
+                        <span>{monthShortNameForLocale(monthNumber, locale)}</span>
                         <span
                           data-testid={`month-status-${key}`}
                           data-status={item?.status ?? "SEM_DADOS"}
                           title={
                             item?.status
-                              ? `Farol: ${STATUS_LABEL[item.status]}${item.hasSnapshot ? " (snapshot mensal)" : ""}`
-                              : "Sem snapshot mensal"
+                              ? t(item.hasSnapshot ? "period.healthTitleSnapshot" : "period.healthTitle", {
+                                  status: statusLabel[item.status],
+                                })
+                              : t("period.healthNoSnapshot")
                           }
                           aria-label={
                             item?.status
-                              ? `Saúde financeira: ${STATUS_LABEL[item.status]}`
-                              : "Sem dados de saúde financeira"
+                              ? t("period.healthAria", { status: statusLabel[item.status] })
+                              : t("period.healthNone")
                           }
                           className={cn(
                             "size-2 shrink-0 rounded-full",
@@ -361,8 +375,8 @@ export function BankPeriodFilter({
                         <span
                           data-testid={`month-bank-${key}`}
                           data-available={item?.hasBank ? "true" : "false"}
-                          title={item?.hasBank ? "Extrato disponível" : "Sem extrato"}
-                          aria-label={item?.hasBank ? "Extrato disponível" : "Sem extrato"}
+                          title={item?.hasBank ? t("period.bankAvailable") : t("period.bankMissing")}
+                          aria-label={item?.hasBank ? t("period.bankAvailable") : t("period.bankMissing")}
                           className={cn(
                             "inline-flex size-4 items-center justify-center rounded",
                             item?.hasBank
@@ -375,10 +389,8 @@ export function BankPeriodFilter({
                         <span
                           data-testid={`month-card-${key}`}
                           data-available={item?.hasCard ? "true" : "false"}
-                          title={item?.hasCard ? "Fatura de cartão disponível" : "Sem fatura de cartão"}
-                          aria-label={
-                            item?.hasCard ? "Cartão disponível" : "Sem fatura de cartão"
-                          }
+                          title={item?.hasCard ? t("period.cardAvailable") : t("period.cardMissing")}
+                          aria-label={item?.hasCard ? t("period.cardAvailable") : t("period.cardMissing")}
                           className={cn(
                             "inline-flex size-4 items-center justify-center rounded",
                             item?.hasCard
@@ -391,8 +403,8 @@ export function BankPeriodFilter({
                         <span
                           data-testid={`month-payslip-${key}`}
                           data-available={item?.hasPayslip ? "true" : "false"}
-                          title={item?.hasPayslip ? "Holerite disponível" : "Sem holerite"}
-                          aria-label={item?.hasPayslip ? "Holerite disponível" : "Sem holerite"}
+                          title={item?.hasPayslip ? t("period.payslipAvailable") : t("period.payslipMissing")}
+                          aria-label={item?.hasPayslip ? t("period.payslipAvailable") : t("period.payslipMissing")}
                           className={cn(
                             "inline-flex size-4 items-center justify-center rounded",
                             item?.hasPayslip
@@ -410,22 +422,22 @@ export function BankPeriodFilter({
 
               <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1 border-t pt-2 text-[9px] text-muted-foreground">
                 <span className="inline-flex items-center gap-1">
-                  <Landmark className="size-2.5 text-sky-600" /> Extrato
+                  <Landmark className="size-2.5 text-sky-600" /> {t("period.bank")}
                 </span>
                 <span className="inline-flex items-center gap-1">
-                  <CreditCard className="size-2.5 text-violet-600" /> Cartão
+                  <CreditCard className="size-2.5 text-violet-600" /> {t("period.card")}
                 </span>
                 <span className="inline-flex items-center gap-1">
-                  <ReceiptText className="size-2.5 text-emerald-600" /> Holerite
+                  <ReceiptText className="size-2.5 text-emerald-600" /> {t("period.payslip")}
                 </span>
                 <span className="inline-flex items-center gap-1">
-                  <span className="size-2 rounded-full bg-emerald-500" /> Saudável
+                  <span className="size-2 rounded-full bg-emerald-500" /> {t("snapshotStatus.SAUDAVEL")}
                 </span>
                 <span className="inline-flex items-center gap-1">
-                  <span className="size-2 rounded-full bg-amber-500" /> Atenção
+                  <span className="size-2 rounded-full bg-amber-500" /> {t("snapshotStatus.ATENCAO")}
                 </span>
                 <span className="inline-flex items-center gap-1">
-                  <span className="size-2 rounded-full bg-red-500" /> Crítico
+                  <span className="size-2 rounded-full bg-red-500" /> {t("snapshotStatus.CRITICO")}
                 </span>
               </div>
             </div>
@@ -439,15 +451,15 @@ export function BankPeriodFilter({
             onChange={(event) => {
               if (event.target.value) go({ month: event.target.value });
             }}
-            aria-label="Mês de referência"
+            aria-label={t("period.monthReference")}
             className="h-8 w-auto min-w-[150px] text-[11px]"
           >
             <option value="" disabled>
-              Mês de referência…
+              {t("period.monthPlaceholder")}
             </option>
             {options.map((month) => (
               <option key={month} value={month}>
-                {monthLabel(month)}
+                {formatMonthOptionLabel(month, locale)}
               </option>
             ))}
           </Select>
@@ -458,46 +470,46 @@ export function BankPeriodFilter({
             const value = event.target.value;
             if (value) go({ days: value });
           }}
-          aria-label="Janela em dias"
+          aria-label={t("period.daysWindow")}
           className={cn("h-8 w-auto min-w-[150px] text-[11px]", !period.days && "text-muted-foreground")}
         >
-          <option value="">Janela em dias…</option>
+          <option value="">{t("period.daysPlaceholder")}</option>
           {DAY_WINDOWS.map((days) => (
             <option key={days} value={days}>
-              Últimos {days} dias
+              {t("period.lastDays", { days })}
             </option>
           ))}
         </Select>
         <span className="text-[11px] text-muted-foreground" data-testid="bank-period-label">
-          {period.label}
+          {periodLabelForLocale(period, locale) || period.label}
         </span>
       </div>
-      <div className="flex flex-wrap items-center gap-2" role="tablist" aria-label="Painéis do dashboard">
+      <div className="flex flex-wrap items-center gap-2" role="tablist" aria-label={t("period.tablist")}>
         <ViewTab
           href={hrefFor("current")}
           active={view === "current"}
-          label="Conta corrente"
+          label={t("dashboard.tab.current")}
           icon={Wallet}
           testId="tab-current"
         />
         <ViewTab
           href={hrefFor("card")}
           active={view === "card"}
-          label="Cartão de crédito"
+          label={t("dashboard.tab.card")}
           icon={CreditCard}
           testId="tab-card"
         />
         <ViewTab
           href={hrefFor("work")}
           active={view === "work"}
-          label="Despesas de trabalho"
+          label={t("dashboard.tab.work")}
           icon={BriefcaseBusiness}
           testId="tab-work"
         />
         <ViewTab
           href={hrefFor("payslip")}
           active={view === "payslip"}
-          label="Holerite"
+          label={t("dashboard.tab.payslip")}
           icon={ReceiptText}
           testId="tab-payslip"
         />

@@ -104,6 +104,46 @@
   .scroll-thin::-webkit-scrollbar-thumb {
     @apply rounded-full bg-border;
   }
+
+  /* Tokens semânticos de valores monetários (WCAG AA em fundo claro/escuro). */
+  .money-in {
+    @apply text-emerald-700 dark:text-emerald-400 print:text-emerald-800;
+  }
+  .money-out {
+    @apply text-rose-700 dark:text-rose-400 print:text-red-800;
+  }
+  .money-transfer {
+    @apply text-blue-700 dark:text-blue-400 print:text-blue-800;
+  }
+  .money-neutral {
+    @apply text-slate-600 dark:text-slate-400 print:text-slate-700;
+  }
+
+  .money-surface-in {
+    @apply border-emerald-200 bg-emerald-50 dark:border-emerald-500/30 dark:bg-emerald-500/10 print:border-emerald-300 print:bg-emerald-50;
+  }
+  .money-surface-out {
+    @apply border-rose-200 bg-rose-50 dark:border-rose-500/30 dark:bg-rose-500/10 print:border-red-300 print:bg-rose-50;
+  }
+  .money-surface-transfer {
+    @apply border-blue-200 bg-blue-50 dark:border-blue-500/30 dark:bg-blue-500/10 print:border-blue-300 print:bg-blue-50;
+  }
+  .money-surface-neutral {
+    @apply border-slate-200 bg-slate-50 dark:border-slate-500/30 dark:bg-slate-500/10 print:border-slate-300 print:bg-slate-50;
+  }
+
+  .money-dot-in {
+    @apply bg-emerald-600 dark:bg-emerald-400;
+  }
+  .money-dot-out {
+    @apply bg-rose-600 dark:bg-rose-400;
+  }
+  .money-dot-transfer {
+    @apply bg-blue-600 dark:bg-blue-400;
+  }
+  .money-dot-neutral {
+    @apply bg-slate-500 dark:bg-slate-400;
+  }
 }
 
 @layer utilities {
@@ -122,6 +162,25 @@
 @media print {
   @page {
     margin: 14mm;
+  }
+
+  html,
+  body {
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+
+  .money-in {
+    color: #065f46 !important;
+  }
+  .money-out {
+    color: #991b1b !important;
+  }
+  .money-transfer {
+    color: #1e40af !important;
+  }
+  .money-neutral {
+    color: #334155 !important;
   }
 
   .app-sidebar,

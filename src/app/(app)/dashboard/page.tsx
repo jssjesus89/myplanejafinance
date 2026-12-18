@@ -20,9 +20,23 @@ import {
   getDashboardData,
   getPayslipForMonth,
 } from "@/lib/repository";
-import { monthFullLabel, monthShortLabel } from "@/lib/finance/history";
+import { AmountValue, MoneyColorLegend } from "@/components/ui/amount-value";
+import type { AmountMode } from "@/lib/finance/amount-tone";
+import { getServerLocale } from "@/lib/i18n/server";
+import { getMessages } from "@/lib/i18n/messages";
+import {
+  formatCurrencyForLocale,
+  formatDateForLocale,
+  formatPercentForLocale,
+  monthFullLabelForLocale,
+  monthShortLabelForLocale,
+  periodLabelForLocale,
+  translate,
+  type MessageKey,
+  type Messages,
+} from "@/lib/i18n";
 import type { PeriodDelta } from "@/lib/types";
-import { formatBRL, formatPercent, cn, formatDate, monthKey } from "@/lib/utils";
+import { cn, monthKey } from "@/lib/utils";
 import { Alert } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -39,9 +53,19 @@ import { WorkExpensesPanel } from "./work-expenses-panel";
 
 export const dynamic = "force-dynamic";
 
+type MetricAmount = {
+  value: number;
+  transactionType?: string | null;
+  payslipItemKind?: string | null;
+  mode?: AmountMode;
+  showSign?: boolean;
+  showIcon?: boolean;
+};
+
 function MetricCard({
   title,
   value,
+  amount,
   hint,
   icon: Icon,
   tone = "neutral",
@@ -49,7 +73,8 @@ function MetricCard({
   testId,
 }: {
   title: string;
-  value: string;
+  value?: string;
+  amount?: MetricAmount;
   hint: string;
   icon: React.ElementType;
   tone?: "neutral" | "positive" | "negative" | "warning";
@@ -58,9 +83,9 @@ function MetricCard({
 }) {
   const toneClass =
     tone === "positive"
-      ? "text-emerald-600 dark:text-emerald-400"
+      ? "text-emerald-700 dark:text-emerald-400"
       : tone === "negative"
-        ? "text-red-600 dark:text-red-400"
+        ? "text-rose-700 dark:text-rose-400"
         : tone === "warning"
           ? "text-amber-600 dark:text-amber-400"
           : "text-foreground";
@@ -73,34 +98,44 @@ function MetricCard({
           <Icon className="size-4" />
         </span>
       </div>
-      <p className={cn("mt-3 text-[22px] font-semibold leading-tight tracking-tight", toneClass)}>{value}</p>
+      {amount ? (
+        <AmountValue
+          value={amount.value}
+          transactionType={amount.transactionType}
+          payslipItemKind={amount.payslipItemKind}
+          mode={amount.mode}
+          showSign={amount.showSign}
+          showIcon={amount.showIcon}
+          className="mt-3 text-[22px] leading-tight tracking-tight"
+        />
+      ) : (
+        <p className={cn("mt-3 text-[22px] font-semibold leading-tight tracking-tight", toneClass)}>{value}</p>
+      )}
       <p className="mt-1 text-[11px] leading-relaxed text-muted-foreground">{hint}</p>
       {footer ? <div className="mt-3">{footer}</div> : null}
     </Card>
   );
 }
 
-const VIEW_SUBTITLES: Record<DashboardView, string> = {
-  current: "Conta corrente, cheque especial e movimentações do período selecionado.",
-  card: "Cartão de crédito: fatura, ciclo, limites, categorias e compras detalhadas.",
-  work: "Despesas de trabalho, reembolsos e prestação de contas do período selecionado.",
-  payslip: "Holerite: vencimentos, descontos com base legal trabalhista, FGTS e indicadores.",
-};
-
-function deltaText(delta: PeriodDelta) {
+function deltaText(
+  delta: PeriodDelta,
+  money: (value: number) => string,
+  percent: (value: number) => string,
+  t: (key: MessageKey, vars?: Record<string, string | number>) => string,
+) {
   const sign = delta.absolute > 0 ? "+" : delta.absolute < 0 ? "−" : "";
-  const absolute = `${sign}${formatBRL(Math.abs(delta.absolute))}`;
+  const absolute = `${sign}${money(Math.abs(delta.absolute))}`;
   if (delta.percent === null) {
-    return delta.absolute === 0 ? "sem variação" : `${absolute} (sem base no mês anterior)`;
+    return delta.absolute === 0 ? t("dashboard.metric.noChange") : `${absolute} ${t("dashboard.metric.noBase")}`;
   }
   const percentSign = delta.percent > 0 ? "+" : delta.percent < 0 ? "−" : "";
-  return `${absolute} (${percentSign}${formatPercent(Math.abs(delta.percent))})`;
+  return `${absolute} (${percentSign}${percent(Math.abs(delta.percent))})`;
 }
 
 function deltaTone(delta: PeriodDelta, kind: "income" | "expenses") {
   if (Math.abs(delta.absolute) < 0.005) return "text-muted-foreground";
   const positive = kind === "income" ? delta.absolute > 0 : delta.absolute < 0;
-  return positive ? "text-emerald-600 dark:text-emerald-400" : "text-red-600 dark:text-red-400";
+  return positive ? "text-emerald-700 dark:text-emerald-400" : "text-rose-700 dark:text-rose-400";
 }
 
 export default async function DashboardPage({
@@ -110,6 +145,13 @@ export default async function DashboardPage({
 }) {
   const user = await getAuthenticatedUser();
   if (!user) redirect("/login");
+
+  const locale = await getServerLocale();
+  const messages = getMessages(locale);
+  const t = (key: MessageKey, vars?: Record<string, string | number>) => translate(messages, key, vars);
+  const money = (value: number) => formatCurrencyForLocale(value, locale);
+  const percent = (value: number, digits = 1) => formatPercentForLocale(value, locale, digits);
+  const localDate = (value: string | Date) => formatDateForLocale(value, locale);
 
   const params = (await searchParams) ?? {};
   const days = Number(params.days);
@@ -160,6 +202,7 @@ export default async function DashboardPage({
   const overdraftUsage =
     overdraftLimit > 0 ? Math.min(100, (overdraftUsed / overdraftLimit) * 100) : 0;
   const explicitPeriod = Boolean(params.month || params.range === "last");
+  const periodLabelLocalized = periodLabelForLocale(period, locale) || period.label;
 
   let cardPanel: React.ReactNode = null;
   if (view === "card") {
@@ -186,7 +229,7 @@ export default async function DashboardPage({
       : [];
     const emptyMessage =
       explicitPeriod && period.month && !selected
-        ? `Nenhuma fatura de cartão importada para ${monthFullLabel(period.month)}. Navegue por outro mês ou importe a fatura desta competência.`
+        ? t("card.emptyMessageMonth", { month: monthFullLabelForLocale(period.month, locale) })
         : undefined;
     cardPanel = (
       <CreditCardPanel
@@ -206,7 +249,7 @@ export default async function DashboardPage({
     const payslip = explicitPeriod ? matching : matching ?? data.latestPayslip;
     const emptyMessage =
       explicitPeriod && period.month && !payslip
-        ? `Nenhum holerite importado para ${monthFullLabel(period.month)}. Navegue pelos meses ou importe o holerite desta competência.`
+        ? t("payslip.emptyCompetenceMessage", { month: monthFullLabelForLocale(period.month, locale) })
         : undefined;
     payslipPanel = <PayslipPanel payslip={payslip} emptyMessage={emptyMessage} />;
   }
@@ -217,12 +260,12 @@ export default async function DashboardPage({
         <div>
           <div className="flex flex-wrap items-center gap-2 text-[11px] font-medium uppercase tracking-[0.18em] text-muted-foreground">
             <CalendarDays className="size-3.5" />
-            {period.label}
+            {periodLabelLocalized}
           </div>
           <h1 className="mt-1 text-2xl font-semibold tracking-tight sm:text-3xl">
-            Olá, {user.firstName}
+            {t("dashboard.greeting", { name: user.firstName })}
           </h1>
-          <p className="mt-1 text-sm text-muted-foreground">{VIEW_SUBTITLES[view]}</p>
+          <p className="mt-1 text-sm text-muted-foreground">{t(`dashboard.subtitle.${view}` as MessageKey)}</p>
         </div>
         <div className="flex flex-col items-start gap-2 lg:items-end">
           <BankPeriodFilter
@@ -235,12 +278,12 @@ export default async function DashboardPage({
           <div className="flex gap-2">
             <Button asChild variant="outline">
               <Link href="/importar">
-                <UploadCloud className="size-4" /> Importar
+                <UploadCloud className="size-4" /> {t("dashboard.import")}
               </Link>
             </Button>
             <Button asChild>
               <Link href="/transacoes?new=1">
-                <Plus className="size-4" /> Novo lançamento
+                <Plus className="size-4" /> {t("dashboard.newTransaction")}
               </Link>
             </Button>
           </div>
@@ -251,9 +294,9 @@ export default async function DashboardPage({
         <Alert variant="info" data-testid="retroactive-banner">
           <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
             <p>
-              Visualizando competência retroativa:{" "}
-              <strong data-testid="retroactive-period-label">{monthFullLabel(period.month)}</strong>{" "}
-              <span className="text-[11px] opacity-80">({monthShortLabel(period.month)})</span>
+              {t("dashboard.retroactiveBanner")}{" "}
+              <strong data-testid="retroactive-period-label">{monthFullLabelForLocale(period.month, locale)}</strong>{" "}
+              <span className="text-[11px] opacity-80">({monthShortLabelForLocale(period.month, locale)})</span>
             </p>
             <Button
               asChild
@@ -263,7 +306,7 @@ export default async function DashboardPage({
               data-testid="retroactive-back-current"
             >
               <Link href={`/dashboard${view === "current" ? "" : `?view=${view}`}`}>
-                Voltar para Mês atual
+                {t("dashboard.backToCurrent")}
               </Link>
             </Button>
           </div>
@@ -277,7 +320,7 @@ export default async function DashboardPage({
           periodTransactions={data.periodTransactions}
           allTransactions={data.transactions}
           refundPocket={refundPocket}
-          periodLabel={period.label}
+          periodLabel={periodLabelLocalized}
           categories={data.categories}
         />
       ) : null}
@@ -288,12 +331,12 @@ export default async function DashboardPage({
         <>
           <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-5">
             <MetricCard
-              title={isRetroactive ? "Saldo histórico do mês" : "Saldo atualizado do banco"}
-              value={formatBRL(displayBalance)}
+              title={isRetroactive ? t("dashboard.metric.balanceHistorical") : t("dashboard.metric.balanceCurrent")}
+              amount={{ value: displayBalance, mode: "signed", showSign: true }}
               hint={
                 isRetroactive
-                  ? `Saldo acumulado até ${formatDate(`${period.end}T12:00:00`)}`
-                  : "Saldo em conta após a última importação"
+                  ? t("dashboard.metric.balanceHistoricalHint", { date: localDate(`${period.end}T12:00:00`) })
+                  : t("dashboard.metric.balanceHint")
               }
               icon={Wallet}
               tone={displayBalance >= 0 ? "positive" : "negative"}
@@ -301,49 +344,49 @@ export default async function DashboardPage({
               footer={
                 isRetroactive ? (
                   <Badge variant="outline" className="text-[9px]" data-testid="historical-balance-badge">
-                    Saldo histórico do mês
+                    {t("dashboard.metric.historicalBadge")}
                   </Badge>
                 ) : undefined
               }
             />
             <MetricCard
-              title="Cheque especial utilizado"
-              value={formatBRL(overdraftUsed)}
-              hint={`${formatPercent(overdraftUsage / 100)} do limite total`}
+              title={t("dashboard.metric.overdraftUsed")}
+              amount={{ value: overdraftUsed, mode: "debt", showSign: true }}
+              hint={t("dashboard.metric.overdraftHint", { percent: percent(overdraftUsage / 100) })}
               icon={Landmark}
               tone={overdraftUsed > 0 ? "negative" : "positive"}
               testId="metric-overdraft-used"
             />
             <MetricCard
-              title="Limite disponível"
-              value={formatBRL(overdraftAvailable)}
-              hint={`Limite total contratado: ${formatBRL(overdraftLimit)}`}
+              title={t("dashboard.metric.limitAvailable")}
+              amount={{ value: overdraftAvailable, mode: "signed", showSign: true }}
+              hint={t("dashboard.metric.limitHint", { value: money(overdraftLimit) })}
               icon={ShieldCheck}
               tone="positive"
               testId="metric-overdraft-available"
             />
             <MetricCard
-              title="Total de entradas"
-              value={formatBRL(periodSummary.income)}
-              hint={`Entradas no período · ${period.label}`}
+              title={t("dashboard.metric.totalIncome")}
+              amount={{ value: periodSummary.income, transactionType: "INCOME", showSign: true }}
+              hint={t("dashboard.metric.incomeHint", { period: periodLabelLocalized })}
               icon={ArrowUpDown}
               tone="positive"
               testId="metric-period-income"
               footer={
                 isRetroactive && periodComparison ? (
                   <p className="text-[10px] text-muted-foreground" data-testid="metric-period-income-mom">
-                    vs. mês anterior ({monthShortLabel(periodComparison.previousMonth)}):{" "}
+                    {t("dashboard.metric.mom", { month: monthShortLabelForLocale(periodComparison.previousMonth, locale) })}{" "}
                     <strong className={deltaTone(periodComparison.income, "income")}>
-                      {deltaText(periodComparison.income)}
+                      {deltaText(periodComparison.income, money, percent, t)}
                     </strong>
                   </p>
                 ) : undefined
               }
             />
             <MetricCard
-              title="Total de saídas"
-              value={formatBRL(periodSummary.expenses)}
-              hint={`Saídas no período · ${period.label}`}
+              title={t("dashboard.metric.totalExpenses")}
+              amount={{ value: periodSummary.expenses, transactionType: "EXPENSE", showSign: true }}
+              hint={t("dashboard.metric.expensesHint", { period: periodLabelLocalized })}
               icon={HandCoins}
               tone={periodSummary.expenses > 0 ? "negative" : "neutral"}
               testId="metric-period-expenses"
@@ -351,14 +394,14 @@ export default async function DashboardPage({
                 <div className="space-y-1">
                   {isRetroactive && periodComparison ? (
                     <p className="text-[10px] text-muted-foreground" data-testid="metric-period-expenses-mom">
-                      vs. mês anterior ({monthShortLabel(periodComparison.previousMonth)}):{" "}
+                      {t("dashboard.metric.mom", { month: monthShortLabelForLocale(periodComparison.previousMonth, locale) })}{" "}
                       <strong className={deltaTone(periodComparison.expenses, "expenses")}>
-                        {deltaText(periodComparison.expenses)}
+                        {deltaText(periodComparison.expenses, money, percent, t)}
                       </strong>
                     </p>
                   ) : null}
                   <p className="text-[10px] text-muted-foreground">
-                    A receber (reembolsos): <strong>{formatBRL(periodPendingReimbursements)}</strong>
+                    {t("dashboard.metric.receivable")} <strong>{money(periodPendingReimbursements)}</strong>
                   </p>
                 </div>
               }
@@ -366,23 +409,21 @@ export default async function DashboardPage({
           </div>
 
           {phase1 ? (
-            <Alert variant="warning" title="Fase 1 — saneamento prioritário">
+            <Alert variant="warning" title={t("dashboard.phase1.title")}>
               <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
                 <p>
-                  Seu fluxo livre está negativo ou o comprometimento de renda passou de 50%. O custo do
-                  cheque especial (~8% a.m.) e do consignado supera o CDI líquido: amortizar dívida é o
-                  melhor “investimento” agora.
+                  {t("dashboard.phase1.text")}
                 </p>
                 <Button asChild size="sm" variant="outline" className="shrink-0">
                   <Link href="/investimentos">
-                    Ver plano <ArrowRight className="size-3.5" />
+                    {t("dashboard.phase1.cta")} <ArrowRight className="size-3.5" />
                   </Link>
                 </Button>
               </div>
             </Alert>
           ) : (
-            <Alert variant="success" title="Fluxo positivo">
-              Avalie a Fase 2: completar a reserva de emergência com liquidez diária antes de diversificar.
+            <Alert variant="success" title={t("dashboard.phase2.title")}>
+              {t("dashboard.phase2.text")}
             </Alert>
           )}
 
@@ -390,15 +431,15 @@ export default async function DashboardPage({
             <Card>
               <CardHeader className="flex-row items-start justify-between space-y-0">
                 <div>
-                  <CardTitle>Gastos por categoria</CardTitle>
-                  <CardDescription>Despesas do período selecionado</CardDescription>
+                  <CardTitle>{t("dashboard.chart.spendingTitle")}</CardTitle>
+                  <CardDescription>{t("dashboard.chart.spendingDesc")}</CardDescription>
                 </div>
-                <Badge variant="outline">{period.label}</Badge>
+                <Badge variant="outline">{periodLabelLocalized}</Badge>
               </CardHeader>
               <CardContent>
                 <CategoryDrilldown
                   periodTransactions={data.periodTransactions}
-                  periodLabel={period.label}
+                  periodLabel={periodLabelLocalized}
                   categories={data.categories}
                 />
               </CardContent>
@@ -407,11 +448,11 @@ export default async function DashboardPage({
             <Card>
               <CardHeader className="flex-row items-start justify-between space-y-0">
                 <div>
-                  <CardTitle>Receitas vs. despesas</CardTitle>
-                  <CardDescription>Fluxo mensal do período · despesas de trabalho destacadas</CardDescription>
+                  <CardTitle>{t("dashboard.chart.cashflowTitle")}</CardTitle>
+                  <CardDescription>{t("dashboard.chart.cashflowDesc")}</CardDescription>
                 </div>
                 <Badge variant="outline">
-                  <ShieldCheck className="size-3" /> dados anonimizados
+                  <ShieldCheck className="size-3" /> {t("dashboard.chart.anonymized")}
                 </Badge>
               </CardHeader>
               <CardContent>
@@ -424,14 +465,14 @@ export default async function DashboardPage({
             <Card>
               <CardHeader className="flex-row items-start justify-between space-y-0">
                 <div>
-                  <CardTitle>Curva de redução de dívidas</CardTitle>
+                  <CardTitle>{t("dashboard.chart.debtTitle")}</CardTitle>
                   <CardDescription>
-                    Projeção de 36 meses · cenário acelerado com R$ 500/mês adicionais
+                    {t("dashboard.chart.debtDesc")}
                   </CardDescription>
                 </div>
                 <Button asChild size="sm" variant="ghost">
                   <Link href="/simulador">
-                    Simular <ArrowRight className="size-3.5" />
+                    {t("dashboard.chart.simulate")} <ArrowRight className="size-3.5" />
                   </Link>
                 </Button>
               </CardHeader>
@@ -443,21 +484,19 @@ export default async function DashboardPage({
             <div className="space-y-4">
               <Card>
                 <CardHeader className="pb-3">
-                  <CardTitle>Cheque especial</CardTitle>
-                  <CardDescription>Alerta de juros rotativos ~8% a.m.</CardDescription>
+                  <CardTitle>{t("dashboard.overdraft.title")}</CardTitle>
+                  <CardDescription>{t("dashboard.overdraft.desc")}</CardDescription>
                 </CardHeader>
                 <CardContent className="space-y-3">
                   <div className="flex items-end justify-between">
                     <div>
                       <p className="text-[10px] uppercase tracking-wider text-muted-foreground">
-                        {isRetroactive ? "Saldo histórico do mês" : "Saldo em conta"}
+                        {isRetroactive ? t("dashboard.overdraft.balanceHistorical") : t("dashboard.overdraft.balance")}
                       </p>
-                      <p className={cn("text-lg font-semibold", displayBalance < 0 ? "text-red-600 dark:text-red-400" : "text-emerald-600")}>
-                        {formatBRL(displayBalance)}
-                      </p>
+                      <AmountValue value={displayBalance} mode="signed" showSign={false} className="text-lg" />
                     </div>
                     <p className="text-[10px] text-muted-foreground">
-                      Limite {formatBRL(checking?.overdraftLimit ?? 0)}
+                      {t("dashboard.overdraft.limit", { value: money(checking?.overdraftLimit ?? 0) })}
                     </p>
                   </div>
                   <Progress
@@ -465,8 +504,7 @@ export default async function DashboardPage({
                     indicatorClassName={overdraftUsage > 70 ? "bg-red-500" : overdraftUsage > 40 ? "bg-amber-500" : "bg-emerald-500"}
                   />
                   <p className="text-[10px] text-muted-foreground">
-                    {formatPercent(overdraftUsage / 100)} do limite utilizado · custo aproximado de{" "}
-                    {formatBRL(Math.abs(Math.min(0, displayBalance)) * 0.08)}/mês em juros.
+                    {t("dashboard.overdraft.note", { percent: percent(overdraftUsage / 100), cost: money(Math.abs(Math.min(0, displayBalance)) * 0.08) })}
                   </p>
                 </CardContent>
               </Card>
@@ -474,8 +512,8 @@ export default async function DashboardPage({
               <Card>
                 <CardHeader className="flex-row items-center justify-between space-y-0 pb-3">
                   <div>
-                    <CardTitle>Contratos ativos</CardTitle>
-                    <CardDescription>Saldo de quitação</CardDescription>
+                    <CardTitle>{t("dashboard.contracts.title")}</CardTitle>
+                    <CardDescription>{t("dashboard.contracts.desc")}</CardDescription>
                   </div>
                   <Badge variant="destructive">{otherDebts.length}</Badge>
                 </CardHeader>
@@ -491,14 +529,14 @@ export default async function DashboardPage({
                           <div className="min-w-0">
                             <p className="truncate text-xs font-medium">{debt.name}</p>
                             <p className="text-[10px] text-muted-foreground">
-                              {formatPercent(debt.monthlyRate)} a.m.
+                              {percent(debt.monthlyRate)} a.m.
                               {debt.totalInstallments
-                                ? ` · ${debt.paidInstallments}/${debt.totalInstallments} parcelas`
-                                : " · fatura aberta"}
+                                ? ` · ${t("dashboard.contracts.installments", { paid: debt.paidInstallments, total: debt.totalInstallments })}`
+                                : ` · ${t("dashboard.contracts.openInvoice")}`}
                             </p>
                           </div>
                           <p className="shrink-0 text-xs font-semibold">
-                            {formatBRL(debt.payoffBalance ?? debt.outstandingBalance)}
+                            <AmountValue value={debt.payoffBalance ?? debt.outstandingBalance} mode="debt" className="text-xs" />
                           </p>
                         </div>
                         {debt.totalInstallments ? <Progress value={progress} className="h-1.5" /> : null}
@@ -514,18 +552,19 @@ export default async function DashboardPage({
             <Card>
               <CardHeader className="flex-row items-center justify-between space-y-0">
                 <div>
-                  <CardTitle>Entradas e saídas do período</CardTitle>
+                  <CardTitle>{t("dashboard.entries.title")}</CardTitle>
                   <CardDescription>
-                    {period.label} · detalhamento com filtros e totais
+                    {t("dashboard.entries.desc", { period: periodLabelLocalized })}
                   </CardDescription>
                 </div>
                 <Button asChild size="sm" variant="ghost">
                   <Link href="/transacoes">
-                    Ver todos <ArrowRight className="size-3.5" />
+                    {t("dashboard.entries.viewAll")} <ArrowRight className="size-3.5" />
                   </Link>
                 </Button>
               </CardHeader>
               <CardContent>
+                <MoneyColorLegend className="mb-2" testId="dashboard-money-legend" />
                 <BankTransactionsTable
                   transactions={data.periodTransactions}
                   categories={data.categories}
@@ -539,25 +578,25 @@ export default async function DashboardPage({
                   <CardHeader className="flex-row items-center justify-between space-y-0 pb-3">
                     <div>
                       <CardTitle className="flex items-center gap-1.5">
-                        <ReceiptText className="size-4 text-primary" /> Último holerite
+                        <ReceiptText className="size-4 text-primary" /> {t("dashboard.latestPayslip.title")}
                       </CardTitle>
                       <CardDescription>
-                        Competência {data.latestPayslip.referenceLabel ?? data.latestPayslip.referenceMonth}
-                        {data.latestPayslip.isProvisional ? " · provisório" : " · definitivo"}
+                        {t("dashboard.latestPayslip.competence", { label: data.latestPayslip.referenceLabel ?? data.latestPayslip.referenceMonth })}
+                        {data.latestPayslip.isProvisional ? ` · ${t("payslipStatus.provisional")}` : ` · ${t("payslipStatus.definitive")}`}
                       </CardDescription>
                     </div>
                     <Badge variant={data.latestPayslip.isProvisional ? "warning" : "success"}>
-                      {formatBRL(data.latestPayslip.netTotal)}
+                      {money(data.latestPayslip.netTotal)}
                     </Badge>
                   </CardHeader>
                   <CardContent className="space-y-2">
                     <div className="flex items-center justify-between text-xs">
-                      <span className="text-muted-foreground">Vencimentos</span>
-                      <span className="font-medium">{formatBRL(data.latestPayslip.grossTotal)}</span>
+                      <span className="text-muted-foreground">{t("dashboard.latestPayslip.earnings")}</span>
+                      <AmountValue value={data.latestPayslip.grossTotal} payslipItemKind="EARNING" className="text-xs" />
                     </div>
                     <div className="flex items-center justify-between text-xs">
-                      <span className="text-muted-foreground">Descontos</span>
-                      <span className="font-medium">{formatBRL(data.latestPayslip.deductionsTotal)}</span>
+                      <span className="text-muted-foreground">{t("dashboard.latestPayslip.deductions")}</span>
+                      <AmountValue value={data.latestPayslip.deductionsTotal} payslipItemKind="DEDUCTION" className="text-xs" />
                     </div>
                     <Button asChild variant="outline" size="sm" className="mt-1 w-full">
                       <Link
@@ -567,7 +606,7 @@ export default async function DashboardPage({
                             : "/dashboard?view=payslip"
                         }
                       >
-                        Ver holerite detalhado
+                        {t("dashboard.latestPayslip.view")}
                       </Link>
                     </Button>
                   </CardContent>
@@ -577,11 +616,11 @@ export default async function DashboardPage({
               <Card>
                 <CardHeader className="flex-row items-center justify-between space-y-0 pb-3">
                   <div>
-                    <CardTitle>Despesas recorrentes</CardTitle>
-                    <CardDescription>Alertas de corte</CardDescription>
+                    <CardTitle>{t("dashboard.recurring.title")}</CardTitle>
+                    <CardDescription>{t("dashboard.recurring.desc")}</CardDescription>
                   </div>
                   <Badge variant="warning">
-                    {formatBRL(recurring.reduce((acc, r) => acc + r.amount, 0))}/mês
+                    {t("dashboard.recurring.month", { value: money(recurring.reduce((acc, r) => acc + r.amount, 0)) })}
                   </Badge>
                 </CardHeader>
                 <CardContent className="space-y-3">
@@ -590,11 +629,11 @@ export default async function DashboardPage({
                       <div>
                         <p className="text-xs font-medium">{item.name}</p>
                         <p className="text-[10px] text-muted-foreground">
-                          {item.alertLevel === "cut" ? "Candidata a corte" : "Revisar necessidade"}
+                          {item.alertLevel === "cut" ? t("dashboard.recurring.cut") : t("dashboard.recurring.review")}
                         </p>
                       </div>
                       <div className="text-right">
-                        <p className="text-xs font-semibold">{formatBRL(item.amount)}</p>
+                        <AmountValue value={item.amount} transactionType="EXPENSE" className="text-xs" />
                         <Badge variant={item.alertLevel === "cut" ? "destructive" : "warning"} className="mt-0.5 text-[9px]">
                           {item.alertLevel}
                         </Badge>
@@ -607,23 +646,23 @@ export default async function DashboardPage({
               <Card>
                 <CardHeader className="flex-row items-center justify-between space-y-0 pb-3">
                   <div>
-                    <CardTitle>Reembolsos pendentes</CardTitle>
-                    <CardDescription>Cofre blindado</CardDescription>
+                    <CardTitle>{t("dashboard.pending.title")}</CardTitle>
+                    <CardDescription>{t("dashboard.pending.desc")}</CardDescription>
                   </div>
-                  <Badge variant="success">{formatBRL(refundPocket)}</Badge>
+                  <Badge variant="success">{money(refundPocket)}</Badge>
                 </CardHeader>
                 <CardContent className="space-y-2.5">
                   {pending.slice(0, 4).map((tx) => (
                     <div key={tx.id} className="flex items-center justify-between gap-2 text-xs">
                       <span className="min-w-0 truncate text-muted-foreground">{tx.description}</span>
-                      <span className="shrink-0 font-medium">{formatBRL(tx.amount)}</span>
+                      <AmountValue value={tx.amount} transactionType="EXPENSE" className="shrink-0 text-xs" />
                     </div>
                   ))}
                   {pending.length === 0 ? (
-                    <p className="text-xs text-muted-foreground">Nenhum reembolso pendente.</p>
+                    <p className="text-xs text-muted-foreground">{t("dashboard.pending.empty")}</p>
                   ) : null}
                   <Button asChild variant="outline" size="sm" className="mt-1 w-full">
-                    <Link href="/reembolsos">Gerenciar reembolsos</Link>
+                    <Link href="/reembolsos">{t("dashboard.pending.manage")}</Link>
                   </Button>
                 </CardContent>
               </Card>

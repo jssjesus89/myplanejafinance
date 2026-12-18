@@ -10,6 +10,8 @@ import { Label } from "@/components/ui/label";
 import { PasswordField } from "@/components/auth/password-field";
 import { ApiError, postJson } from "@/lib/client";
 import { evaluatePassword } from "@/lib/password-strength";
+import { apiErrorMessage } from "@/lib/i18n";
+import { useI18n } from "@/lib/i18n/provider";
 
 export function RenewPasswordForm({
   firstName,
@@ -23,6 +25,7 @@ export function RenewPasswordForm({
   expired: boolean;
 }) {
   const router = useRouter();
+  const { t, locale } = useI18n();
   const [currentPassword, setCurrentPassword] = React.useState("");
   const [newPassword, setNewPassword] = React.useState("");
   const [loading, setLoading] = React.useState(false);
@@ -34,7 +37,7 @@ export function RenewPasswordForm({
 
     const strength = evaluatePassword(newPassword);
     if (!strength.ok) {
-      setError("Senha fraca. " + strength.issues.join(" "));
+      setError(`${t("auth.renew.weakPrefix")} ${t("errors.PASSWORD_WEAK")}`);
       return;
     }
 
@@ -44,7 +47,11 @@ export function RenewPasswordForm({
       router.replace("/dashboard");
       router.refresh();
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : "Não foi possível renovar a senha.");
+      setError(
+        err instanceof ApiError
+          ? apiErrorMessage(err.code, locale, err.message)
+          : t("errors.GENERIC"),
+      );
     } finally {
       setLoading(false);
     }
@@ -54,23 +61,23 @@ export function RenewPasswordForm({
     <div className="space-y-6">
       <div>
         <span className="mb-3 inline-flex items-center gap-1.5 rounded-full bg-amber-500/10 px-3 py-1 text-[11px] font-medium text-amber-700 dark:text-amber-300">
-          <CalendarClock className="size-3.5" /> Renovação periódica obrigatória
+          <CalendarClock className="size-3.5" /> {t("auth.renew.badge")}
         </span>
-        <h1 className="text-2xl font-semibold tracking-tight">Renove sua senha, {firstName}</h1>
+        <h1 className="text-2xl font-semibold tracking-tight">
+          {t("auth.renew.titleName", { name: firstName })}
+        </h1>
         <p className="mt-1.5 text-sm text-muted-foreground">
-          {expired
-            ? "Sua senha completou 15 dias. Por segurança, o acesso ao dashboard está bloqueado até a renovação."
-            : "Você pode antecipar a renovação da senha a qualquer momento."}
+          {expired ? t("auth.renew.expiredTextForm") : t("auth.renew.optionalText")}
         </p>
       </div>
 
       {expired ? (
-        <Alert variant="warning" title="Acesso bloqueado">
-          A política de segurança exige uma nova senha a cada 15 dias. O bloqueio vale para páginas e APIs.
+        <Alert variant="warning" title={t("auth.renew.blockedTitle")}>
+          {t("auth.renew.blockedText")}
         </Alert>
       ) : (
-        <Alert variant="info" title={`Senha com ${passwordAgeDays} dia(s) de uso`}>
-          A renovação é exigida ao completar 15 dias.
+        <Alert variant="info" title={t("auth.renew.ageTitle", { days: passwordAgeDays })}>
+          {t("auth.renew.renewalRequired")}
         </Alert>
       )}
 
@@ -78,7 +85,7 @@ export function RenewPasswordForm({
 
       <form onSubmit={submit} className="space-y-4">
         <div className="space-y-2">
-          <Label htmlFor="current-password">Senha atual</Label>
+          <Label htmlFor="current-password">{t("auth.renew.currentPassword")}</Label>
           <Input
             id="current-password"
             type="password"
@@ -87,12 +94,12 @@ export function RenewPasswordForm({
             onChange={(event) => setCurrentPassword(event.target.value)}
             required
           />
-          <p className="text-[11px] text-muted-foreground">Conta: {email}</p>
+          <p className="text-[11px] text-muted-foreground">{t("auth.renew.account", { email })}</p>
         </div>
 
         <PasswordField
           id="new-password"
-          label="Nova senha"
+          label={t("auth.renew.newPassword")}
           value={newPassword}
           onChange={setNewPassword}
           autoComplete="new-password"
@@ -100,14 +107,14 @@ export function RenewPasswordForm({
 
         <div className="rounded-xl border bg-muted/40 p-3 text-[11px] text-muted-foreground">
           <p className="flex items-center gap-1.5 font-medium text-foreground">
-            <History className="size-3.5" /> Histórico de senhas
+            <History className="size-3.5" /> {t("auth.renew.historyTitle")}
           </p>
-          <p className="mt-1">Não é permitido reutilizar as 3 últimas senhas. Sessões antigas serão invalidadas.</p>
+          <p className="mt-1">{t("auth.renew.historyText")}</p>
         </div>
 
         <Button type="submit" size="lg" className="w-full" disabled={loading}>
           {loading ? <Loader2 className="size-4 animate-spin" /> : <ShieldCheck className="size-4" />}
-          Renovar senha e continuar
+          {loading ? t("auth.renew.submitting") : t("auth.renew.submitFull")}
         </Button>
       </form>
     </div>

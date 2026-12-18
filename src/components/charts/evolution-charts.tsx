@@ -12,13 +12,16 @@ import {
   XAxis,
   YAxis,
 } from "recharts";
-import { formatBRL, formatBRLCompact } from "@/lib/utils";
+import { ChartTooltip } from "@/components/charts/chart-tooltip";
+import { useI18n } from "@/lib/i18n/provider";
+import { FINANCE_CHART_COLORS } from "@/lib/finance/amount-tone";
 
 type CashflowPoint = {
   label: string;
   income: number;
   expenses: number;
   freeCashFlow: number;
+  transfers?: number;
 };
 
 type WealthPoint = {
@@ -28,35 +31,17 @@ type WealthPoint = {
   netWorth: number | null;
 };
 
-function ChartTooltip({
-  active,
-  payload,
-  label,
-}: {
-  active?: boolean;
-  payload?: Array<{ name: string; value: number; color: string }>;
-  label?: string;
-}) {
-  if (!active || !payload?.length) return null;
-  return (
-    <div className="min-w-[160px] rounded-lg border bg-card px-3 py-2 text-xs shadow-soft">
-      <p className="mb-1 font-medium capitalize">{label}</p>
-      {payload
-        .filter((item) => item.value !== null && item.value !== undefined)
-        .map((item) => (
-          <p key={item.name} className="flex items-center justify-between gap-4 text-muted-foreground">
-            <span className="inline-flex items-center gap-1.5">
-              <span className="size-2 rounded-full" style={{ backgroundColor: item.color }} />
-              {item.name}
-            </span>
-            <span className="font-medium text-foreground">{formatBRL(item.value)}</span>
-          </p>
-        ))}
-    </div>
-  );
+function compact(value: number, locale: "pt-BR" | "en-US") {
+  return new Intl.NumberFormat(locale, {
+    style: "currency",
+    currency: "BRL",
+    notation: "compact",
+    maximumFractionDigits: 1,
+  }).format(value);
 }
 
 export function EvolutionCashflowChart({ data }: { data: CashflowPoint[] }) {
+  const { t, locale } = useI18n();
   return (
     <div className="h-72 w-full">
       <ResponsiveContainer width="100%" height="100%">
@@ -72,17 +57,50 @@ export function EvolutionCashflowChart({ data }: { data: CashflowPoint[] }) {
             tickLine={false}
             axisLine={false}
             tick={{ fontSize: 10, fill: "hsl(var(--muted-foreground))" }}
-            tickFormatter={(value) => formatBRLCompact(Number(value))}
+            tickFormatter={(value) => compact(Number(value), locale)}
             width={64}
           />
-          <Tooltip content={<ChartTooltip />} cursor={{ fill: "hsl(var(--accent) / .35)" }} />
+          <Tooltip
+            content={
+              <ChartTooltip
+                tones={{
+                  income: "in",
+                  expenses: "out",
+                  transfers: "transfer",
+                  freeCashFlow: "signed",
+                }}
+              />
+            }
+            cursor={{ fill: "hsl(var(--accent) / .35)" }}
+          />
           <Legend wrapperStyle={{ fontSize: 11, paddingTop: 8 }} iconType="circle" iconSize={7} />
-          <Bar dataKey="income" name="Receitas" fill="#10b981" radius={[4, 4, 0, 0]} maxBarSize={22} />
-          <Bar dataKey="expenses" name="Despesas" fill="#f43f5e" radius={[4, 4, 0, 0]} maxBarSize={22} />
+          <Bar
+            dataKey="income"
+            name={t("chart.cashflow.income")}
+            fill={FINANCE_CHART_COLORS.income}
+            radius={[4, 4, 0, 0]}
+            maxBarSize={22}
+          />
+          <Bar
+            dataKey="expenses"
+            name={t("chart.cashflow.expenses")}
+            fill={FINANCE_CHART_COLORS.expense}
+            radius={[4, 4, 0, 0]}
+            maxBarSize={22}
+          />
+          {data.some((point) => typeof point.transfers === "number") ? (
+            <Bar
+              dataKey="transfers"
+              name={t("chart.cashflow.transfers")}
+              fill={FINANCE_CHART_COLORS.transfer}
+              radius={[4, 4, 0, 0]}
+              maxBarSize={22}
+            />
+          ) : null}
           <Line
             dataKey="freeCashFlow"
-            name="Fluxo livre"
-            stroke="#0ea5e9"
+            name={t("chart.cashflow.free")}
+            stroke={FINANCE_CHART_COLORS.transfer}
             strokeWidth={2}
             dot={{ r: 2.5 }}
             type="monotone"
@@ -94,6 +112,7 @@ export function EvolutionCashflowChart({ data }: { data: CashflowPoint[] }) {
 }
 
 export function EvolutionWealthChart({ data }: { data: WealthPoint[] }) {
+  const { t, locale } = useI18n();
   return (
     <div className="h-72 w-full">
       <ResponsiveContainer width="100%" height="100%">
@@ -109,15 +128,25 @@ export function EvolutionWealthChart({ data }: { data: WealthPoint[] }) {
             tickLine={false}
             axisLine={false}
             tick={{ fontSize: 10, fill: "hsl(var(--muted-foreground))" }}
-            tickFormatter={(value) => formatBRLCompact(Number(value))}
+            tickFormatter={(value) => compact(Number(value), locale)}
             width={64}
           />
-          <Tooltip content={<ChartTooltip />} />
+          <Tooltip
+            content={
+              <ChartTooltip
+                tones={{
+                  debtBalance: "out",
+                  investmentBalance: "in",
+                  netWorth: "signed",
+                }}
+              />
+            }
+          />
           <Legend wrapperStyle={{ fontSize: 11, paddingTop: 8 }} iconType="circle" iconSize={7} />
           <Line
             dataKey="debtBalance"
-            name="Dívidas"
-            stroke="#f43f5e"
+            name={t("chart.wealth.debts")}
+            stroke={FINANCE_CHART_COLORS.expense}
             strokeWidth={2}
             dot={{ r: 2.5 }}
             type="monotone"
@@ -125,8 +154,8 @@ export function EvolutionWealthChart({ data }: { data: WealthPoint[] }) {
           />
           <Line
             dataKey="investmentBalance"
-            name="Investimentos"
-            stroke="#10b981"
+            name={t("chart.wealth.investments")}
+            stroke={FINANCE_CHART_COLORS.income}
             strokeWidth={2}
             dot={{ r: 2.5 }}
             type="monotone"
@@ -134,8 +163,8 @@ export function EvolutionWealthChart({ data }: { data: WealthPoint[] }) {
           />
           <Line
             dataKey="netWorth"
-            name="Patrimônio"
-            stroke="#6366f1"
+            name={t("chart.wealth.netWorth")}
+            stroke={FINANCE_CHART_COLORS.neutral}
             strokeWidth={2}
             dot={{ r: 2.5 }}
             type="monotone"

@@ -3,6 +3,7 @@ import { buildAdvisoryReport, type AdvisoryImportSummary } from "@/lib/advisory"
 import { getIndicators } from "@/lib/market";
 import { getDashboardData, getLatestImportSummary } from "@/lib/repository";
 import { importMetadataSchema } from "@/lib/validators";
+import { getServerLocale } from "@/lib/i18n/server";
 import type { DocumentMetadata } from "@/lib/import/types";
 
 export const dynamic = "force-dynamic";
@@ -97,6 +98,7 @@ export async function GET() {
   if (auth.response) return auth.response;
 
   try {
+    const locale = await getServerLocale();
     const [dashboard, indicators, latestImport] = await Promise.all([
       getDashboardData(auth.user.id),
       getIndicators(),
@@ -113,6 +115,7 @@ export async function GET() {
       indicators,
       refundPocket: dashboard.refundPocket,
       importSummary: toImportSummary(latestImport),
+      locale,
     });
 
     return json({ ok: true, report });

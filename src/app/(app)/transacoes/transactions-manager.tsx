@@ -27,19 +27,17 @@ import { NewCategoryDialog } from "@/components/category-form";
 import {
   canReconcileAsCardPayment,
   reconciliationBadge,
-  transactionTypeLabel,
 } from "@/lib/reconciliation-display";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Dialog } from "@/components/ui/dialog";
 import { Input, Select, Textarea } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { AmountValue, MoneyColorLegend } from "@/components/ui/amount-value";
 import { Switch } from "@/components/ui/switch";
 import { ApiError, deleteJson, patchJson, postJson } from "@/lib/client";
-import {
-  PAYMENT_METHODS,
-  PAYMENT_METHOD_DESCRIPTIONS,
-} from "@/lib/finance/payment-method";
+import { useI18n } from "@/lib/i18n/provider";
+import { PAYMENT_METHODS } from "@/lib/finance/payment-method";
 import type {
   Category,
   PaymentMethod,
@@ -47,7 +45,7 @@ import type {
   Transaction,
   TransactionType,
 } from "@/lib/types";
-import { cn, formatBRL, formatDate } from "@/lib/utils";
+import { cn } from "@/lib/utils";
 
 type FormState = {
   type: TransactionType;
@@ -79,12 +77,12 @@ const emptyForm = (): FormState => ({
   notes: "",
 });
 
-function toForm(tx: Transaction): FormState {
+function toForm(tx: Transaction, locale: "pt-BR" | "en-US" = "pt-BR"): FormState {
   return {
     type: tx.type,
     description: tx.description,
     merchant: tx.merchant ?? "",
-    amount: String(tx.amount).replace(".", ","),
+    amount: locale === "pt-BR" ? String(tx.amount).replace(".", ",") : String(tx.amount),
     date: tx.occurredAt.slice(0, 10),
     categoryId: tx.categoryId ?? "",
     paymentMethod: tx.paymentMethod ?? "",
@@ -106,6 +104,7 @@ export function TransactionsManager({
   openNew: boolean;
 }) {
   const router = useRouter();
+  const { t, locale, formatDate, formatCurrency, categoryName, paymentMethodLabel } = useI18n();
   const [transactions, setTransactions] = React.useState(initialTransactions);
   const [categories, setCategories] = React.useState(initialCategories);
   const [dialogOpen, setDialogOpen] = React.useState(openNew);
@@ -198,15 +197,20 @@ export function TransactionsManager({
         ),
       );
       setBulkNotice(
-        `Categoria de ${data.updated} lançamento(s) alterada para ${data.category.name}${
-          data.rulesSaved > 0 ? ` · ${data.rulesSaved} regra(s) memorizada(s)` : ""
-        }.`,
+        t("transactions.bulk.notice", {
+          count: data.updated,
+          category: categoryName(data.category),
+          rules:
+            data.rulesSaved > 0
+              ? t("transactions.bulk.rulesMemorized", { count: data.rulesSaved })
+              : "",
+        }),
       );
       setSelectedIds(new Set());
       router.refresh();
     } catch (err) {
       setBulkError(
-        err instanceof ApiError ? err.message : "Não foi possível alterar a categoria em lote.",
+        err instanceof ApiError ? err.message : t("transactions.bulk.error"),
       );
     } finally {
       setBulkBusy(false);
@@ -225,13 +229,11 @@ export function TransactionsManager({
       setTransactions((list) =>
         list.map((item) => (item.id === tx.id ? data.transaction : item)),
       );
-      setReconcileNotice(
-        "Lançamento conciliado como pagamento de fatura (Transferência — não somado nas despesas).",
-      );
+      setReconcileNotice(t("table.reconcileNotice"));
       router.refresh();
     } catch (err) {
       setReconcileError(
-        err instanceof ApiError ? err.message : "Não foi possível conciliar o lançamento.",
+        err instanceof ApiError ? err.message : t("table.reconcileError"),
       );
     } finally {
       setReconcileBusyId(null);
@@ -256,7 +258,7 @@ export function TransactionsManager({
 
   const openEdit = (tx: Transaction) => {
     setEditing(tx);
-    setForm(toForm(tx));
+    setForm(toForm(tx, locale));
     setError(null);
     setDialogOpen(true);
   };
@@ -265,9 +267,12 @@ export function TransactionsManager({
     event.preventDefault();
     setError(null);
 
-    const amount = Number(form.amount.replace(/\./g, "").replace(",", "."));
+    const rawAmount = form.amount.trim();
+    const amount = rawAmount.includes(",")
+      ? Number(rawAmount.replace(/\./g, "").replace(",", "."))
+      : Number(rawAmount);
     if (!Number.isFinite(amount) || amount <= 0) {
-      setError("Informe um valor maior que zero.");
+      setError(t("transactions.amountError"));
       return;
     }
 
@@ -298,14 +303,14 @@ export function TransactionsManager({
       setDialogOpen(false);
       router.refresh();
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : "Não foi possível salvar o lançamento.");
+      setError(err instanceof ApiError ? err.message : t("transactions.saveError"));
     } finally {
       setSaving(false);
     }
   };
 
   const remove = async (tx: Transaction) => {
-    if (!window.confirm(`Excluir "${tx.description}"? Esta ação não pode ser desfeita.`)) return;
+    if (!window.confirm(t("transactions.deleteConfirm", { description: tx.description }))) return;
     setDeletingId(tx.id);
     try {
       await deleteJson(`/api/transactions/${tx.id}`);
@@ -317,7 +322,7 @@ export function TransactionsManager({
       });
       router.refresh();
     } catch (err) {
-      window.alert(err instanceof ApiError ? err.message : "Não foi possível excluir.");
+      window.alert(err instanceof ApiError ? err.message : t("transactions.deleteError"));
     } finally {
       setDeletingId(null);
     }
@@ -331,7 +336,7 @@ export function TransactionsManager({
       setTransactions((list) => list.map((item) => (item.id === tx.id ? data.transaction : item)));
       router.refresh();
     } catch (err) {
-      window.alert(err instanceof ApiError ? err.message : "Não foi possível atualizar.");
+      window.alert(err instanceof ApiError ? err.message : t("transactions.updateError"));
     }
   };
 
@@ -347,24 +352,22 @@ export function TransactionsManager({
     <div className="space-y-5">
       <div className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
         <div>
-          <h1 className="text-2xl font-semibold tracking-tight sm:text-3xl">Lançamentos</h1>
-          <p className="mt-1 text-sm text-muted-foreground">
-            CRUD completo de receitas, despesas, compras parceladas e reembolsos.
-          </p>
+          <h1 className="text-2xl font-semibold tracking-tight sm:text-3xl">{t("transactions.title")}</h1>
+          <p className="mt-1 text-sm text-muted-foreground">{t("transactions.subtitleFull")}</p>
         </div>
         <div className="flex flex-wrap gap-2">
           <Button asChild variant="outline">
             <Link href="/transacoes?tab=categorias">
-              <Tag className="size-4" /> Categorias
+              <Tag className="size-4" /> {t("transactions.tab.categories")}
             </Link>
           </Button>
           <Button asChild variant="outline">
             <Link href="/importar">
-              <UploadCloud className="size-4" /> Importar
+              <UploadCloud className="size-4" /> {t("transactions.import")}
             </Link>
           </Button>
           <Button onClick={openCreate}>
-            <Plus className="size-4" /> Novo lançamento
+            <Plus className="size-4" /> {t("transactions.new")}
           </Button>
         </div>
       </div>
@@ -385,21 +388,23 @@ export function TransactionsManager({
       <div className="grid gap-3 sm:grid-cols-3">
         <Card className="p-4">
           <div className="flex items-center gap-2 text-xs text-muted-foreground">
-            <ArrowUpRight className="size-3.5 text-emerald-500" /> Receitas filtradas
+            <ArrowUpRight className="size-3.5 text-emerald-600" /> {t("transactions.incomeFiltered")}
           </div>
-          <p className="mt-1.5 text-lg font-semibold text-emerald-600 dark:text-emerald-400">{formatBRL(totals.income)}</p>
+          <AmountValue value={totals.income} transactionType="INCOME" className="mt-1.5 text-lg" />
         </Card>
         <Card className="p-4">
           <div className="flex items-center gap-2 text-xs text-muted-foreground">
-            <ArrowDownLeft className="size-3.5 text-red-500" /> Despesas filtradas
+            <ArrowDownLeft className="size-3.5 text-red-500" /> {t("transactions.expenseFiltered")}
           </div>
-          <p className="mt-1.5 text-lg font-semibold">{formatBRL(totals.expense)}</p>
+          <AmountValue value={totals.expense} transactionType="EXPENSE" className="mt-1.5 text-lg" />
         </Card>
         <Card className="p-4">
           <div className="flex items-center gap-2 text-xs text-muted-foreground">
-            <Filter className="size-3.5 text-sky-500" /> Reembolsável pendente
+            <Filter className="size-3.5 text-amber-500" /> {t("transactions.reimbursablePending")}
           </div>
-          <p className="mt-1.5 text-lg font-semibold text-sky-600 dark:text-sky-400">{formatBRL(totals.reimbursable)}</p>
+          <p className="mt-1.5 whitespace-nowrap text-lg font-semibold tabular-nums text-amber-700 dark:text-amber-300">
+            {formatCurrency(totals.reimbursable)}
+          </p>
         </Card>
       </div>
 
@@ -409,36 +414,43 @@ export function TransactionsManager({
             <div className="relative flex-1">
               <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
               <Input
-                placeholder="Buscar descrição, estabelecimento ou categoria..."
+                placeholder={t("transactions.searchPlaceholder")}
                 className="pl-9"
                 value={search}
                 onChange={(event) => setSearch(event.target.value)}
               />
             </div>
             <Select value={typeFilter} onChange={(event) => setTypeFilter(event.target.value as typeof typeFilter)} className="lg:w-40">
-              <option value="ALL">Todos os tipos</option>
-              <option value="INCOME">Receitas</option>
-              <option value="EXPENSE">Despesas</option>
-              <option value="REFUND">Estornos</option>
-              <option value="TRANSFER">Transferências</option>
+              <option value="ALL">{t("transactions.allTypes")}</option>
+              <option value="INCOME">{t("transactions.income")}</option>
+              <option value="EXPENSE">{t("transactions.expense")}</option>
+              <option value="REFUND">{t("transactions.refund")}</option>
+              <option value="TRANSFER">{t("transactions.transfer")}</option>
             </Select>
             <Select value={categoryFilter} onChange={(event) => setCategoryFilter(event.target.value)} className="lg:w-52">
-              <option value="ALL">Todas as categorias</option>
+              <option value="ALL">{t("transactions.allCategories")}</option>
               {categories.map((category) => (
                 <option key={category.id} value={category.id}>
-                  {category.name}
+                  {categoryName(category)}
                 </option>
               ))}
             </Select>
             <label className="flex items-center gap-2 whitespace-nowrap text-xs text-muted-foreground">
-              <Switch checked={reimbursableOnly} onCheckedChange={setReimbursableOnly} label="Somente reembolsáveis" />
-              Reembolsáveis
+              <Switch
+                checked={reimbursableOnly}
+                onCheckedChange={setReimbursableOnly}
+                label={t("transactions.reimbursableOnlyAria")}
+              />
+              {t("transactions.reimbursablesOnly")}
             </label>
           </div>
         </CardContent>
       </Card>
 
       <Card>
+        <div className="px-3 pt-3">
+          <MoneyColorLegend testId="transactions-money-legend" />
+        </div>
         <div className="scroll-thin overflow-x-auto">
           <table className="w-full min-w-[900px] text-left text-xs">
             <thead>
@@ -446,20 +458,20 @@ export function TransactionsManager({
                 <th className="w-10 px-3 py-3 font-medium">
                   <input
                     type="checkbox"
-                    aria-label="Selecionar todos os lançamentos filtrados"
+                    aria-label={t("transactions.selectAllAria")}
                     data-testid="select-all-transactions"
                     checked={allVisibleSelected}
                     onChange={toggleSelectAll}
                     className="size-3.5 accent-primary"
                   />
                 </th>
-                <th className="px-4 py-3 font-medium">Data</th>
-                <th className="px-4 py-3 font-medium">Descrição</th>
-                <th className="px-4 py-3 font-medium">Categoria</th>
-                <th className="px-4 py-3 font-medium">Parcela</th>
-                <th className="px-4 py-3 text-right font-medium">Valor</th>
-                <th className="px-4 py-3 font-medium">Reembolso</th>
-                <th className="px-4 py-3 text-right font-medium">Ações</th>
+                <th className="px-4 py-3 font-medium">{t("common.date")}</th>
+                <th className="px-4 py-3 font-medium">{t("common.description")}</th>
+                <th className="px-4 py-3 font-medium">{t("common.category")}</th>
+                <th className="px-4 py-3 font-medium">{t("card.installment")}</th>
+                <th className="px-4 py-3 text-right font-medium">{t("common.value")}</th>
+                <th className="px-4 py-3 font-medium">{t("transactions.reimbursementCol")}</th>
+                <th className="px-4 py-3 text-right font-medium">{t("common.actions")}</th>
               </tr>
             </thead>
             <tbody>
@@ -474,7 +486,7 @@ export function TransactionsManager({
                   <td className="px-3 py-3">
                     <input
                       type="checkbox"
-                      aria-label={`Selecionar ${tx.description}`}
+                      aria-label={t("transactions.selectAria", { description: tx.description })}
                       data-testid={`select-tx-${tx.id}`}
                       checked={selectedIds.has(tx.id)}
                       onChange={() => toggleSelect(tx.id)}
@@ -485,16 +497,21 @@ export function TransactionsManager({
                   <td className="px-4 py-3">
                     <p className="max-w-[260px] truncate font-medium">{tx.description}</p>
                     <p className="text-[10px] text-muted-foreground">
-                      {tx.merchant ?? "—"} · {tx.source} · {transactionTypeLabel(tx.type)}
+                      {tx.merchant ?? "—"} · {tx.source} ·{" "}
+                      {t(`transactionType.${tx.type}` as Parameters<typeof t>[0])}
                     </p>
                     {reconciliationBadge(tx) ? (
                       <Badge
-                        variant={reconciliationBadge(tx)!.kind === "card" ? "default" : "secondary"}
-                        className="mt-1 max-w-[280px] whitespace-normal text-left text-[9px] leading-snug"
+                        variant="secondary"
+                        className="money-surface-transfer money-transfer mt-1 max-w-[280px] whitespace-normal text-left text-[9px] leading-snug"
                         data-testid={`tx-reconciled-badge-${tx.id}`}
                         data-reconciliation={reconciliationBadge(tx)!.kind}
                       >
-                        {reconciliationBadge(tx)!.label}
+                        {t(
+                          reconciliationBadge(tx)!.kind === "card"
+                            ? "badge.cardReconciled"
+                            : "badge.salaryReconciled",
+                        )}
                       </Badge>
                     ) : null}
                   </td>
@@ -512,14 +529,12 @@ export function TransactionsManager({
                       ? `${tx.installmentCurrent}/${tx.installmentTotal}`
                       : "—"}
                   </td>
-                  <td
-                    className={cn(
-                      "whitespace-nowrap px-4 py-3 text-right font-semibold",
-                      tx.type === "INCOME" ? "text-emerald-600 dark:text-emerald-400" : "",
-                    )}
-                  >
-                    {tx.type === "INCOME" ? "+" : tx.type === "EXPENSE" ? "−" : "↔"}{" "}
-                    {formatBRL(tx.amount)}
+                  <td className="whitespace-nowrap px-4 py-3 text-right">
+                    <AmountValue
+                      value={tx.amount}
+                      transactionType={tx.type}
+                      className="justify-end text-xs"
+                    />
                   </td>
                   <td className="whitespace-nowrap px-4 py-3">
                     {tx.isReimbursable ? (
@@ -534,14 +549,14 @@ export function TransactionsManager({
                           }
                           className="text-[9px]"
                         >
-                          {tx.reimbursementStatus.toLowerCase()}
+                          {t(`reimbursementStatus.${tx.reimbursementStatus}` as Parameters<typeof t>[0])}
                         </Badge>
                         {tx.reimbursementStatus === "PENDING" ? (
                           <button
                             type="button"
                             onClick={() => markReceived(tx)}
                             className="rounded p-1 text-emerald-600 hover:bg-emerald-500/10"
-                            title="Marcar como recebido"
+                            title={t("transactions.markReceivedTitle")}
                           >
                             <Check className="size-3.5" />
                           </button>
@@ -558,15 +573,15 @@ export function TransactionsManager({
                           type="button"
                           onClick={() => void reconcileCardPayment(tx)}
                           disabled={reconcileBusyId === tx.id}
-                          title="Conciliar como pagamento de fatura"
-                          aria-label="Conciliar como pagamento de fatura"
+                          title={t("table.reconcileAction")}
+                          aria-label={t("table.reconcileAction")}
                           data-testid={`reconcile-card-payment-${tx.id}`}
                           className="rounded p-1.5 text-[10px] font-medium text-primary transition hover:bg-primary/10 disabled:opacity-50"
                         >
                           {reconcileBusyId === tx.id ? (
                             <Loader2 className="size-3.5 animate-spin" />
                           ) : (
-                            "Conciliar como pagamento de fatura"
+                            t("table.reconcileAction")
                           )}
                         </button>
                       ) : null}
@@ -574,7 +589,7 @@ export function TransactionsManager({
                         type="button"
                         onClick={() => openEdit(tx)}
                         className="rounded p-1.5 text-muted-foreground transition hover:bg-accent hover:text-foreground"
-                        aria-label="Editar"
+                        aria-label={t("transactions.edit")}
                       >
                         <Pencil className="size-3.5" />
                       </button>
@@ -583,7 +598,7 @@ export function TransactionsManager({
                         onClick={() => remove(tx)}
                         disabled={deletingId === tx.id}
                         className="rounded p-1.5 text-muted-foreground transition hover:bg-red-500/10 hover:text-red-600 disabled:opacity-50"
-                        aria-label="Excluir"
+                        aria-label={t("transactions.delete")}
                       >
                         {deletingId === tx.id ? <Loader2 className="size-3.5 animate-spin" /> : <Trash2 className="size-3.5" />}
                       </button>
@@ -594,7 +609,7 @@ export function TransactionsManager({
               {filtered.length === 0 ? (
                 <tr>
                   <td colSpan={8} className="px-4 py-12 text-center text-sm text-muted-foreground">
-                    Nenhum lançamento encontrado com os filtros atuais.
+                    {t("transactions.empty")}
                   </td>
                 </tr>
               ) : null}
@@ -609,20 +624,19 @@ export function TransactionsManager({
           data-testid="bulk-category-bar"
         >
           <span className="whitespace-nowrap text-xs font-medium">
-            Alterar categoria de {selectedIds.size}{" "}
-            {selectedIds.size === 1 ? "lançamento" : "lançamentos"} para
+            {t("transactions.bulk.bar", { count: selectedIds.size })}
           </span>
           <Select
             value={bulkCategoryId}
             onChange={(event) => setBulkCategoryId(event.target.value)}
-            aria-label="Categoria em lote"
+            aria-label={t("transactions.bulk.categoryAria")}
             data-testid="bulk-category-select"
             className="h-8 flex-1 text-[11px]"
           >
-            <option value="">Selecione a categoria…</option>
+            <option value="">{t("transactions.bulk.placeholder")}</option>
             {categories.map((category) => (
               <option key={category.id} value={category.id}>
-                {category.name}
+                {categoryName(category)}
               </option>
             ))}
           </Select>
@@ -634,7 +648,7 @@ export function TransactionsManager({
               data-testid="bulk-memorize-rules"
               className="size-3.5 accent-primary"
             />
-            Memorizar regras
+            {t("transactions.bulk.memorize")}
           </label>
           <Button
             type="button"
@@ -645,7 +659,7 @@ export function TransactionsManager({
             data-testid="bulk-apply-category"
           >
             {bulkBusy ? <Loader2 className="size-3.5 animate-spin" /> : null}
-            Aplicar
+            {t("transactions.bulk.apply")}
           </Button>
           <Button
             type="button"
@@ -654,7 +668,7 @@ export function TransactionsManager({
             className="h-8 text-[11px]"
             onClick={() => setSelectedIds(new Set())}
           >
-            Limpar
+            {t("transactions.bulk.clear")}
           </Button>
         </div>
       ) : null}
@@ -672,8 +686,8 @@ export function TransactionsManager({
       <Dialog
         open={dialogOpen}
         onOpenChange={setDialogOpen}
-        title={editing ? "Editar lançamento" : "Novo lançamento"}
-        description="Os valores são vinculados apenas à sua conta. Nenhum dado bancário é solicitado."
+        title={editing ? t("transactions.editTitle") : t("transactions.newTitle")}
+        description={t("transactions.dialogDesc")}
       >
         {error ? (
           <div className="mb-4 rounded-lg border border-red-500/30 bg-red-500/8 p-3 text-xs text-red-700 dark:text-red-300">
@@ -684,7 +698,7 @@ export function TransactionsManager({
         <form onSubmit={submit} className="space-y-4">
           <div className="grid gap-4 sm:grid-cols-2">
             <div className="space-y-2">
-              <Label htmlFor="tx-type">Tipo</Label>
+              <Label htmlFor="tx-type">{t("transactions.field.type")}</Label>
               <Select
                 id="tx-type"
                 value={form.type}
@@ -705,14 +719,14 @@ export function TransactionsManager({
                   });
                 }}
               >
-                <option value="EXPENSE">Despesa (Saída)</option>
-                <option value="INCOME">Receita (Entrada)</option>
-                <option value="REFUND">Estorno / reembolso recebido</option>
-                <option value="TRANSFER">Transferência</option>
+                <option value="EXPENSE">{t("transactions.field.expense")}</option>
+                <option value="INCOME">{t("transactions.field.income")}</option>
+                <option value="REFUND">{t("transactions.field.refund")}</option>
+                <option value="TRANSFER">{t("transactions.field.transfer")}</option>
               </Select>
             </div>
             <div className="space-y-2">
-              <Label htmlFor="tx-date">Data</Label>
+              <Label htmlFor="tx-date">{t("transactions.field.date")}</Label>
               <Input
                 id="tx-date"
                 type="date"
@@ -724,11 +738,11 @@ export function TransactionsManager({
           </div>
 
           <div className="space-y-2">
-            <Label htmlFor="tx-description">Descrição</Label>
+            <Label htmlFor="tx-description">{t("transactions.field.description")}</Label>
             <Input
               id="tx-description"
               maxLength={120}
-              placeholder="Ex.: Supermercado, Uber a trabalho..."
+              placeholder={t("transactions.field.descriptionPlaceholder")}
               value={form.description}
               onChange={(event) => setForm((state) => ({ ...state, description: event.target.value }))}
               required
@@ -737,22 +751,22 @@ export function TransactionsManager({
 
           <div className="grid gap-4 sm:grid-cols-2">
             <div className="space-y-2">
-              <Label htmlFor="tx-amount">Valor (R$)</Label>
+              <Label htmlFor="tx-amount">{t("transactions.field.amount")}</Label>
               <Input
                 id="tx-amount"
                 inputMode="decimal"
-                placeholder="0,00"
+                placeholder={locale === "en-US" ? "0.00" : "0,00"}
                 value={form.amount}
                 onChange={(event) => setForm((state) => ({ ...state, amount: event.target.value }))}
                 required
               />
             </div>
             <div className="space-y-2">
-              <Label htmlFor="tx-merchant">Estabelecimento</Label>
+              <Label htmlFor="tx-merchant">{t("transactions.field.merchant")}</Label>
               <Input
                 id="tx-merchant"
                 maxLength={80}
-                placeholder="Opcional"
+                placeholder={t("transactions.field.merchantPlaceholder")}
                 value={form.merchant}
                 onChange={(event) => setForm((state) => ({ ...state, merchant: event.target.value }))}
               />
@@ -762,7 +776,9 @@ export function TransactionsManager({
           <div className="space-y-2">
             <div className="flex items-center justify-between">
               <Label htmlFor="tx-category">
-                Categoria {form.type === "INCOME" ? "(Entrada / Receita)" : "(Saída / Despesa)"}
+                {form.type === "INCOME"
+                  ? t("transactions.field.categoryIncome")
+                  : t("transactions.field.categoryExpense")}
               </Label>
               <button
                 type="button"
@@ -770,7 +786,7 @@ export function TransactionsManager({
                 data-testid="open-new-category"
                 className="text-[11px] font-medium text-primary hover:underline"
               >
-                + Nova categoria
+                {t("transactions.field.newCategory")}
               </button>
             </div>
             <Select
@@ -779,22 +795,22 @@ export function TransactionsManager({
               value={form.categoryId}
               onChange={(event) => setForm((state) => ({ ...state, categoryId: event.target.value }))}
             >
-              <option value="">Sem categoria</option>
+              <option value="">{t("transactions.field.categoryNone")}</option>
               {compatibleFormCategories.map((category) => (
                 <option key={category.id} value={category.id}>
-                  {category.name}
+                  {categoryName(category)}
                 </option>
               ))}
             </Select>
             <p className="text-[10px] text-muted-foreground">
               {form.type === "INCOME"
-                ? "Exibindo apenas categorias de Entrada (Receitas)."
-                : "Exibindo apenas categorias de Saída (Despesas)."}
+                ? t("transactions.field.categoryIncomeHint")
+                : t("transactions.field.categoryExpenseHint")}
             </p>
           </div>
 
           <div className="space-y-2">
-            <Label htmlFor="tx-payment-method">Forma de pagamento</Label>
+            <Label htmlFor="tx-payment-method">{t("transactions.field.paymentMethod")}</Label>
             <Select
               id="tx-payment-method"
               value={form.paymentMethod}
@@ -805,10 +821,10 @@ export function TransactionsManager({
                 }))
               }
             >
-              <option value="">Não informada</option>
+              <option value="">{t("transactions.paymentNotInformed")}</option>
               {PAYMENT_METHODS.map((method) => (
                 <option key={method} value={method}>
-                  {PAYMENT_METHOD_DESCRIPTIONS[method]}
+                  {paymentMethodLabel(method, { description: true })}
                 </option>
               ))}
             </Select>
@@ -817,11 +833,11 @@ export function TransactionsManager({
           {form.type === "EXPENSE" ? (
             <div className="grid gap-4 sm:grid-cols-2">
               <div className="space-y-2">
-                <Label htmlFor="tx-inst-current">Parcela atual</Label>
+                <Label htmlFor="tx-inst-current">{t("transactions.field.installmentCurrent")}</Label>
                 <Input
                   id="tx-inst-current"
                   inputMode="numeric"
-                  placeholder="Opcional"
+                  placeholder={t("transactions.field.merchantPlaceholder")}
                   value={form.installmentCurrent}
                   onChange={(event) =>
                     setForm((state) => ({ ...state, installmentCurrent: event.target.value.replace(/\D/g, "") }))
@@ -829,11 +845,11 @@ export function TransactionsManager({
                 />
               </div>
               <div className="space-y-2">
-                <Label htmlFor="tx-inst-total">Total de parcelas</Label>
+                <Label htmlFor="tx-inst-total">{t("transactions.field.installmentTotal")}</Label>
                 <Input
                   id="tx-inst-total"
                   inputMode="numeric"
-                  placeholder="Opcional"
+                  placeholder={t("transactions.field.merchantPlaceholder")}
                   value={form.installmentTotal}
                   onChange={(event) =>
                     setForm((state) => ({ ...state, installmentTotal: event.target.value.replace(/\D/g, "") }))
@@ -845,19 +861,19 @@ export function TransactionsManager({
 
           <div className="flex items-center justify-between rounded-xl border bg-muted/30 px-3 py-2.5">
             <div>
-              <p className="text-xs font-medium">Despesa reembolsável</p>
-              <p className="text-[10px] text-muted-foreground">Uber e viagens corporativas entram no cofre blindado.</p>
+              <p className="text-xs font-medium">{t("transactions.reimbursableTitle")}</p>
+              <p className="text-[10px] text-muted-foreground">{t("transactions.reimbursableHint")}</p>
             </div>
             <Switch
               checked={form.isReimbursable}
               onCheckedChange={(checked) => setForm((state) => ({ ...state, isReimbursable: checked }))}
-              label="Reembolsável"
+              label={t("transactions.field.reimbursable")}
             />
           </div>
 
           {form.isReimbursable ? (
             <div className="space-y-2">
-              <Label htmlFor="tx-status">Status do reembolso</Label>
+              <Label htmlFor="tx-status">{t("work.reimbursementStatus")}</Label>
               <Select
                 id="tx-status"
                 value={form.reimbursementStatus}
@@ -868,19 +884,19 @@ export function TransactionsManager({
                   }))
                 }
               >
-                <option value="PENDING">Pendente</option>
-                <option value="RECEIVED">Recebido</option>
-                <option value="REJECTED">Rejeitado</option>
+                <option value="PENDING">{t("reimbursementStatus.PENDING")}</option>
+                <option value="RECEIVED">{t("reimbursementStatus.RECEIVED")}</option>
+                <option value="REJECTED">{t("reimbursementStatus.REJECTED")}</option>
               </Select>
             </div>
           ) : null}
 
           <div className="space-y-2">
-            <Label htmlFor="tx-notes">Observações (criptografadas)</Label>
+            <Label htmlFor="tx-notes">{t("transactions.notesEncrypted")}</Label>
             <Textarea
               id="tx-notes"
               maxLength={500}
-              placeholder="Campo opcional, armazenado com AES-256-GCM."
+              placeholder={t("transactions.notesPlaceholder")}
               value={form.notes}
               onChange={(event) => setForm((state) => ({ ...state, notes: event.target.value }))}
             />
@@ -888,11 +904,11 @@ export function TransactionsManager({
 
           <div className="flex justify-end gap-2 pt-1">
             <Button type="button" variant="ghost" onClick={() => setDialogOpen(false)}>
-              Cancelar
+              {t("transactions.cancel")}
             </Button>
             <Button type="submit" disabled={saving}>
               {saving ? <Loader2 className="size-4 animate-spin" /> : null}
-              {editing ? "Salvar alterações" : "Criar lançamento"}
+              {editing ? t("transactions.save") : t("transactions.create")}
             </Button>
           </div>
         </form>

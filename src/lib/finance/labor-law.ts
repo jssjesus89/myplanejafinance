@@ -5,6 +5,8 @@
  * na pré-visualização do holerite (client-side) e no painel do Dashboard.
  */
 
+import type { Locale } from "@/lib/i18n/config";
+
 export type LaborLawKey =
   | "INSS"
   | "IRRF"
@@ -107,6 +109,96 @@ export const LABOR_LAW: Record<Exclude<LaborLawKey, "OTHER">, LaborLawInfo> = {
   },
 };
 
+
+/**
+ * English dictionary for the same Brazilian labor/tax rubrics. Official legal
+ * references (CF/88, CLT, ordinary/complementary laws) are preserved and only
+ * rendered in English for en-US users.
+ */
+export const LABOR_LAW_EN: Record<Exclude<LaborLawKey, "OTHER">, LaborLawInfo> = {
+  INSS: {
+    key: "INSS",
+    title: "INSS — Social Security Contribution",
+    legalBasis: "Art. 195, II of CF/88 and Law 8.212/1991",
+    explanation:
+      "Mandatory official employee social security contribution (Art. 195, II of CF/88 and Law 8.212/1991), progressive rate on the contribution salary.",
+  },
+  IRRF: {
+    key: "IRRF",
+    title: "IRRF — Income Tax Withheld at Source",
+    legalBasis: "Law 7.713/1988 and Decree 9.580/2018",
+    explanation:
+      "Income Tax Withheld at Source (Law 7.713/1988 and Decree 9.580/2018), mandatory tax withholding according to the Federal Revenue progressive table.",
+  },
+  ADVANCE: {
+    key: "ADVANCE",
+    title: "Biweekly Salary Advance",
+    legalBasis: "Art. 462 of CLT and Collective Agreement/Convention",
+    explanation:
+      "Offset of a salary advance already paid in the biweekly period (Art. 462 of CLT and Collective Agreement/Convention); cash-flow accounting adjustment, not a salary loss.",
+  },
+  CONSIGNADO: {
+    key: "CONSIGNADO",
+    title: "Payroll Loan Deduction (eConsignado)",
+    legalBasis: "Law 10.820/2003",
+    explanation:
+      "Payroll-deducted loan / Worker's Credit (Law 10.820/2003), authorized deduction limited to the legal payroll margin of up to 35%.",
+  },
+  HEALTH: {
+    key: "HEALTH",
+    title: "Health Insurance and Co-payment",
+    legalBasis: "Art. 462 of CLT, TST Precedent 342 and ANS rules",
+    explanation:
+      "Dependents' health plan and co-payment (Art. 462 of CLT, TST Precedent 342 and ANS rules), subject to prior authorization.",
+  },
+  FOOD: {
+    key: "FOOD",
+    title: "Meal Voucher / Food Allowance",
+    legalBasis: "Law 6.321/1976, Decree 10.854/2021 and Art. 458, § 2, III of CLT",
+    explanation:
+      "Subsidized participation in the Worker's Food Program — PAT (Law 6.321/1976, Decree 10.854/2021 and Art. 458, § 2, III of CLT), without salary nature.",
+  },
+  INSALUBRITY: {
+    key: "INSALUBRITY",
+    title: "Hazard Pay (Insalubrity Premium)",
+    legalBasis: "Arts. 189 and 192 of CLT and NR-15",
+    explanation:
+      "Statutory medium-grade premium — 20% for exposure to hazardous agents (Arts. 189 and 192 of CLT and NR-15).",
+  },
+  VACATION: {
+    key: "VACATION",
+    title: "Vacation, Constitutional 1/3 and Pecuniary Allowance",
+    legalBasis: "Arts. 129, 142 and 143 of CLT and Art. 7, XVII of CF/88",
+    explanation:
+      "Vacation pay (Arts. 129 and 142 of CLT), constitutional one-third (Art. 7, XVII of CF/88) and 1/3 pecuniary allowance (Art. 143 of CLT).",
+  },
+  PLR: {
+    key: "PLR",
+    title: "Profit Sharing (PLR)",
+    legalBasis: "Art. 7, XI of CF/88 and Law 10.101/2000",
+    explanation:
+      "PLR under collective agreement/joint committee (Art. 7, XI of CF/88 and Law 10.101/2000), exempt from labor charges and taxed exclusively at source.",
+  },
+  BASE_SALARY: {
+    key: "BASE_SALARY",
+    title: "Base Salary",
+    legalBasis: "Art. 457 of CLT",
+    explanation:
+      "Contractual base salary — monthly compensation for work (Art. 457 of CLT); calculation basis for INSS, FGTS and IRRF.",
+  },
+  FGTS: {
+    key: "FGTS",
+    title: "FGTS — Severance Indemnity Fund",
+    legalBasis: "Law 8.036/1990 and Complementary Law 110/2001",
+    explanation:
+      "Informative 8% deposit on remuneration, paid by the employer and not deducted from the employee (Law 8.036/1990); it is neither income nor a payslip deduction.",
+  },
+};
+
+export function laborLawDictionary(locale?: Locale) {
+  return locale === "en-US" ? LABOR_LAW_EN : LABOR_LAW;
+}
+
 const LAW_BY_CODE: Record<string, Exclude<LaborLawKey, "OTHER">> = {
   // Vencimentos
   "0010": "BASE_SALARY",
@@ -162,21 +254,24 @@ function lawKeyByDescription(description: string): Exclude<LaborLawKey, "OTHER">
  * Retorna a fundamentação legal de uma rubrica pelo código (preferencial) ou
  * pela descrição. Rubricas desconhecidas retornam `null` (sem inventar lei).
  */
-export function laborLawByCode(code?: string | null): LaborLawInfo | null {
+export function laborLawByCode(code?: string | null, locale?: Locale): LaborLawInfo | null {
   const clean = String(code ?? "").trim();
   if (!/^\d{4}$/.test(clean)) return null;
   const key = LAW_BY_CODE[clean];
-  return key ? LABOR_LAW[key] : null;
+  return key ? laborLawDictionary(locale)[key] : null;
 }
 
-export function getLaborLawForRubric(input: {
-  code?: string | null;
-  description?: string | null;
-}): LaborLawInfo | null {
-  const byCode = laborLawByCode(input.code);
+export function getLaborLawForRubric(
+  input: {
+    code?: string | null;
+    description?: string | null;
+  },
+  locale?: Locale,
+): LaborLawInfo | null {
+  const byCode = laborLawByCode(input.code, locale);
   if (byCode) return byCode;
   const key = lawKeyByDescription(input.description ?? "");
-  return key ? LABOR_LAW[key] : null;
+  return key ? laborLawDictionary(locale)[key] : null;
 }
 
 /** Categoria padrão sugerida para descontos de folha (slug existente). */
@@ -200,6 +295,13 @@ export function payslipDeductionCategorySlug(input: {
 }
 
 /** Rótulo curto para a base legal (coluna/tooltip). */
-export function laborLawShortBasis(code?: string | null, description?: string | null): string {
-  return getLaborLawForRubric({ code, description })?.legalBasis ?? "Sem enquadramento legal específico";
+export function laborLawShortBasis(
+  code?: string | null,
+  description?: string | null,
+  locale?: Locale,
+): string {
+  return (
+    getLaborLawForRubric({ code, description }, locale)?.legalBasis ??
+    (locale === "en-US" ? "No specific legal classification" : "Sem enquadramento legal específico")
+  );
 }

@@ -29,7 +29,7 @@ async function resetFinancial(api: APIRequestContext, origin: string) {
 }
 
 function cleanText(value: string) {
-  return value.replace(/\u00a0/g, " ");
+  return value.replace(/\u00a0/g, " ").replace(/\s+/g, " ").trim();
 }
 
 async function authed(page: Page, target: string) {
@@ -411,15 +411,15 @@ test.describe("holerite, dicionário trabalhista e reembolsos", () => {
     await expect(dialog).toBeVisible();
     const text = async (locator: ReturnType<Page["locator"]>) => cleanText(await locator.innerText());
     // Total do gráfico (700) = Pessoal (300) + Profissional (400).
-    expect(await text(page.getByTestId("drilldown-chart-total"))).toBe("R$ 700,00");
-    expect(await text(page.getByTestId("drilldown-top-total"))).toBe("R$ 700,00");
-    expect(await text(page.getByTestId("drilldown-top-personal"))).toBe("R$ 300,00");
-    expect(await text(page.getByTestId("drilldown-top-professional"))).toBe("R$ 400,00");
+    expect(await text(page.getByTestId("drilldown-chart-total"))).toBe("− R$ 700,00");
+    expect(await text(page.getByTestId("drilldown-top-total"))).toBe("− R$ 700,00");
+    expect(await text(page.getByTestId("drilldown-top-personal"))).toBe("− R$ 300,00");
+    expect(await text(page.getByTestId("drilldown-top-professional"))).toBe("− R$ 400,00");
 
     // Alimentação: 1 despesa Pessoal de R$ 300,00 com forma de pagamento Débito.
     await page.getByTestId("drilldown-filter-Alimentação").click();
-    expect(await text(page.getByTestId("drilldown-top-total"))).toBe("R$ 300,00");
-    expect(await text(page.getByTestId("drilldown-top-personal"))).toBe("R$ 300,00");
+    expect(await text(page.getByTestId("drilldown-top-total"))).toBe("− R$ 300,00");
+    expect(await text(page.getByTestId("drilldown-top-personal"))).toBe("− R$ 300,00");
     expect(await text(page.getByTestId("drilldown-top-professional"))).toBe("R$ 0,00");
     await expect(dialog).toContainText("SUPERMERCADO CARREFOUR");
     await expect(dialog).toContainText("Débito");
@@ -430,9 +430,9 @@ test.describe("holerite, dicionário trabalhista e reembolsos", () => {
     await page.locator('[data-testid^="scope-toggle-"]').first().click();
     await expect(page.getByTestId("drilldown-top-professional")).toContainText("300,00");
     expect(await text(page.getByTestId("drilldown-top-personal"))).toBe("R$ 0,00");
-    expect(await text(page.getByTestId("drilldown-category-total"))).toBe("R$ 300,00");
+    expect(await text(page.getByTestId("drilldown-category-total"))).toBe("− R$ 300,00");
     expect(await text(page.getByTestId("drilldown-personal-total"))).toBe("R$ 0,00");
-    expect(await text(page.getByTestId("drilldown-professional-total"))).toBe("R$ 300,00");
+    expect(await text(page.getByTestId("drilldown-professional-total"))).toBe("− R$ 300,00");
     await expect(dialog).toContainText("Profissional");
 
     const rulesResponse = await api.get("/api/merchant-rules");
@@ -446,7 +446,7 @@ test.describe("holerite, dicionário trabalhista e reembolsos", () => {
     await page.locator('[data-testid^="scope-toggle-"]').first().click();
     await expect
       .poll(async () => text(page.getByTestId("drilldown-personal-total")))
-      .toBe("R$ 300,00");
+      .toBe("− R$ 300,00");
     await expect
       .poll(async () => text(page.getByTestId("drilldown-professional-total")))
       .toBe("R$ 0,00");
@@ -455,14 +455,14 @@ test.describe("holerite, dicionário trabalhista e reembolsos", () => {
     await page.getByTestId("drilldown-filter-Deslocamento Uber").click();
     await expect
       .poll(async () => text(page.getByTestId("drilldown-top-total")))
-      .toBe("R$ 200,00");
+      .toBe("− R$ 200,00");
     await expect
       .poll(async () => text(page.getByTestId("drilldown-top-personal")))
       .toBe("R$ 0,00");
     await expect
       .poll(async () => text(page.getByTestId("drilldown-top-professional")))
-      .toBe("R$ 200,00");
-    expect(await text(page.getByTestId("drilldown-category-total"))).toBe("R$ 200,00");
+      .toBe("− R$ 200,00");
+    expect(await text(page.getByTestId("drilldown-category-total"))).toBe("− R$ 200,00");
     await expect(dialog).toContainText("PIX ENVIADO UBER CENTRO");
     await expect(dialog).toContainText("UBER TRIP AEROPORTO");
     await expect(dialog).toContainText("Pix");

@@ -7,6 +7,7 @@ import { Alert } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input, Select } from "@/components/ui/input";
+import { AmountTypeBadge, AmountValue, MoneyColorLegend } from "@/components/ui/amount-value";
 import {
   CategoryEditToast,
   CategoryMenu,
@@ -14,17 +15,24 @@ import {
 } from "@/components/category-picker";
 import { ApiError, patchJson } from "@/lib/client";
 import {
-  LEDGER_FILTERS,
   canReconcileAsCardPayment,
   matchesLedgerFilter,
   reconciliationBadge,
-  transactionTypeLabel,
   type LedgerFilter,
 } from "@/lib/reconciliation-display";
+import { useI18n } from "@/lib/i18n/provider";
+import type { MessageKey } from "@/lib/i18n";
 import type { Category, Transaction } from "@/lib/types";
-import { cn, formatBRL, formatDate } from "@/lib/utils";
+import { cn } from "@/lib/utils";
 
 type View = "ALL" | "INCOME" | "EXPENSE";
+
+const LEDGER_FILTER_KEYS: Array<{ value: LedgerFilter; key: MessageKey }> = [
+  { value: "ALL", key: "table.filter.all" },
+  { value: "BANK", key: "table.filter.bank" },
+  { value: "CARD", key: "table.filter.card" },
+  { value: "RECONCILED", key: "table.filter.reconciled" },
+];
 
 export function BankTransactionsTable({
   transactions,
@@ -34,6 +42,7 @@ export function BankTransactionsTable({
   categories: Category[];
 }) {
   const router = useRouter();
+  const { t, formatDate } = useI18n();
   const [view, setView] = React.useState<View>("ALL");
   const [ledgerFilter, setLedgerFilter] = React.useState<LedgerFilter>("ALL");
   const [search, setSearch] = React.useState("");
@@ -94,14 +103,10 @@ export function BankTransactionsTable({
           notes: data.transaction.notes ?? null,
         },
       }));
-      setReconcileNotice(
-        "Lançamento conciliado como pagamento de fatura (Transferência — não somado nas despesas).",
-      );
+      setReconcileNotice(t("table.reconcileNotice"));
       router.refresh();
     } catch (err) {
-      setReconcileError(
-        err instanceof ApiError ? err.message : "Não foi possível conciliar o lançamento.",
-      );
+      setReconcileError(err instanceof ApiError ? err.message : t("table.reconcileError"));
     } finally {
       setBusyReconcileId(null);
     }
@@ -109,13 +114,14 @@ export function BankTransactionsTable({
 
   return (
     <div className="space-y-3">
+      <MoneyColorLegend testId="ledger-money-legend" />
       <div className="space-y-2">
         <div
           className="flex flex-wrap items-center gap-1.5"
           role="group"
-          aria-label="Filtro de origem dos lançamentos"
+          aria-label={t("table.filter.group")}
         >
-          {LEDGER_FILTERS.map((filter) => (
+          {LEDGER_FILTER_KEYS.map((filter) => (
             <button
               key={filter.value}
               type="button"
@@ -129,7 +135,7 @@ export function BankTransactionsTable({
                   : "border-border text-muted-foreground hover:border-primary/40",
               )}
             >
-              {filter.label}
+              {t(filter.key)}
             </button>
           ))}
         </div>
@@ -139,25 +145,27 @@ export function BankTransactionsTable({
             <Select
               value={view}
               onChange={(event) => setView(event.target.value as View)}
-              aria-label="Filtro de lançamentos"
+              aria-label={t("table.filter.typeAria")}
               className="h-8 w-auto text-[11px]"
             >
-              <option value="ALL">Todas</option>
-              <option value="INCOME">Entradas</option>
-              <option value="EXPENSE">Saídas</option>
+              <option value="ALL">{t("table.filter.typeAll")}</option>
+              <option value="INCOME">{t("table.filter.income")}</option>
+              <option value="EXPENSE">{t("table.filter.expense")}</option>
             </Select>
             <div className="relative">
               <Search className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
               <Input
                 value={search}
                 onChange={(event) => setSearch(event.target.value)}
-                placeholder="Buscar descrição ou categoria"
-                aria-label="Buscar lançamento"
+                placeholder={t("table.searchPlaceholder")}
+                aria-label={t("table.searchAria")}
                 className="h-8 w-56 pl-8 text-[11px]"
               />
             </div>
           </div>
-          <span className="text-[10px] text-muted-foreground">{rows.length} lançamento(s)</span>
+          <span className="text-[10px] text-muted-foreground">
+            {t("table.count", { count: rows.length })}
+          </span>
         </div>
       </div>
 
@@ -176,13 +184,13 @@ export function BankTransactionsTable({
         <table className="w-full min-w-[980px] text-left text-xs">
           <thead className="sticky top-0 bg-muted/90 backdrop-blur">
             <tr className="text-[10px] uppercase tracking-wider text-muted-foreground">
-              <th className="px-3 py-2.5 font-medium">Data</th>
-              <th className="px-3 py-2.5 font-medium">Descrição</th>
-              <th className="px-3 py-2.5 font-medium">Categoria</th>
-              <th className="px-3 py-2.5 font-medium">Tipo</th>
-              <th className="px-3 py-2.5 font-medium">Reemb.</th>
-              <th className="px-3 py-2.5 text-right font-medium">Valor</th>
-              <th className="px-3 py-2.5 text-right font-medium">Ações</th>
+              <th className="px-3 py-2.5 font-medium">{t("common.date")}</th>
+              <th className="px-3 py-2.5 font-medium">{t("common.description")}</th>
+              <th className="px-3 py-2.5 font-medium">{t("common.category")}</th>
+              <th className="px-3 py-2.5 font-medium">{t("common.type")}</th>
+              <th className="px-3 py-2.5 font-medium">{t("table.reimbursed")}</th>
+              <th className="px-3 py-2.5 text-right font-medium">{t("common.value")}</th>
+              <th className="px-3 py-2.5 text-right font-medium">{t("common.actions")}</th>
             </tr>
           </thead>
           <tbody>
@@ -190,7 +198,15 @@ export function BankTransactionsTable({
               const badge = reconciliationBadge(transaction);
               const canReconcile = canReconcileAsCardPayment(transaction);
               return (
-                <tr key={transaction.id} className="border-t" data-testid={`ledger-row-${transaction.id}`}>
+                <tr
+                  key={transaction.id}
+                  className={cn(
+                    "border-t",
+                    transaction.type === "TRANSFER" && "bg-blue-50/40 dark:bg-blue-500/5",
+                  )}
+                  data-testid={`ledger-row-${transaction.id}`}
+                  data-amount-tone={transaction.type === "TRANSFER" ? "transfer" : undefined}
+                >
                   <td className="whitespace-nowrap px-3 py-2.5 text-muted-foreground">
                     {formatDate(transaction.occurredAt)}
                   </td>
@@ -211,26 +227,20 @@ export function BankTransactionsTable({
                   </td>
                   <td className="px-3 py-2.5">
                     <div className="flex flex-col items-start gap-1">
-                      <Badge
-                        variant={
-                          transaction.type === "INCOME"
-                            ? "success"
-                            : transaction.type === "TRANSFER"
-                              ? "secondary"
-                              : "outline"
-                        }
-                        data-testid={`ledger-type-${transaction.id}`}
-                      >
-                        {transactionTypeLabel(transaction.type)}
-                      </Badge>
+                      <AmountTypeBadge type={transaction.type} testId={`ledger-type-${transaction.id}`} />
                       {badge ? (
                         <Badge
                           variant={badge.kind === "card" ? "default" : "secondary"}
-                          className="max-w-[220px] whitespace-normal text-left text-[9px] leading-snug"
+                          className={cn(
+                            "max-w-[220px] whitespace-normal text-left text-[9px] leading-snug",
+                            badge.kind === "card"
+                              ? "money-surface-transfer money-transfer"
+                              : "money-surface-transfer money-transfer",
+                          )}
                           data-testid={`reconciled-badge-${transaction.id}`}
                           data-reconciliation={badge.kind}
                         >
-                          {badge.label}
+                          {t(badge.kind === "card" ? "badge.cardReconciled" : "badge.salaryReconciled")}
                         </Badge>
                       ) : null}
                     </div>
@@ -238,22 +248,20 @@ export function BankTransactionsTable({
                   <td className="px-3 py-2.5">
                     {transaction.isReimbursable ? (
                       <Badge variant="warning" className="text-[9px]">
-                        {transaction.reimbursementStatus === "PENDING" ? "pendente" : "recebido"}
+                        {transaction.reimbursementStatus === "PENDING"
+                          ? t("table.reimbursementPending")
+                          : t("table.reimbursementReceived")}
                       </Badge>
                     ) : (
                       <span className="text-[10px] text-muted-foreground">—</span>
                     )}
                   </td>
-                  <td
-                    className={cn(
-                      "whitespace-nowrap px-3 py-2.5 text-right font-semibold",
-                      transaction.type === "INCOME"
-                        ? "text-emerald-600 dark:text-emerald-400"
-                        : "text-foreground",
-                    )}
-                  >
-                    {transaction.type === "INCOME" ? "+" : transaction.type === "EXPENSE" ? "−" : "↔"}{" "}
-                    {formatBRL(transaction.amount)}
+                  <td className="whitespace-nowrap px-3 py-2.5 text-right">
+                    <AmountValue
+                      value={transaction.amount}
+                      transactionType={transaction.type}
+                      className="justify-end text-xs"
+                    />
                   </td>
                   <td className="px-3 py-2.5 text-right">
                     {canReconcile ? (
@@ -271,7 +279,7 @@ export function BankTransactionsTable({
                         ) : (
                           <Link2 className="size-3" />
                         )}
-                        Conciliar como pagamento de fatura
+                        {t("table.reconcileAction")}
                       </Button>
                     ) : (
                       <span className="text-[10px] text-muted-foreground">—</span>
@@ -283,7 +291,7 @@ export function BankTransactionsTable({
             {rows.length === 0 ? (
               <tr>
                 <td colSpan={7} className="px-3 py-10 text-center text-muted-foreground">
-                  Nenhum lançamento no período selecionado.
+                  {t("table.empty")}
                 </td>
               </tr>
             ) : null}
@@ -291,35 +299,43 @@ export function BankTransactionsTable({
           <tfoot className="sticky bottom-0 bg-muted/95 backdrop-blur">
             <tr className="border-t text-[11px]">
               <td colSpan={5} className="px-3 py-2.5 text-muted-foreground">
-                Soma total das entradas
+                {t("table.sumIncome")}
               </td>
-              <td className="px-3 py-2.5 text-right font-semibold text-emerald-600 dark:text-emerald-400">
-                {formatBRL(income)}
+              <td className="px-3 py-2.5 text-right">
+                <AmountValue
+                  value={income}
+                  transactionType="INCOME"
+                  className="justify-end text-xs"
+                  testId="ledger-total-income"
+                />
               </td>
               <td className="px-3 py-2.5" />
             </tr>
             <tr className="border-t text-[11px]">
               <td colSpan={5} className="px-3 py-2.5 text-muted-foreground">
-                Soma total das saídas
+                {t("table.sumExpenses")}
               </td>
-              <td className="px-3 py-2.5 text-right font-semibold text-red-600 dark:text-red-400">
-                {formatBRL(expenses)}
+              <td className="px-3 py-2.5 text-right">
+                <AmountValue
+                  value={expenses}
+                  transactionType="EXPENSE"
+                  className="justify-end text-xs"
+                  testId="ledger-total-expenses"
+                />
               </td>
               <td className="px-3 py-2.5" />
             </tr>
             <tr className="border-t text-[11px]">
               <td colSpan={5} className="px-3 py-2.5 font-medium">
-                Saldo líquido do período
+                {t("table.net")}
               </td>
-              <td
-                className={cn(
-                  "px-3 py-2.5 text-right font-semibold",
-                  income - expenses >= 0
-                    ? "text-emerald-600 dark:text-emerald-400"
-                    : "text-red-600 dark:text-red-400",
-                )}
-              >
-                {formatBRL(income - expenses)}
+              <td className="px-3 py-2.5 text-right">
+                <AmountValue
+                  value={income - expenses}
+                  mode="signed"
+                  className="justify-end text-xs"
+                  testId="ledger-net"
+                />
               </td>
               <td className="px-3 py-2.5" />
             </tr>

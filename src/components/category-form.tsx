@@ -8,6 +8,7 @@ import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { useI18n } from "@/lib/i18n/provider";
 import { ApiError, postJson } from "@/lib/client";
 import type { Category } from "@/lib/types";
 import { cn } from "@/lib/utils";
@@ -33,14 +34,14 @@ export const CATEGORY_DEFAULT_COLOR: Record<"INCOME" | "EXPENSE", string> = {
   EXPENSE: "#64748b",
 };
 
-const KIND_EXAMPLES: Record<"INCOME" | "EXPENSE", { placeholder: string; helper: string }> = {
+const KIND_EXAMPLES: Record<"INCOME" | "EXPENSE", { placeholderKey: "category.form.namePlaceholderIncome" | "category.form.namePlaceholderExpense"; helperKey: "category.form.nameHelperIncome" | "category.form.nameHelperExpense" }> = {
   INCOME: {
-    placeholder: "Ex.: Freelas, Dividendos, Aluguel Recebido",
-    helper: "Categorias de entrada agrupam salários, freelas, dividendos, aluguéis e outras receitas.",
+    placeholderKey: "category.form.namePlaceholderIncome",
+    helperKey: "category.form.nameHelperIncome",
   },
   EXPENSE: {
-    placeholder: "Ex.: Educação, Lazer, Pets, Impostos",
-    helper: "Categorias de saída agrupam contas, compras, educação, lazer, impostos e demais despesas.",
+    placeholderKey: "category.form.namePlaceholderExpense",
+    helperKey: "category.form.nameHelperExpense",
   },
 };
 
@@ -58,7 +59,7 @@ export function KeywordsInput({
   onChange,
   inputTestId = "category-keywords-input",
   tagTestIdPrefix,
-  placeholder = "Digite uma palavra-chave e pressione Enter ou vírgula (ex.: udemy, alura, curso)",
+  placeholder,
   max = 20,
 }: {
   value: string[];
@@ -68,6 +69,8 @@ export function KeywordsInput({
   placeholder?: string;
   max?: number;
 }) {
+  const { t } = useI18n();
+  const displayPlaceholder = placeholder ?? t("category.form.keywordsPlaceholder");
   const [draft, setDraft] = React.useState("");
   const [hint, setHint] = React.useState<string | null>(null);
 
@@ -84,12 +87,12 @@ export function KeywordsInput({
     let nextHint: string | null = null;
     for (const part of parts) {
       if (part.length < 2 || part.length > 40) {
-        nextHint = "Cada palavra-chave deve ter entre 2 e 40 caracteres.";
+        nextHint = t("category.form.keywordsRange");
         continue;
       }
       if (next.includes(part)) continue;
       if (next.length >= max) {
-        nextHint = `Máximo de ${max} palavras-chave.`;
+        nextHint = t("category.form.keywordsMax", { max });
         break;
       }
       next.push(part);
@@ -111,7 +114,7 @@ export function KeywordsInput({
             {keyword}
             <button
               type="button"
-              aria-label={`Remover palavra-chave ${keyword}`}
+              aria-label={t("category.form.removeKeyword", { keyword })}
               onClick={() => onChange(value.filter((item) => item !== keyword))}
               className="rounded-full p-0.5 text-muted-foreground transition hover:bg-background hover:text-foreground"
             >
@@ -122,8 +125,8 @@ export function KeywordsInput({
         <input
           value={draft}
           data-testid={inputTestId}
-          aria-label="Palavras-chave automáticas (opcional)"
-          placeholder={value.length === 0 ? placeholder : "Adicionar palavra-chave…"}
+          aria-label={t("category.form.keywordsAria")}
+          placeholder={value.length === 0 ? displayPlaceholder : t("category.form.keywordsAdd")}
           onChange={(event) => {
             const nextValue = event.target.value;
             if (nextValue.includes(",")) {
@@ -148,8 +151,7 @@ export function KeywordsInput({
         />
       </div>
       <p className="text-[10px] leading-snug text-muted-foreground">
-        Opcional: até 20 termos (2–40 caracteres). Futuras importações que contenham o termo serão
-        classificadas automaticamente nesta categoria.
+        {t("category.form.keywordsHint")}
       </p>
       {hint ? <p className="text-[10px] text-amber-600 dark:text-amber-400">{hint}</p> : null}
     </div>
@@ -161,7 +163,7 @@ export function CategoryCreateForm({
   initialKind = "EXPENSE",
   onCreated,
   testIdPrefix = "new-category",
-  submitLabel = "Cadastrar categoria",
+  submitLabel,
   autoFocusName = false,
 }: {
   initialKind?: "INCOME" | "EXPENSE";
@@ -170,6 +172,8 @@ export function CategoryCreateForm({
   submitLabel?: string;
   autoFocusName?: boolean;
 }) {
+  const { t } = useI18n();
+  const displaySubmitLabel = submitLabel ?? t("category.form.submit");
   const [kind, setKind] = React.useState<"INCOME" | "EXPENSE">(initialKind);
   const [name, setName] = React.useState("");
   const [color, setColor] = React.useState<string>(CATEGORY_DEFAULT_COLOR[initialKind]);
@@ -208,15 +212,15 @@ export function CategoryCreateForm({
     setError(null);
     const trimmed = name.trim();
     if (!trimmed) {
-      setError("Informe o nome da categoria.");
+      setError(t("category.form.nameError"));
       return;
     }
     if (trimmed.length > 60) {
-      setError("O nome deve ter no máximo 60 caracteres.");
+      setError(t("category.form.nameMaxError"));
       return;
     }
     if (!/^#[0-9a-fA-F]{6}$/.test(color)) {
-      setError("Selecione uma cor válida (#RRGGBB).");
+      setError(t("category.form.colorError"));
       return;
     }
     setSaving(true);
@@ -234,7 +238,7 @@ export function CategoryCreateForm({
       setHexDraft(CATEGORY_DEFAULT_COLOR[kind]);
       await onCreated(data.category);
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : "Não foi possível cadastrar a categoria.");
+      setError(err instanceof ApiError ? err.message : t("category.form.saveError"));
     } finally {
       setSaving(false);
     }
@@ -245,8 +249,8 @@ export function CategoryCreateForm({
       {error ? <Alert variant="destructive">{error}</Alert> : null}
 
       <div className="space-y-2">
-        <Label>Tipo da categoria</Label>
-        <div className="grid gap-2 sm:grid-cols-2" role="group" aria-label="Tipo da categoria">
+        <Label>{t("category.form.kindLabel")}</Label>
+        <div className="grid gap-2 sm:grid-cols-2" role="group" aria-label={t("category.form.kindLabel")}>
           <button
             type="button"
             onClick={() => chooseKind("INCOME")}
@@ -266,9 +270,9 @@ export function CategoryCreateForm({
               )}
             />
             <span>
-              <span className="block text-xs font-semibold">Entrada (Receita)</span>
+              <span className="block text-xs font-semibold">{t("category.form.income")}</span>
               <span className="mt-0.5 block text-[10px] leading-snug text-muted-foreground">
-                Salários, freelas, dividendos, aluguéis e reembolsos.
+                {t("category.form.incomeHint")}
               </span>
             </span>
           </button>
@@ -291,9 +295,9 @@ export function CategoryCreateForm({
               )}
             />
             <span>
-              <span className="block text-xs font-semibold">Saída (Despesa)</span>
+              <span className="block text-xs font-semibold">{t("category.form.expense")}</span>
               <span className="mt-0.5 block text-[10px] leading-snug text-muted-foreground">
-                Contas, compras, educação, lazer e impostos.
+                {t("category.form.expenseHint")}
               </span>
             </span>
           </button>
@@ -301,7 +305,7 @@ export function CategoryCreateForm({
       </div>
 
       <div className="space-y-2">
-        <Label htmlFor={`${testIdPrefix}-name`}>Nome da categoria</Label>
+        <Label htmlFor={`${testIdPrefix}-name`}>{t("category.form.name")}</Label>
         <Input
           id={`${testIdPrefix}-name`}
           data-testid={`${testIdPrefix}-name`}
@@ -310,18 +314,18 @@ export function CategoryCreateForm({
             setName(event.target.value);
             setError(null);
           }}
-          placeholder={KIND_EXAMPLES[kind].placeholder}
+          placeholder={t(KIND_EXAMPLES[kind].placeholderKey)}
           minLength={1}
           maxLength={60}
           required
           autoFocus={autoFocusName}
         />
-        <p className="text-[10px] leading-snug text-muted-foreground">{KIND_EXAMPLES[kind].helper}</p>
+        <p className="text-[10px] leading-snug text-muted-foreground">{t(KIND_EXAMPLES[kind].helperKey)}</p>
       </div>
 
       <div className="space-y-2">
-        <Label>Cor</Label>
-        <div className="flex flex-wrap gap-2" role="group" aria-label="Paleta de cores">
+        <Label>{t("category.form.color")}</Label>
+        <div className="flex flex-wrap gap-2" role="group" aria-label={t("category.form.paletteAria")}>
           {CATEGORY_COLOR_PALETTE.map((swatch) => {
             const active = swatch.toLowerCase() === color.toLowerCase();
             return (
@@ -329,7 +333,7 @@ export function CategoryCreateForm({
                 key={swatch}
                 type="button"
                 onClick={() => chooseColor(swatch)}
-                aria-label={`Selecionar cor ${swatch}`}
+                aria-label={t("category.form.colorAria", { color: swatch })}
                 aria-pressed={active}
                 data-testid={`${testIdPrefix}-color-${swatch.replace("#", "")}`}
                 className={cn(
@@ -346,7 +350,7 @@ export function CategoryCreateForm({
         <div className="flex flex-wrap items-center gap-2 pt-1">
           <input
             type="color"
-            aria-label="Seletor de cor"
+            aria-label={t("category.form.colorPickerAria")}
             value={/^#[0-9a-fA-F]{6}$/.test(color) ? color : CATEGORY_DEFAULT_COLOR[kind]}
             onChange={(event) => chooseColor(event.target.value)}
             className="h-9 w-12 cursor-pointer rounded-lg border bg-background p-1"
@@ -356,7 +360,7 @@ export function CategoryCreateForm({
             value={hexDraft}
             onChange={(event) => onHexChange(event.target.value)}
             maxLength={7}
-            aria-label="Cor hexadecimal (#RRGGBB)"
+            aria-label={t("category.form.colorHexAria")}
             data-testid={`${testIdPrefix}-color-hex`}
             className="h-9 w-28 font-mono text-xs uppercase"
           />
@@ -364,23 +368,23 @@ export function CategoryCreateForm({
             className="flex flex-wrap items-center gap-2 rounded-full border bg-muted/20 px-3 py-1.5"
             data-testid={`${testIdPrefix}-preview`}
           >
-            <span className="text-[9px] uppercase tracking-wider text-muted-foreground">Prévia</span>
+            <span className="text-[9px] uppercase tracking-wider text-muted-foreground">{t("category.form.preview")}</span>
             <span
               className="inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-[11px] font-medium"
               style={{ borderColor: color }}
             >
               <span className="size-2.5 rounded-full" style={{ backgroundColor: color }} />
-              {name.trim() || "Nome da categoria"}
+              {name.trim() || t("category.form.namePreview")}
             </span>
             <Badge variant={kind === "INCOME" ? "success" : "outline"} className="text-[9px]">
-              {kind === "INCOME" ? "Entrada" : "Saída"}
+              {kind === "INCOME" ? t("kind.INCOME") : t("kind.EXPENSE")}
             </Badge>
           </div>
         </div>
       </div>
 
       <div className="space-y-2">
-        <Label>Palavras-chave automáticas (opcional)</Label>
+        <Label>{t("category.form.keywords")}</Label>
         <KeywordsInput
           value={keywords}
           onChange={setKeywords}
@@ -392,7 +396,7 @@ export function CategoryCreateForm({
       <div className="flex justify-end gap-2">
         <Button type="submit" disabled={saving} data-testid={`${testIdPrefix}-submit`}>
           {saving ? <Loader2 className="size-4 animate-spin" /> : <Plus className="size-4" />}
-          {saving ? "Salvando..." : submitLabel}
+          {saving ? t("common.saving") : displaySubmitLabel}
         </Button>
       </div>
     </form>
@@ -405,7 +409,7 @@ export function NewCategoryDialog({
   onOpenChange,
   initialKind = "EXPENSE",
   onCreated,
-  title = "Nova categoria",
+  title,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -413,12 +417,13 @@ export function NewCategoryDialog({
   onCreated: (category: Category) => void | Promise<void>;
   title?: string;
 }) {
+  const { t } = useI18n();
   return (
     <Dialog
       open={open}
       onOpenChange={onOpenChange}
-      title={title}
-      description="Crie uma categoria personalizada de Entrada (Receita) ou Saída (Despesa). Ela fica disponível imediatamente."
+      title={title ?? t("category.form.title")}
+      description={t("category.form.description")}
       className="sm:max-w-xl"
     >
       <CategoryCreateForm

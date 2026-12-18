@@ -10,11 +10,14 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { PasswordField } from "@/components/auth/password-field";
 import { ApiError, postJson } from "@/lib/client";
+import { apiErrorMessage } from "@/lib/i18n";
+import { useI18n } from "@/lib/i18n/provider";
 
 type Method = "recovery_code" | "totp";
 
 export function RecoveryForm() {
   const router = useRouter();
+  const { t, locale } = useI18n();
   const [method, setMethod] = React.useState<Method>("recovery_code");
   const [email, setEmail] = React.useState("");
   const [code, setCode] = React.useState("");
@@ -42,7 +45,11 @@ export function RecoveryForm() {
       router.replace(data.redirect ?? "/login?reset=1");
       router.refresh();
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : "Não foi possível redefinir a senha.");
+      setError(
+        err instanceof ApiError
+          ? apiErrorMessage(err.code, locale, err.message)
+          : t("errors.GENERIC"),
+      );
     } finally {
       setLoading(false);
     }
@@ -51,13 +58,11 @@ export function RecoveryForm() {
   return (
     <div className="space-y-6">
       <div>
-        <h1 className="text-2xl font-semibold tracking-tight">Recuperar senha</h1>
-        <p className="mt-1.5 text-sm text-muted-foreground">
-          Sem envio de e-mail: use um código de recuperação ou o aplicativo autenticador.
-        </p>
+        <h1 className="text-2xl font-semibold tracking-tight">{t("auth.forgot.title")}</h1>
+        <p className="mt-1.5 text-sm text-muted-foreground">{t("auth.forgot.subtitleForm")}</p>
       </div>
 
-      <div role="tablist" aria-label="Método de recuperação" className="grid grid-cols-2 gap-2">
+      <div role="tablist" aria-label={t("auth.forgot.methodLabel")} className="grid grid-cols-2 gap-2">
         <button
           type="button"
           role="tab"
@@ -70,7 +75,7 @@ export function RecoveryForm() {
               : "bg-background text-muted-foreground hover:bg-accent")
           }
         >
-          <KeyRound className="size-4" /> Código de recuperação
+          <KeyRound className="size-4" /> {t("auth.forgot.recoveryTab")}
         </button>
         <button
           type="button"
@@ -84,18 +89,17 @@ export function RecoveryForm() {
               : "bg-background text-muted-foreground hover:bg-accent")
           }
         >
-          <Smartphone className="size-4" /> App autenticador (2FA)
+          <Smartphone className="size-4" /> {t("auth.forgot.totpTab")}
         </button>
       </div>
 
       {method === "totp" ? (
-        <Alert variant="info" title="Requer 2FA ativado">
-          Informe o código dinâmico de 6 dígitos do Google Authenticator, Authy, 1Password ou Microsoft
-          Authenticator. Esta opção não consome um código de recuperação.
+        <Alert variant="info" title={t("auth.forgot.requires2fa")}>
+          {t("auth.forgot.totpAlert")}
         </Alert>
       ) : (
-        <Alert variant="info" title="Códigos de emergência">
-          Use um dos 10 códigos exibidos no cadastro. Cada código funciona uma única vez.
+        <Alert variant="info" title={t("auth.forgot.emergencyCodes")}>
+          {t("auth.forgot.recoveryHelp")}
         </Alert>
       )}
 
@@ -103,7 +107,7 @@ export function RecoveryForm() {
 
       <form onSubmit={submit} className="space-y-4">
         <div className="space-y-2">
-          <Label htmlFor="recover-email">E-mail cadastrado</Label>
+          <Label htmlFor="recover-email">{t("auth.forgot.emailLabel")}</Label>
           <div className="relative">
             <Mail className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
             <Input
@@ -111,7 +115,7 @@ export function RecoveryForm() {
               type="email"
               autoComplete="email"
               className="pl-9"
-              placeholder="voce@exemplo.com"
+              placeholder={t("auth.emailPlaceholder")}
               value={email}
               onChange={(event) => setEmail(event.target.value)}
               required
@@ -121,7 +125,7 @@ export function RecoveryForm() {
 
         {method === "recovery_code" ? (
           <div className="space-y-2">
-            <Label htmlFor="recover-code">Código de recuperação</Label>
+            <Label htmlFor="recover-code">{t("auth.recoveryLabel")}</Label>
             <Input
               id="recover-code"
               autoComplete="one-time-code"
@@ -136,7 +140,7 @@ export function RecoveryForm() {
           </div>
         ) : (
           <div className="space-y-2">
-            <Label htmlFor="recover-totp">Código 2FA de 6 dígitos</Label>
+            <Label htmlFor="recover-totp">{t("auth.forgot.totpLabel")}</Label>
             <Input
               id="recover-totp"
               inputMode="numeric"
@@ -151,22 +155,26 @@ export function RecoveryForm() {
           </div>
         )}
 
-        <PasswordField id="recover-password" value={password} onChange={setPassword} label="Nova senha" />
+        <PasswordField
+          id="recover-password"
+          value={password}
+          onChange={setPassword}
+          label={t("auth.forgot.newPassword")}
+        />
 
         <p className="text-[11px] leading-relaxed text-muted-foreground">
-          A nova senha precisa ter 10+ caracteres, maiúscula, minúscula, número e símbolo. Não pode
-          repetir as 3 últimas senhas utilizadas.
+          {t("auth.forgot.passwordHint")}
         </p>
 
         <Button type="submit" className="w-full" size="lg" disabled={loading}>
           {loading ? <Loader2 className="size-4 animate-spin" /> : <ShieldCheck className="size-4" />}
-          {loading ? "Redefinindo..." : "Redefinir senha"}
+          {loading ? t("auth.forgot.submitting") : t("auth.forgot.submit")}
         </Button>
       </form>
 
       <Button asChild variant="ghost" className="w-full">
         <Link href="/login">
-          <ArrowLeft className="size-4" /> Voltar ao login
+          <ArrowLeft className="size-4" /> {t("auth.forgot.back")}
         </Link>
       </Button>
     </div>

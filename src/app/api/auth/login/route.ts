@@ -1,4 +1,6 @@
+import { cookies } from "next/headers";
 import { apiError, clientIpHash, getClientIp, guardRequest, json, readJson } from "@/lib/api";
+import { LOCALE_COOKIE_NAME, isSupportedLocale, normalizeLocale } from "@/lib/i18n/config";
 import { rateLimit } from "@/lib/auth/rate-limit";
 import { isLockActive, lockMessage, lockRemainingMinutes } from "@/lib/auth/login-lock";
 import { hashPassword, verifyPassword } from "@/lib/auth/password";
@@ -15,6 +17,7 @@ import {
   findUserByEmail,
   markLoginFailure,
   provisionUserData,
+  updateUserLocale,
 } from "@/lib/repository";
 import { firstError, loginSchema } from "@/lib/validators";
 
@@ -141,6 +144,18 @@ export async function POST(request: Request) {
 
   await clearLoginFailures(user.id);
   await provisionUserData(user.id);
+
+  // Se o visitante escolheu um idioma na tela de login (cookie cf_locale),
+  // sincroniza a preferência persistida do usuário.
+  try {
+    const cookieLocale = (await cookies()).get(LOCALE_COOKIE_NAME)?.value;
+    if (isSupportedLocale(cookieLocale)) {
+      const normalized = normalizeLocale(cookieLocale);
+      if (normalized !== user.locale) await updateUserLocale(user.id, normalized);
+    }
+  } catch {
+    // Sem cookies disponíveis.
+  }
 
   const token = await signSession(user);
   await setSessionCookie(token);

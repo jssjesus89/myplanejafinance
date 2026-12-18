@@ -5,15 +5,24 @@ import { Eye, EyeOff, Check, X } from "lucide-react";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { evaluatePassword } from "@/lib/password-strength";
+import { useI18n } from "@/lib/i18n/provider";
 import { cn } from "@/lib/utils";
+
+const STRENGTH_KEYS = [
+  "auth.strength.0",
+  "auth.strength.1",
+  "auth.strength.2",
+  "auth.strength.3",
+  "auth.strength.4",
+] as const;
 
 export function PasswordField({
   id,
-  label = "Senha",
+  label,
   value,
   onChange,
   autoComplete = "new-password",
-  placeholder = "Mínimo de 10 caracteres",
+  placeholder,
   showMeter = true,
   autoFocus,
 }: {
@@ -26,12 +35,15 @@ export function PasswordField({
   showMeter?: boolean;
   autoFocus?: boolean;
 }) {
+  const { t } = useI18n();
   const [visible, setVisible] = React.useState(false);
   const strength = evaluatePassword(value);
+  const displayLabel = label ?? t("auth.password");
+  const displayPlaceholder = placeholder ?? t("auth.password.placeholder");
 
   return (
     <div className="space-y-2">
-      <Label htmlFor={id}>{label}</Label>
+      <Label htmlFor={id}>{displayLabel}</Label>
       <div className="relative">
         <Input
           id={id}
@@ -40,7 +52,7 @@ export function PasswordField({
           value={value}
           onChange={(event) => onChange(event.target.value)}
           autoComplete={autoComplete}
-          placeholder={placeholder}
+          placeholder={displayPlaceholder}
           autoFocus={autoFocus}
           className="pr-10"
           required
@@ -49,7 +61,7 @@ export function PasswordField({
           type="button"
           onClick={() => setVisible((state) => !state)}
           className="absolute right-2 top-1/2 -translate-y-1/2 rounded-md p-1.5 text-muted-foreground transition hover:bg-accent hover:text-foreground"
-          aria-label={visible ? "Ocultar senha" : "Mostrar senha"}
+          aria-label={visible ? t("auth.password.hide") : t("auth.password.show")}
         >
           {visible ? <EyeOff className="size-4" /> : <Eye className="size-4" />}
         </button>
@@ -59,9 +71,11 @@ export function PasswordField({
         <div className="space-y-2">
           <div className="flex items-center justify-between text-[11px]">
             <span className="font-medium" style={{ color: strength.color }}>
-              {strength.label}
+              {t(STRENGTH_KEYS[strength.score])}
             </span>
-            <span className="text-muted-foreground">~{strength.entropyBits} bits de entropia</span>
+            <span className="text-muted-foreground">
+              {t("auth.password.entropy", { bits: strength.entropyBits })}
+            </span>
           </div>
           <div className="grid grid-cols-4 gap-1">
             {Array.from({ length: 4 }, (_, index) => (
@@ -74,15 +88,15 @@ export function PasswordField({
           </div>
           <div className="grid grid-cols-2 gap-x-3 gap-y-1 text-[10px] text-muted-foreground">
             {[
-              ["length", "10+ caracteres"],
-              ["upper", "Maiúscula"],
-              ["lower", "Minúscula"],
-              ["number", "Número"],
-              ["symbol", "Símbolo"],
+              ["length", t("auth.password.length")],
+              ["upper", t("auth.password.upper")],
+              ["lower", t("auth.password.lower")],
+              ["number", t("auth.password.number")],
+              ["symbol", t("auth.password.symbol")],
             ].map(([key, text]) => {
               const ok = strength.checks[key as keyof typeof strength.checks];
               return (
-                <span key={key} className={cn("inline-flex items-center gap-1", ok && "text-emerald-600 dark:text-emerald-400")}>
+                <span key={key} className={cn("inline-flex items-center gap-1", ok && "text-emerald-700 dark:text-emerald-400")}>
                   {ok ? <Check className="size-3" /> : <X className="size-3" />} {text}
                 </span>
               );

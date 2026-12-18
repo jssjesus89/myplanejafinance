@@ -63,10 +63,14 @@ export const changePasswordSchema = z
   })
   .strict();
 
+export const localeSchema = z.object({ locale: z.enum(["pt-BR", "en-US"]) }).strict();
+
 export const deleteAccountSchema = z
   .object({
     password: z.string().min(1).max(128),
-    confirmation: z.literal("EXCLUIR"),
+    confirmation: z.enum(["EXCLUIR", "DELETE"], {
+      message: "Digite EXCLUIR (ou DELETE) para confirmar.",
+    }),
   })
   .strict();
 
@@ -450,7 +454,9 @@ export const investmentUpdateSchema = investmentSchema.partial();
 export const resetFinancialSchema = z
   .object({
     password: z.string().min(1, "Informe a senha atual.").max(128),
-    confirmation: z.literal("ZERAR", { message: "Digite ZERAR para confirmar." }),
+    confirmation: z.enum(["ZERAR", "RESET"], {
+      message: "Digite ZERAR (ou RESET) para confirmar.",
+    }),
     includeMerchantRules: z.boolean().optional(),
   })
   .strict();

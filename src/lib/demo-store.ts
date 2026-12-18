@@ -31,6 +31,7 @@ export function toAppUser(user: DemoUserRecord): AppUser {
     passwordUpdatedAt: user.passwordUpdatedAt,
     twoFactorEnabled: user.twoFactorEnabled,
     createdAt: user.createdAt,
+    locale: user.locale ?? "pt-BR",
   };
 }
 
@@ -48,6 +49,7 @@ export async function createDemoUser(data: {
   firstName: string;
   email: string;
   passwordHash: string;
+  locale?: string;
 }) {
   const state = await getDemoState();
   const now = new Date().toISOString();
@@ -57,6 +59,7 @@ export async function createDemoUser(data: {
     email: data.email.toLowerCase(),
     passwordHash: data.passwordHash,
     emailVerified: now,
+    locale: data.locale ?? "pt-BR",
     failedLoginAttempts: 0,
     lockedUntil: null,
     passwordUpdatedAt: now,

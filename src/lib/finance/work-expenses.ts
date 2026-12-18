@@ -9,6 +9,8 @@ import {
   normalizePaymentMethod,
 } from "@/lib/finance/payment-method";
 import type { PaymentMethod, Transaction } from "@/lib/types";
+import type { Locale } from "@/lib/i18n/config";
+import { categoryDisplayName, paymentMethodDisplayName } from "@/lib/i18n";
 
 const round2 = (value: number) => Number(value.toFixed(2));
 const round4 = (value: number) => Number(value.toFixed(4));
@@ -22,8 +24,13 @@ export type CategoryDrilldown = {
   total: number;
 };
 
-function categoryNameOf(transaction: Transaction) {
-  return transaction.category?.name ?? "Sem categoria";
+function categoryNameOf(transaction: Transaction, locale?: Locale) {
+  if (transaction.category) {
+    return locale === "en-US"
+      ? categoryDisplayName(transaction.category, locale)
+      : transaction.category.name;
+  }
+  return locale === "en-US" ? "No category" : "Sem categoria";
 }
 
 /**
@@ -104,6 +111,7 @@ export function paymentMethodForTransaction(transaction: Transaction): PaymentMe
 export function buildWorkExpensesSummary(
   periodTransactions: Transaction[],
   now = new Date(),
+  locale?: Locale,
 ): WorkExpensesSummary {
   const expenses = periodTransactions.filter(
     (transaction) =>
@@ -134,7 +142,7 @@ export function buildWorkExpensesSummary(
       rejected += transaction.amount;
     }
 
-    const categoryName = categoryNameOf(transaction);
+    const categoryName = categoryNameOf(transaction, locale);
     const currentCategory = categoryMap.get(categoryName) ?? {
       name: categoryName,
       value: 0,
@@ -162,7 +170,10 @@ export function buildWorkExpensesSummary(
   const byPaymentMethod = Array.from(methodMap.entries())
     .map(([method, value]) => ({
       method,
-      label: PAYMENT_METHOD_LABELS[method],
+      label:
+        locale === "en-US"
+          ? paymentMethodDisplayName(method, locale)
+          : PAYMENT_METHOD_LABELS[method],
       value: round2(value),
       share: total > 0 ? round4(value / total) : 0,
     }))
@@ -205,23 +216,43 @@ export function reimbursementCreditCandidates(transactions: Transaction[]): Tran
  */
 export function buildReimbursementCsv(
   transactions: Transaction[],
-  options?: { periodLabel?: string; generatedAt?: Date },
+  options?: { periodLabel?: string; generatedAt?: Date; locale?: Locale },
 ): string {
+  const en = options?.locale === "en-US";
   const escape = (value: string) => `"${String(value ?? "").replace(/"/g, '""')}"`;
+  const money = (value: number) =>
+    en ? value.toFixed(2) : value.toFixed(2).replace(".", ",");
   const lines: string[] = [];
-  lines.push("Relatorio de Reembolso - Despesas de Trabalho (anonimizado)");
-  if (options?.periodLabel) lines.push(`Periodo;${escape(options.periodLabel)}`);
-  lines.push(`Gerado em;${(options?.generatedAt ?? new Date()).toISOString()}`);
+  lines.push(
+    en
+      ? "Reimbursement Report - Work Expenses (anonymized)"
+      : "Relatorio de Reembolso - Despesas de Trabalho (anonimizado)",
+  );
+  if (options?.periodLabel) {
+    lines.push(`${en ? "Period" : "Periodo"};${escape(options.periodLabel)}`);
+  }
+  lines.push(
+    `${en ? "Generated at" : "Gerado em"};${(options?.generatedAt ?? new Date()).toISOString()}`,
+  );
   lines.push("");
-  lines.push("Data;Estabelecimento;Categoria;Forma de Pagamento;Escopo;Status do Reembolso;Valor");
+  lines.push(
+    en
+      ? "Date;Merchant;Category;Payment Method;Scope;Reimbursement Status;Amount"
+      : "Data;Estabelecimento;Categoria;Forma de Pagamento;Escopo;Status do Reembolso;Valor",
+  );
 
   let total = 0;
   let pending = 0;
   let received = 0;
   for (const transaction of transactions) {
     const method = paymentMethodForTransaction(transaction);
-    const statusLabel =
-      transaction.reimbursementStatus === "RECEIVED"
+    const statusLabel = en
+      ? transaction.reimbursementStatus === "RECEIVED"
+        ? "Received"
+        : transaction.reimbursementStatus === "REJECTED"
+          ? "Rejected"
+          : "Pending"
+      : transaction.reimbursementStatus === "RECEIVED"
         ? "Recebido"
         : transaction.reimbursementStatus === "REJECTED"
           ? "Rejeitado"
@@ -230,11 +261,11 @@ export function buildReimbursementCsv(
       [
         transaction.occurredAt.slice(0, 10),
         escape(transaction.description),
-        escape(categoryNameOf(transaction)),
-        escape(PAYMENT_METHOD_LABELS[method]),
-        "Profissional",
+        escape(categoryNameOf(transaction, options?.locale)),
+        escape(en ? paymentMethodDisplayName(method, "en-US") : PAYMENT_METHOD_LABELS[method]),
+        en ? "Professional" : "Profissional",
         statusLabel,
-        transaction.amount.toFixed(2).replace(".", ","),
+        money(transaction.amount),
       ].join(";"),
     );
     total += transaction.amount;
@@ -243,10 +274,14 @@ export function buildReimbursementCsv(
   }
 
   lines.push("");
-  lines.push(`Total;${total.toFixed(2).replace(".", ",")}`);
-  lines.push(`Pendente;${pending.toFixed(2).replace(".", ",")}`);
-  lines.push(`Recebido;${received.toFixed(2).replace(".", ",")}`);
+  lines.push(`${en ? "Total" : "Total"};${money(total)}`);
+  lines.push(`${en ? "Pending" : "Pendente"};${money(pending)}`);
+  lines.push(`${en ? "Received" : "Recebido"};${money(received)}`);
   lines.push("");
-  lines.push("Documento anonimizado: sem nome, e-mail, CPF, conta ou identificadores pessoais.");
+  lines.push(
+    en
+      ? "Anonymized document: no name, email, CPF, account or personal identifiers."
+      : "Documento anonimizado: sem nome, e-mail, CPF, conta ou identificadores pessoais.",
+  );
   return lines.join("\r\n");
 }

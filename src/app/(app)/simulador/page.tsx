@@ -3,8 +3,13 @@ import { redirect } from "next/navigation";
 import { getAuthenticatedUser } from "@/lib/auth/session";
 import { getDebts } from "@/lib/repository";
 import { SimulatorPanel } from "./simulator-panel";
+import { getServerLocale } from "@/lib/i18n/server";
+import { getMessages } from "@/lib/i18n/messages";
 
-export const metadata: Metadata = { title: "Simulador de amortização" };
+export async function generateMetadata(): Promise<Metadata> {
+  const locale = await getServerLocale();
+  return { title: getMessages(locale)["meta.simulator"] };
+}
 export const dynamic = "force-dynamic";
 
 export default async function SimulatorPage() {

@@ -13,6 +13,9 @@ export default defineConfig({
   use: {
     baseURL,
     trace: "on-first-retry",
+    // Emula navegador em português: o idioma padrão do produto é pt-BR e o
+    // Accept-Language do Chromium headless costuma vir en-US.
+    locale: "pt-BR",
   },
   expect: { timeout: 15_000 },
   projects: [

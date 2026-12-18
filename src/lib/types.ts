@@ -171,6 +171,7 @@ export type AppUser = {
   passwordUpdatedAt: string;
   twoFactorEnabled: boolean;
   createdAt: string;
+  locale?: string;
 };
 
 export type DashboardMetrics = {
@@ -240,8 +241,8 @@ export type DashboardData = {
   periodComparison: DashboardPeriodComparison | null;
   series: {
     byCategory: { name: string; value: number; color: string }[];
-    cashflow: { month: string; receitas: number; despesas: number; trabalho: number }[];
-    debtCurve: { month: string; saldo: number; cenario: number }[];
+    cashflow: { month: string; monthKey?: string; receitas: number; despesas: number; trabalho: number }[];
+    debtCurve: { month: string; monthKey?: string; saldo: number; cenario: number }[];
   };
   isDemo: boolean;
 };

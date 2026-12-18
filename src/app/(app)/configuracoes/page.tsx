@@ -5,9 +5,14 @@ import { passwordAgeDays } from "@/lib/finance";
 import { PASSWORD_MAX_AGE_DAYS } from "@/lib/constants";
 import { env } from "@/lib/env";
 import { countUnusedRecoveryCodes } from "@/lib/repository";
+import { getServerLocale } from "@/lib/i18n/server";
+import { getMessages } from "@/lib/i18n/messages";
 import { SecurityPanel } from "./security-panel";
 
-export const metadata: Metadata = { title: "Segurança" };
+export async function generateMetadata(): Promise<Metadata> {
+  const locale = await getServerLocale();
+  return { title: getMessages(locale)["meta.settings"] };
+}
 export const dynamic = "force-dynamic";
 
 export default async function SettingsPage() {

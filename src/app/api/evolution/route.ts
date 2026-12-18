@@ -1,5 +1,6 @@
 import { apiError, json, requireApiUser } from "@/lib/api";
 import { buildEvolutionReport } from "@/lib/finance/evolution";
+import { getServerLocale } from "@/lib/i18n/server";
 import {
   getAccounts,
   getDebts,
@@ -21,6 +22,7 @@ export async function GET(request: Request) {
   const months = Number.isFinite(requested) ? Math.max(3, Math.min(24, Math.round(requested))) : 12;
 
   try {
+    const locale = await getServerLocale();
     const [transactions, debts, accounts, refundPocket, investments, snapshots] = await Promise.all([
       getTransactions(auth.user.id, { limit: 5000 }),
       getDebts(auth.user.id),
@@ -38,6 +40,7 @@ export async function GET(request: Request) {
       investments,
       snapshots,
       months,
+      locale,
     });
 
     return json({ ok: true, report });

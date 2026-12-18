@@ -1,9 +1,23 @@
 import Link from "next/link";
 import { ArrowLeft, LockKeyhole, ShieldCheck, Sparkles } from "lucide-react";
 import { Logo } from "@/components/logo";
+import { LanguageSwitcher } from "@/components/language-switcher";
 import { ThemeToggle } from "@/components/theme";
+import { getServerLocale } from "@/lib/i18n/server";
+import { getMessages } from "@/lib/i18n/messages";
+import { translate } from "@/lib/i18n";
 
-export default function AuthLayout({ children }: { children: React.ReactNode }) {
+export default async function AuthLayout({ children }: { children: React.ReactNode }) {
+  const locale = await getServerLocale();
+  const messages = getMessages(locale);
+  const t = (key: keyof typeof messages, vars?: Record<string, string | number>) =>
+    translate(messages, key, vars);
+  const features = [
+    { icon: LockKeyhole, title: t("auth.layout.feat1.title"), text: t("auth.layout.feat1.text") },
+    { icon: Sparkles, title: t("auth.layout.feat2.title"), text: t("auth.layout.feat2.text") },
+    { icon: ShieldCheck, title: t("auth.layout.feat3.title"), text: t("auth.layout.feat3.text") },
+  ];
+
   return (
     <div className="grid min-h-screen lg:grid-cols-[1.05fr_1fr]">
       <aside className="relative hidden overflow-hidden bg-slate-950 p-10 text-white lg:flex lg:flex-col lg:justify-between">
@@ -15,22 +29,17 @@ export default function AuthLayout({ children }: { children: React.ReactNode }) 
 
         <div className="relative max-w-md">
           <span className="inline-flex items-center gap-2 rounded-full border border-white/15 bg-white/5 px-3 py-1 text-[11px] font-medium text-emerald-200">
-            <ShieldCheck className="size-3.5" /> Segurança de nível bancário
+            <ShieldCheck className="size-3.5" /> {t("auth.layout.badge")}
           </span>
           <h2 className="mt-5 text-3xl font-semibold leading-tight tracking-tight">
-            Sua vida financeira com clareza — e seus dados sob controle.
+            {t("auth.layout.headline")}
           </h2>
           <p className="mt-4 text-sm leading-relaxed text-slate-300">
-            Validação de e-mail obrigatória, sessão de 15 dias, senha com renovação periódica e
-            criptografia AES-256-GCM. Nenhum dado bancário é armazenado.
+            {t("auth.layout.description")}
           </p>
 
           <div className="mt-8 space-y-4">
-            {[
-              { icon: LockKeyhole, title: "Cookie HttpOnly + SameSite=Strict", text: "Sessão blindada contra XSS e CSRF." },
-              { icon: Sparkles, title: "Importação zero-document", text: "CPF, conta e cartão mascarados no navegador." },
-              { icon: ShieldCheck, title: "LGPD por design", text: "Minimização de dados e logs pseudonimizados." },
-            ].map((item) => (
+            {features.map((item) => (
               <div key={item.title} className="flex gap-3">
                 <span className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-lg border border-white/10 bg-white/5">
                   <item.icon className="size-4 text-emerald-300" />
@@ -45,19 +54,20 @@ export default function AuthLayout({ children }: { children: React.ReactNode }) 
         </div>
 
         <p className="relative text-[11px] text-slate-500">
-          © {new Date().getFullYear()} Consultor Financeiro · Projeto de referência em AppSec e LGPD.
+          {t("auth.layout.copyright", { year: new Date().getFullYear() })}
         </p>
       </aside>
 
       <main className="flex flex-col">
-        <header className="flex items-center justify-between p-6">
+        <header className="flex items-center justify-between gap-2 p-6">
           <Link href="/" className="inline-flex items-center gap-2 text-sm text-muted-foreground transition hover:text-foreground">
-            <ArrowLeft className="size-4" /> Voltar ao site
+            <ArrowLeft className="size-4" /> {t("common.backToSite")}
           </Link>
           <div className="flex items-center gap-2">
             <div className="lg:hidden">
               <Logo href="/" />
             </div>
+            <LanguageSwitcher testId="auth-language-switcher" />
             <ThemeToggle />
           </div>
         </header>
@@ -67,7 +77,7 @@ export default function AuthLayout({ children }: { children: React.ReactNode }) 
         </div>
 
         <footer className="px-6 pb-6 text-center text-[11px] text-muted-foreground lg:hidden">
-          Segurança por design · LGPD · Docs-as-Code
+          {t("auth.layout.footer")}
         </footer>
       </main>
     </div>

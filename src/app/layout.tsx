@@ -2,21 +2,28 @@ import type { Metadata, Viewport } from "next";
 import { headers } from "next/headers";
 import "./globals.css";
 import { ThemeProvider } from "@/components/theme";
+import { LocaleProvider } from "@/lib/i18n/provider";
+import { getServerLocale } from "@/lib/i18n/server";
+import { localeToHtmlLang } from "@/lib/i18n/config";
+import { getMessages } from "@/lib/i18n/messages";
 
-export const metadata: Metadata = {
-  title: {
-    default: "Consultor Financeiro — Controle, câmbio e patrimônio",
-    template: "%s · Consultor Financeiro",
-  },
-  description:
-    "Aplicação de controle financeiro pessoal, câmbio em tempo real e gestão de patrimônio com privacidade por design (LGPD).",
-  applicationName: "Consultor Financeiro",
-  keywords: ["finanças pessoais", "investimentos", "câmbio", "LGPD", "patrimônio"],
-  robots: { index: false, follow: false },
-  icons: {
-    icon: [{ url: "/favicon.svg", type: "image/svg+xml" }],
-  },
-};
+export async function generateMetadata(): Promise<Metadata> {
+  const locale = await getServerLocale();
+  const messages = getMessages(locale);
+  return {
+    title: {
+      default: messages["meta.title.default"],
+      template: messages["meta.title.template"],
+    },
+    description: messages["meta.description"],
+    applicationName: messages["common.appName"],
+    keywords: messages["meta.keywords"].split(","),
+    robots: { index: false, follow: false },
+    icons: {
+      icon: [{ url: "/favicon.svg", type: "image/svg+xml" }],
+    },
+  };
+}
 
 export const viewport: Viewport = {
   width: "device-width",
@@ -29,11 +36,15 @@ export const viewport: Viewport = {
 
 export default async function RootLayout({ children }: { children: React.ReactNode }) {
   const nonce = (await headers()).get("x-nonce") ?? undefined;
+  const locale = await getServerLocale();
+  const messages = getMessages(locale);
 
   return (
-    <html lang="pt-BR" suppressHydrationWarning>
+    <html lang={localeToHtmlLang(locale)} suppressHydrationWarning>
       <body>
-        <ThemeProvider nonce={nonce}>{children}</ThemeProvider>
+        <LocaleProvider locale={locale} messages={messages}>
+          <ThemeProvider nonce={nonce}>{children}</ThemeProvider>
+        </LocaleProvider>
       </body>
     </html>
   );

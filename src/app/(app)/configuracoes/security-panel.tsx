@@ -4,6 +4,7 @@ import * as React from "react";
 import { useRouter } from "next/navigation";
 import {
   CalendarClock,
+  Languages,
   CheckCircle2,
   Copy,
   Download,
@@ -26,7 +27,9 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Progress } from "@/components/ui/progress";
 import { PasswordField } from "@/components/auth/password-field";
+import { LanguageSwitcher } from "@/components/language-switcher";
 import { ApiError, deleteJson, postJson } from "@/lib/client";
+import { useI18n } from "@/lib/i18n/provider";
 import { evaluatePassword } from "@/lib/password-strength";
 import { cn, formatDate } from "@/lib/utils";
 
@@ -66,6 +69,9 @@ export function SecurityPanel({
   recoveryCodesRemaining: number;
 }) {
   const router = useRouter();
+  const { t, locale } = useI18n();
+  const deleteWord = t("confirmWord.delete");
+  const resetWord = t("confirmWord.reset");
 
   const [currentPassword, setCurrentPassword] = React.useState("");
   const [newPassword, setNewPassword] = React.useState("");
@@ -112,7 +118,7 @@ export function SecurityPanel({
     setPasswordNotice(null);
 
     if (newPassword !== confirmPassword) {
-      setPasswordError("A confirmação não corresponde à nova senha.");
+      setPasswordError(t("settings.passwordMismatch"));
       return;
     }
     if (!strength.ok) {
@@ -126,13 +132,13 @@ export function SecurityPanel({
         currentPassword,
         newPassword,
       });
-      setPasswordNotice(data.message);
+      setPasswordNotice(t("settings.passwordChanged"));
       setCurrentPassword("");
       setNewPassword("");
       setConfirmPassword("");
       router.refresh();
     } catch (err) {
-      setPasswordError(err instanceof ApiError ? err.message : "Não foi possível alterar a senha.");
+      setPasswordError(err instanceof ApiError ? err.message : t("settings.passwordChangeError"));
     } finally {
       setChanging(false);
     }
@@ -147,7 +153,7 @@ export function SecurityPanel({
       setSetup(data);
       setTotpCode("");
     } catch (err) {
-      setTwoFactorError(err instanceof ApiError ? err.message : "Não foi possível iniciar o 2FA.");
+      setTwoFactorError(err instanceof ApiError ? err.message : t("settings.twoFactorStartError"));
     } finally {
       setTwoFactorBusy(null);
     }
@@ -166,10 +172,10 @@ export function SecurityPanel({
       setSetup(null);
       setTotpCode("");
       setRecoveryRemaining(data.recoveryCodesRemaining ?? recoveryRemaining);
-      setTwoFactorNotice(data.message);
+      setTwoFactorNotice(t("settings.twoFactorEnabledNotice"));
       router.refresh();
     } catch (err) {
-      setTwoFactorError(err instanceof ApiError ? err.message : "Código inválido.");
+      setTwoFactorError(err instanceof ApiError ? err.message : t("settings.invalidCode"));
     } finally {
       setTwoFactorBusy(null);
     }
@@ -187,10 +193,10 @@ export function SecurityPanel({
       setTwoFactorEnabled(false);
       setDisablePassword("");
       setRecoveryRemaining(data.recoveryCodesRemaining ?? recoveryRemaining);
-      setTwoFactorNotice(data.message);
+      setTwoFactorNotice(t("settings.twoFactorDisabledNotice"));
       router.refresh();
     } catch (err) {
-      setTwoFactorError(err instanceof ApiError ? err.message : "Não foi possível desativar o 2FA.");
+      setTwoFactorError(err instanceof ApiError ? err.message : t("settings.twoFactorDisableError"));
     } finally {
       setTwoFactorBusy(null);
     }
@@ -203,7 +209,7 @@ export function SecurityPanel({
       setCopied(true);
       window.setTimeout(() => setCopied(false), 2000);
     } catch {
-      setTwoFactorError("Não foi possível copiar automaticamente. Selecione o código manualmente.");
+      setTwoFactorError(t("settings.copyAutoError"));
     }
   };
 
@@ -211,9 +217,9 @@ export function SecurityPanel({
     if (generatedCodes.length === 0) return;
     try {
       await navigator.clipboard.writeText(generatedCodes.join("\n"));
-      setRecoveryNotice("Códigos copiados. Guarde-os em local seguro.");
+      setRecoveryNotice(t("settings.recoveryCopied"));
     } catch {
-      setRecoveryError("Não foi possível copiar. Selecione os códigos manualmente.");
+      setRecoveryError(t("settings.copyManualError"));
     }
   };
 
@@ -221,8 +227,8 @@ export function SecurityPanel({
     if (generatedCodes.length === 0) return;
     const blob = new Blob(
       [
-        "Consultor Financeiro — códigos de recuperação\n",
-        "Cada código funciona uma única vez.\n\n",
+        `${t("settings.recoveryDownloadHeader")}\n`,
+        `${t("settings.recoveryDownloadNote")}\n\n`,
         generatedCodes.join("\n"),
         "\n",
       ],
@@ -231,7 +237,10 @@ export function SecurityPanel({
     const url = URL.createObjectURL(blob);
     const anchor = document.createElement("a");
     anchor.href = url;
-    anchor.download = "codigos-recuperacao-consultor-financeiro.txt";
+    anchor.download =
+      locale === "en-US"
+        ? "recovery-codes-consultor-financeiro.txt"
+        : "codigos-recuperacao-consultor-financeiro.txt";
     anchor.click();
     URL.revokeObjectURL(url);
   };
@@ -250,10 +259,10 @@ export function SecurityPanel({
       setGeneratedCodes(data.recoveryCodes);
       setRecoveryRemaining(data.recoveryCodesRemaining);
       setRecoveryPassword("");
-      setRecoveryNotice(data.message);
+      setRecoveryNotice(t("settings.recoveryGeneratedNotice"));
       router.refresh();
     } catch (err) {
-      setRecoveryError(err instanceof ApiError ? err.message : "Não foi possível gerar novos códigos.");
+      setRecoveryError(err instanceof ApiError ? err.message : t("settings.generateCodesError"));
     } finally {
       setRecoveryBusy(false);
     }
@@ -267,7 +276,7 @@ export function SecurityPanel({
       const response = await fetch("/api/account", { method: "GET", credentials: "same-origin" });
       if (!response.ok) {
         const payload = (await response.json().catch(() => ({}))) as { error?: string };
-        throw new ApiError(payload.error ?? "Não foi possível exportar.", response.status);
+        throw new ApiError(payload.error ?? t("settings.exportFallback"), response.status);
       }
       const blob = await response.blob();
       const url = URL.createObjectURL(blob);
@@ -276,9 +285,9 @@ export function SecurityPanel({
       anchor.download = `consultor-financeiro-dados-${new Date().toISOString().slice(0, 10)}.json`;
       anchor.click();
       URL.revokeObjectURL(url);
-      setPrivacyNotice("Exportação gerada. O arquivo contém todos os seus dados financeiros.");
+      setPrivacyNotice(t("settings.exportSuccess"));
     } catch (err) {
-      setPrivacyError(err instanceof ApiError ? err.message : "Falha ao exportar os dados.");
+      setPrivacyError(err instanceof ApiError ? err.message : t("settings.exportError"));
     } finally {
       setExporting(false);
     }
@@ -293,7 +302,7 @@ export function SecurityPanel({
       router.replace("/login");
       router.refresh();
     } catch (err) {
-      setPrivacyError(err instanceof ApiError ? err.message : "Não foi possível encerrar as sessões.");
+      setPrivacyError(err instanceof ApiError ? err.message : t("settings.sessionsError"));
     } finally {
       setLoggingOutAll(false);
     }
@@ -315,13 +324,13 @@ export function SecurityPanel({
       const total = Object.entries(data.counts)
         .filter(([key]) => key !== "refundPocket")
         .reduce((acc, [, value]) => acc + value, 0);
-      setResetNotice(`${data.message} ${total} registro(s) removido(s) ou zerado(s).`);
+      setResetNotice(`${t("settings.privacy.resetSuccess")} (${total} ${t("settings.resetSuccessSuffix")})`);
       setResetPassword("");
       setResetConfirmation("");
       router.refresh();
     } catch (err) {
       setResetError(
-        err instanceof ApiError ? err.message : "Não foi possível zerar os dados financeiros.",
+        err instanceof ApiError ? err.message : t("settings.privacy.resetError"),
       );
     } finally {
       setResetting(false);
@@ -342,7 +351,7 @@ export function SecurityPanel({
       router.replace(data.redirect ?? "/");
       router.refresh();
     } catch (err) {
-      setPrivacyError(err instanceof ApiError ? err.message : "Não foi possível excluir a conta.");
+      setPrivacyError(err instanceof ApiError ? err.message : t("settings.privacy.deleteError"));
     } finally {
       setDeleting(false);
     }
@@ -352,31 +361,46 @@ export function SecurityPanel({
     <div className="space-y-6">
       <div>
         <div className="flex flex-wrap items-center gap-2">
-          <h1 className="text-2xl font-semibold tracking-tight sm:text-3xl">Segurança da conta</h1>
+          <h1 className="text-2xl font-semibold tracking-tight sm:text-3xl">{t("settings.securityTitle")}</h1>
           <Badge variant="success" className="gap-1">
             <ShieldCheck className="size-3" /> LGPD
           </Badge>
-          {isDemo ? <Badge variant="warning">modo demonstração</Badge> : null}
+          {isDemo ? <Badge variant="warning">{t("settings.demoMode")}</Badge> : null}
         </div>
         <p className="mt-1.5 max-w-2xl text-sm text-muted-foreground">
-          Gerencie senha, autenticação em dois fatores e acompanhe as políticas aplicadas à sua conta.
+          {t("settings.securitySubtitle")}
         </p>
       </div>
+
+      <Card data-testid="settings-language-card">
+        <CardHeader className="pb-2">
+          <CardTitle className="flex items-center gap-2 text-base">
+            <Languages className="size-4 text-primary" /> {t("settings.language.title")}
+          </CardTitle>
+          <CardDescription>{t("settings.language.description")}</CardDescription>
+        </CardHeader>
+        <CardContent className="flex flex-wrap items-center justify-between gap-3">
+          <p className="text-xs text-muted-foreground">
+            {t("settings.language.current", { locale })}
+          </p>
+          <LanguageSwitcher testId="settings-language-switcher" />
+        </CardContent>
+      </Card>
 
       <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
         <Card>
           <CardHeader className="pb-2">
             <CardDescription className="flex items-center gap-1.5">
-              <MailCheck className="size-3.5" /> E-mail
+              <MailCheck className="size-3.5" /> {t("settings.email")}
             </CardDescription>
             <CardTitle className="truncate text-base">{user.email}</CardTitle>
           </CardHeader>
           <CardContent>
             <Badge variant="secondary" className="gap-1">
-              <CheckCircle2 className="size-3" /> identificador de login
+              <CheckCircle2 className="size-3" /> {t("settings.emailBadge")}
             </Badge>
             <p className="mt-2 text-[11px] text-muted-foreground">
-              Sem confirmação por e-mail. A proteção principal é a senha forte + 2FA.
+              {t("settings.emailHint")}
             </p>
           </CardContent>
         </Card>
@@ -384,9 +408,9 @@ export function SecurityPanel({
         <Card>
           <CardHeader className="pb-2">
             <CardDescription className="flex items-center gap-1.5">
-              <CalendarClock className="size-3.5" /> Idade da senha
+              <CalendarClock className="size-3.5" /> {t("settings.passwordAge")}
             </CardDescription>
-            <CardTitle className="text-base">{passwordAgeDays} dia(s) de uso</CardTitle>
+            <CardTitle className="text-base">{t("settings.passwordAgeDays", { days: passwordAgeDays })}</CardTitle>
           </CardHeader>
           <CardContent className="space-y-2">
             <Progress
@@ -397,7 +421,7 @@ export function SecurityPanel({
               )}
             />
             <p className="text-[11px] text-muted-foreground">
-              Expira em {passwordExpiresInDays} dia(s) · limite de 15 dias
+              {t("settings.passwordExpires", { days: passwordExpiresInDays })}
             </p>
           </CardContent>
         </Card>
@@ -405,17 +429,17 @@ export function SecurityPanel({
         <Card>
           <CardHeader className="pb-2">
             <CardDescription className="flex items-center gap-1.5">
-              <Fingerprint className="size-3.5" /> Dois fatores
+              <Fingerprint className="size-3.5" /> {t("settings.twoFactor")}
             </CardDescription>
-            <CardTitle className="text-base">{twoFactorEnabled ? "Ativado" : "Desativado"}</CardTitle>
+            <CardTitle className="text-base">{twoFactorEnabled ? t("settings.enabled") : t("settings.disabled")}</CardTitle>
           </CardHeader>
           <CardContent>
             {twoFactorEnabled ? (
               <Badge variant="success" className="gap-1">
-                <Smartphone className="size-3" /> TOTP ativo
+                <Smartphone className="size-3" /> {t("settings.totpActive")}
               </Badge>
             ) : (
-              <Badge variant="warning">recomendado ativar</Badge>
+              <Badge variant="warning">{t("settings.recommend2fa")}</Badge>
             )}
           </CardContent>
         </Card>
@@ -423,22 +447,21 @@ export function SecurityPanel({
         <Card>
           <CardHeader className="pb-2">
             <CardDescription className="flex items-center gap-1.5">
-              <LockKeyhole className="size-3.5" /> Sessão
+              <LockKeyhole className="size-3.5" /> {t("settings.session")}
             </CardDescription>
-            <CardTitle className="text-base">15 dias</CardTitle>
+            <CardTitle className="text-base">{t("settings.sessionDays")}</CardTitle>
           </CardHeader>
           <CardContent>
             <p className="text-[11px] text-muted-foreground">
-              Cookie HttpOnly, Secure, SameSite=Strict. Conta criada em {formatDate(user.createdAt)}.
+              {t("settings.sessionHint", { date: formatDate(user.createdAt) })}
             </p>
           </CardContent>
         </Card>
       </div>
 
       {!twoFactorEnabled ? (
-        <Alert variant="warning" title="Reforce a segurança com 2FA">
-          A verificação por e-mail está desativada. Ative a autenticação em dois fatores abaixo. Seus 10
-          códigos de recuperação do cadastro continuam válidos e podem ser renovados no cartão abaixo.
+        <Alert variant="warning" title={t("settings.reinforceTitle")}>
+          {t("settings.reinforceText")}
         </Alert>
       ) : null}
 
@@ -446,11 +469,10 @@ export function SecurityPanel({
         <Card>
           <CardHeader>
             <CardTitle className="flex items-center gap-2 text-base">
-              <KeyRound className="size-4 text-primary" /> Alterar senha
+              <KeyRound className="size-4 text-primary" /> {t("settings.changePasswordTitle")}
             </CardTitle>
             <CardDescription>
-              A troca invalida sessões antigas. A nova senha não pode repetir as 3 últimas utilizadas e
-              passa a valer por 15 dias.
+              {t("settings.changePasswordDesc")}
             </CardDescription>
           </CardHeader>
           <CardContent>
@@ -459,7 +481,7 @@ export function SecurityPanel({
               {passwordNotice ? <Alert variant="success">{passwordNotice}</Alert> : null}
 
               <div className="space-y-2">
-                <Label htmlFor="current-password">Senha atual</Label>
+                <Label htmlFor="current-password">{t("settings.currentPassword")}</Label>
                 <Input
                   id="current-password"
                   type="password"
@@ -472,13 +494,13 @@ export function SecurityPanel({
 
               <PasswordField
                 id="new-password"
-                label="Nova senha"
+                label={t("settings.newPassword")}
                 value={newPassword}
                 onChange={setNewPassword}
               />
 
               <div className="space-y-2">
-                <Label htmlFor="confirm-password">Confirmar nova senha</Label>
+                <Label htmlFor="confirm-password">{t("settings.confirmNewPassword")}</Label>
                 <Input
                   id="confirm-password"
                   type="password"
@@ -491,7 +513,7 @@ export function SecurityPanel({
 
               <Button type="submit" disabled={changing} className="w-full sm:w-auto">
                 {changing ? <Loader2 className="size-4 animate-spin" /> : <ShieldCheck className="size-4" />}
-                {changing ? "Renovando..." : "Renovar senha"}
+                {changing ? t("settings.renewing") : t("settings.renew")}
               </Button>
             </form>
           </CardContent>
@@ -500,11 +522,10 @@ export function SecurityPanel({
         <Card>
           <CardHeader>
             <CardTitle className="flex items-center gap-2 text-base">
-              <Fingerprint className="size-4 text-primary" /> Autenticação em dois fatores
+              <Fingerprint className="size-4 text-primary" /> {t("settings.twoFactorTitle")}
             </CardTitle>
             <CardDescription>
-              Proteja o login com um código temporário de 6 dígitos gerado no seu aplicativo autenticador
-              (Google Authenticator, Authy, 1Password).
+              {t("settings.twoFactorDesc")}
             </CardDescription>
           </CardHeader>
           <CardContent className="space-y-4">
@@ -513,15 +534,14 @@ export function SecurityPanel({
 
             {twoFactorEnabled ? (
               <div className="space-y-4">
-                <Alert variant="success" title="2FA ativado">
-                  Sua conta exige o código TOTP a cada novo login. Códigos de recuperação restantes:{" "}
-                  <strong>{recoveryRemaining}</strong>.
+                <Alert variant="success" title={t("settings.twoFactorActivatedTitle")}>
+                  {t("settings.twoFactorActivatedText", { count: recoveryRemaining })}
                 </Alert>
 
                 <form onSubmit={disableTwoFactor} className="space-y-3 rounded-xl border bg-muted/30 p-4">
-                  <p className="text-xs font-medium">Desativar proteção</p>
+                  <p className="text-xs font-medium">{t("settings.disableProtection")}</p>
                   <div className="space-y-2">
-                    <Label htmlFor="disable-password">Confirme sua senha</Label>
+                    <Label htmlFor="disable-password">{t("settings.confirmYourPassword")}</Label>
                     <Input
                       id="disable-password"
                       type="password"
@@ -537,31 +557,30 @@ export function SecurityPanel({
                     ) : (
                       <ShieldOff className="size-4" />
                     )}
-                    Desativar 2FA
+                    {t("settings.disable2fa")}
                   </Button>
                 </form>
               </div>
             ) : setup ? (
               <form onSubmit={enableTwoFactor} className="space-y-4">
-                <Alert variant="info" title="1. Registre a chave no autenticador">
-                  Abra seu aplicativo, escolha &quot;adicionar conta&quot; e digite a chave abaixo ou importe a
-                  URI otpauth.
+                <Alert variant="info" title={t("settings.step1Title")}>
+                  {t("settings.step1Text")}
                 </Alert>
                 <div className="space-y-2">
-                  <Label>Chave secreta</Label>
+                  <Label>{t("settings.secretKey")}</Label>
                   <div className="flex items-center gap-2">
                     <code className="flex-1 break-all rounded-lg border bg-muted/40 px-3 py-2 font-mono text-xs">
                       {setup.secret}
                     </code>
                     <Button type="button" variant="outline" size="sm" onClick={copySecret}>
                       {copied ? <CheckCircle2 className="size-3.5" /> : <Copy className="size-3.5" />}
-                      {copied ? "Copiado" : "Copiar"}
+                      {copied ? t("settings.copied") : t("settings.copy")}
                     </Button>
                   </div>
                   <p className="break-all text-[10px] text-muted-foreground">{setup.uri}</p>
                 </div>
                 <div className="space-y-2">
-                  <Label htmlFor="totp-code">2. Código de 6 dígitos</Label>
+                  <Label htmlFor="totp-code">{t("settings.step2Title")}</Label>
                   <Input
                     id="totp-code"
                     inputMode="numeric"
@@ -580,18 +599,17 @@ export function SecurityPanel({
                     ) : (
                       <ShieldCheck className="size-4" />
                     )}
-                    Confirmar e ativar
+                    {t("settings.confirmEnable")}
                   </Button>
                   <Button type="button" variant="ghost" onClick={() => setSetup(null)}>
-                    Cancelar
+                    {t("common.cancel")}
                   </Button>
                 </div>
               </form>
             ) : (
               <div className="space-y-4">
-                <Alert variant="warning" title="Proteção adicional recomendada">
-                  Sem 2FA, o login depende apenas da senha. Ative o TOTP para reduzir o risco de acesso
-                  indevido mesmo em caso de vazamento de credenciais.
+                <Alert variant="warning" title={t("settings.recommendedTitle")}>
+                  {t("settings.recommendedText")}
                 </Alert>
                 <Button onClick={startTwoFactor} disabled={twoFactorBusy === "start"}>
                   {twoFactorBusy === "start" ? (
@@ -599,7 +617,7 @@ export function SecurityPanel({
                   ) : (
                     <Smartphone className="size-4" />
                   )}
-                  Configurar 2FA
+                  {t("settings.configure2fa")}
                 </Button>
               </div>
             )}
@@ -610,10 +628,10 @@ export function SecurityPanel({
       <Card>
         <CardHeader>
           <CardTitle className="flex items-center gap-2 text-base">
-            <KeyRound className="size-4 text-primary" /> Códigos de recuperação
+            <KeyRound className="size-4 text-primary" /> {t("settings.recoveryTitle")}
           </CardTitle>
           <CardDescription>
-            Redefina a senha sem e-mail. São 10 códigos de uso único, independentes do 2FA.
+            {t("settings.recoveryDesc")}
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-4">
@@ -622,16 +640,17 @@ export function SecurityPanel({
 
           <div className="flex flex-wrap items-center gap-3">
             <Badge variant={recoveryRemaining > 0 ? "success" : "warning"} className="gap-1">
-              <KeyRound className="size-3" /> {recoveryRemaining} de 10 disponíveis
+              <KeyRound className="size-3" />
+              {t("settings.recoveryAvailable", { count: recoveryRemaining })}
             </Badge>
             <p className="text-[11px] text-muted-foreground">
-              Cada código funciona uma única vez e não expira.
+              {t("settings.recoveryNote")}
             </p>
           </div>
 
           {recoveryRemaining === 0 ? (
-            <Alert variant="warning" title="Sem códigos disponíveis">
-              Gere novos códigos agora para não ficar sem alternativa caso perca a senha.
+            <Alert variant="warning" title={t("settings.recoveryNoneTitle")}>
+              {t("settings.recoveryNoneText")}
             </Alert>
           ) : null}
 
@@ -639,10 +658,10 @@ export function SecurityPanel({
             <div className="space-y-3 rounded-xl border border-amber-500/30 bg-amber-500/5 p-4">
               <div>
                 <p className="text-xs font-semibold text-amber-800 dark:text-amber-200">
-                  Guarde seus códigos agora
+                  {t("settings.recoverySaveNowTitle")}
                 </p>
                 <p className="mt-1 text-[11px] leading-relaxed text-muted-foreground">
-                  Eles não serão exibidos novamente. Códigos anteriores não utilizados foram invalidados.
+                  {t("settings.recoverySaveNowText")}
                 </p>
               </div>
               <div className="grid grid-cols-2 gap-2 font-mono text-xs">
@@ -658,23 +677,22 @@ export function SecurityPanel({
               </div>
               <div className="flex flex-wrap gap-2">
                 <Button type="button" variant="outline" size="sm" onClick={copyRecoveryCodes}>
-                  <Copy className="size-3.5" /> Copiar todos
+                  <Copy className="size-3.5" /> {t("settings.copyAll")}
                 </Button>
                 <Button type="button" variant="outline" size="sm" onClick={downloadRecoveryCodes}>
-                  <Download className="size-3.5" /> Baixar .txt
+                  <Download className="size-3.5" /> {t("settings.downloadTxt")}
                 </Button>
               </div>
             </div>
           ) : null}
 
           <form onSubmit={regenerateRecoveryCodes} className="space-y-3 rounded-xl border bg-muted/20 p-4">
-            <p className="text-xs font-medium">Gerar novos códigos</p>
+            <p className="text-xs font-medium">{t("settings.generateNewCodes")}</p>
             <p className="text-[11px] leading-relaxed text-muted-foreground">
-              Informe a senha atual. Todos os códigos não utilizados serão invalidados e os 10 novos
-              serão exibidos uma única vez.
+              {t("settings.generateNewCodesText")}
             </p>
             <div className="space-y-2">
-              <Label htmlFor="recovery-password">Senha atual</Label>
+              <Label htmlFor="recovery-password">{t("settings.currentPassword")}</Label>
               <Input
                 id="recovery-password"
                 type="password"
@@ -686,7 +704,7 @@ export function SecurityPanel({
             </div>
             <Button type="submit" size="sm" disabled={recoveryBusy}>
               {recoveryBusy ? <Loader2 className="size-4 animate-spin" /> : <KeyRound className="size-4" />}
-              Gerar novos códigos de recuperação
+              {t("settings.generateNewCodesButton")}
             </Button>
           </form>
         </CardContent>
@@ -695,10 +713,10 @@ export function SecurityPanel({
       <Card>
         <CardHeader>
           <CardTitle className="flex items-center gap-2 text-base">
-            <LockKeyhole className="size-4 text-primary" /> Privacidade e dados (LGPD)
+            <LockKeyhole className="size-4 text-primary" /> {t("settings.privacyTitle")}
           </CardTitle>
           <CardDescription>
-            Exporte uma cópia completa, encerre todas as sessões ou exclua definitivamente a conta.
+            {t("settings.privacyDesc")}
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-4">
@@ -707,9 +725,9 @@ export function SecurityPanel({
 
           <div className="grid gap-3 sm:grid-cols-2">
             <div className="rounded-xl border bg-muted/20 p-4">
-              <p className="text-xs font-semibold">Portabilidade de dados</p>
+              <p className="text-xs font-semibold">{t("settings.exportTitle")}</p>
               <p className="mt-1 text-[11px] leading-relaxed text-muted-foreground">
-                Baixe um JSON com conta, categorias, lançamentos, dívidas, recorrências e regras.
+                {t("settings.exportDesc")}
               </p>
               <Button
                 type="button"
@@ -720,14 +738,14 @@ export function SecurityPanel({
                 disabled={exporting}
               >
                 {exporting ? <Loader2 className="size-3.5 animate-spin" /> : <Download className="size-3.5" />}
-                Exportar meus dados
+                {t("settings.exportButton")}
               </Button>
             </div>
 
             <div className="rounded-xl border bg-muted/20 p-4">
-              <p className="text-xs font-semibold">Sessões ativas</p>
+              <p className="text-xs font-semibold">{t("settings.sessionsTitle")}</p>
               <p className="mt-1 text-[11px] leading-relaxed text-muted-foreground">
-                Invalida todos os dispositivos, inclusive este. Será necessário entrar novamente.
+                {t("settings.sessionsDesc")}
               </p>
               <Button
                 type="button"
@@ -738,27 +756,24 @@ export function SecurityPanel({
                 disabled={loggingOutAll}
               >
                 {loggingOutAll ? <Loader2 className="size-3.5 animate-spin" /> : <LogOut className="size-3.5" />}
-                Encerrar todas as sessões
+                {t("settings.sessionsButton")}
               </Button>
             </div>
           </div>
 
           <details className="rounded-xl border border-amber-500/30 bg-amber-500/5 p-4">
             <summary className="cursor-pointer text-xs font-semibold text-amber-800 dark:text-amber-200">
-              Zerar dados financeiros (começar do zero)
+              {t("settings.resetSummary")}
             </summary>
             <form onSubmit={resetFinancialData} className="mt-4 space-y-3">
               <p className="text-[11px] leading-relaxed text-muted-foreground">
-                Apaga lançamentos, dívidas, cofre, recorrências, lotes de importação, regras de
-                comerciante, investimentos e snapshots mensais. <strong>Conta, categorias, senha,
-                2FA e auditoria são preservados.</strong> Exporte seus dados antes: a ação é
-                irreversível. Digite <strong>ZERAR</strong> para confirmar.
+                {t("settings.privacy.resetDesc", { word: resetWord })}
               </p>
               {resetError ? <Alert variant="destructive">{resetError}</Alert> : null}
               {resetNotice ? <Alert variant="success">{resetNotice}</Alert> : null}
               <div className="grid gap-3 sm:grid-cols-2">
                 <div className="space-y-2">
-                  <Label htmlFor="reset-password">Senha atual</Label>
+                  <Label htmlFor="reset-password">{t("settings.currentPassword")}</Label>
                   <Input
                     id="reset-password"
                     type="password"
@@ -769,10 +784,10 @@ export function SecurityPanel({
                   />
                 </div>
                 <div className="space-y-2">
-                  <Label htmlFor="reset-confirmation">Confirmação</Label>
+                  <Label htmlFor="reset-confirmation">{t("settings.confirmLabel")}</Label>
                   <Input
                     id="reset-confirmation"
-                    placeholder="ZERAR"
+                    placeholder={resetWord}
                     value={resetConfirmation}
                     onChange={(event) => setResetConfirmation(event.target.value.toUpperCase())}
                     required
@@ -783,26 +798,25 @@ export function SecurityPanel({
                 type="submit"
                 variant="destructive"
                 size="sm"
-                disabled={resetting || resetConfirmation !== "ZERAR"}
+                disabled={resetting || resetConfirmation !== resetWord}
               >
                 {resetting ? <Loader2 className="size-3.5 animate-spin" /> : <Trash2 className="size-3.5" />}
-                Zerar dados financeiros
+                {t("settings.privacy.resetButton")}
               </Button>
             </form>
           </details>
 
           <details className="rounded-xl border border-red-500/25 bg-red-500/5 p-4">
             <summary className="cursor-pointer text-xs font-semibold text-red-700 dark:text-red-300">
-              Excluir conta e todos os dados
+              {t("settings.deleteSummary")}
             </summary>
             <form onSubmit={deleteAccount} className="mt-4 space-y-3">
               <p className="text-[11px] leading-relaxed text-muted-foreground">
-                A exclusão é imediata e irreversível. Lançamentos, dívidas, cofre e histórico de senhas
-                são removidos. Digite <strong>EXCLUIR</strong> para confirmar.
+                {t("settings.privacy.deleteDesc", { word: deleteWord })}
               </p>
               <div className="grid gap-3 sm:grid-cols-2">
                 <div className="space-y-2">
-                  <Label htmlFor="delete-password">Senha atual</Label>
+                  <Label htmlFor="delete-password">{t("settings.currentPassword")}</Label>
                   <Input
                     id="delete-password"
                     type="password"
@@ -813,10 +827,10 @@ export function SecurityPanel({
                   />
                 </div>
                 <div className="space-y-2">
-                  <Label htmlFor="delete-confirmation">Confirmação</Label>
+                  <Label htmlFor="delete-confirmation">{t("settings.confirmLabel")}</Label>
                   <Input
                     id="delete-confirmation"
-                    placeholder="EXCLUIR"
+                    placeholder={deleteWord}
                     value={deleteConfirmation}
                     onChange={(event) => setDeleteConfirmation(event.target.value.toUpperCase())}
                     required
@@ -827,10 +841,10 @@ export function SecurityPanel({
                 type="submit"
                 variant="destructive"
                 size="sm"
-                disabled={deleting || deleteConfirmation !== "EXCLUIR"}
+                disabled={deleting || deleteConfirmation !== deleteWord}
               >
                 {deleting ? <Loader2 className="size-3.5 animate-spin" /> : <Trash2 className="size-3.5" />}
-                Excluir minha conta
+                {t("settings.privacy.deleteButton")}
               </Button>
             </form>
           </details>
@@ -840,25 +854,28 @@ export function SecurityPanel({
       <Card>
         <CardHeader>
           <CardTitle className="flex items-center gap-2 text-base">
-            <ShieldCheck className="size-4 text-primary" /> Políticas aplicadas
+            <ShieldCheck className="size-4 text-primary" /> {t("settings.policiesTitle")}
           </CardTitle>
-          <CardDescription>Controles técnicos ativos nesta instância.</CardDescription>
+          <CardDescription>{t("settings.policiesDesc")}</CardDescription>
         </CardHeader>
         <CardContent>
           <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
             {[
-              ["Sessão JWT", "Cookie HttpOnly, Secure, SameSite=Strict, expiração de 15 dias."],
-              ["Senhas", "bcrypt custo 12, histórico das 3 últimas, validade de 15 dias."],
-              ["Rate limit", "5 tentativas de login por janela, com bloqueio temporário."],
-              ["Sem verificação por e-mail", "O e-mail é apenas identificador de login; reforce com senha forte e 2FA."],
-              ["Criptografia", "Campos sensíveis com AES-256-GCM e chave dedicada."],
-              ["Anti-CSRF/IDOR", "Validação de Origin e escopo por usuário em todas as APIs."],
-            ].map(([title, description]) => (
-              <div key={title} className="rounded-xl border bg-muted/20 p-3">
+              ["session", "settings.policy.session.title", "settings.policy.session.text"],
+              ["passwords", "settings.policy.passwords.title", "settings.policy.passwords.text"],
+              ["rateLimit", "settings.policy.rateLimit.title", "settings.policy.rateLimit.text"],
+              ["email", "settings.policy.email.title", "settings.policy.email.text"],
+              ["crypto", "settings.policy.crypto.title", "settings.policy.crypto.text"],
+              ["csrf", "settings.policy.csrf.title", "settings.policy.csrf.text"],
+            ].map(([key, titleKey, descriptionKey]) => (
+              <div key={key} className="rounded-xl border bg-muted/20 p-3">
                 <p className="flex items-center gap-1.5 text-xs font-semibold">
-                  <CheckCircle2 className="size-3.5 text-emerald-500" /> {title}
+                  <CheckCircle2 className="size-3.5 text-emerald-500" />{" "}
+                  {t(titleKey as Parameters<typeof t>[0])}
                 </p>
-                <p className="mt-1 text-[11px] leading-relaxed text-muted-foreground">{description}</p>
+                <p className="mt-1 text-[11px] leading-relaxed text-muted-foreground">
+                  {t(descriptionKey as Parameters<typeof t>[0])}
+                </p>
               </div>
             ))}
           </div>

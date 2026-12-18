@@ -23,43 +23,49 @@ import {
   X,
 } from "lucide-react";
 import { Logo } from "@/components/logo";
+import { LanguageSwitcher } from "@/components/language-switcher";
 import { ThemeToggle } from "@/components/theme";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { useI18n } from "@/lib/i18n/provider";
+import type { MessageKey } from "@/lib/i18n";
 import { cn, initials } from "@/lib/utils";
 import type { AppUser } from "@/lib/types";
 
-const navigation = [
+const navigation: Array<{
+  labelKey: MessageKey;
+  items: Array<{ href: string; labelKey: MessageKey; icon: React.ElementType }>;
+}> = [
   {
-    label: "Visão geral",
+    labelKey: "nav.group.overview",
     items: [
-      { href: "/dashboard", label: "Dashboard", icon: LayoutDashboard },
-      { href: "/cartao", label: "Cartão de crédito", icon: CreditCard },
+      { href: "/dashboard", labelKey: "nav.dashboard", icon: LayoutDashboard },
+      { href: "/cartao", labelKey: "nav.card", icon: CreditCard },
     ],
   },
   {
-    label: "Operação",
+    labelKey: "nav.group.operation",
     items: [
-      { href: "/transacoes", label: "Lançamentos", icon: ReceiptText },
-      { href: "/importar", label: "Importar extrato", icon: UploadCloud },
-      { href: "/reembolsos", label: "Reembolsos", icon: HandCoins },
+      { href: "/transacoes", labelKey: "nav.transactions", icon: ReceiptText },
+      { href: "/importar", labelKey: "nav.import", icon: UploadCloud },
+      { href: "/reembolsos", labelKey: "nav.refunds", icon: HandCoins },
     ],
   },
   {
-    label: "Inteligência",
+    labelKey: "nav.group.intelligence",
     items: [
-      { href: "/parecer", label: "Parecer do consultor", icon: ClipboardList },
-      { href: "/evolucao", label: "Evolução mensal", icon: CalendarRange },
-      { href: "/cambio", label: "Câmbio", icon: RefreshCw },
-      { href: "/investimentos", label: "Investimentos", icon: TrendingUp },
-      { href: "/simulador", label: "Simulador", icon: Calculator },
+      { href: "/parecer", labelKey: "nav.advisory", icon: ClipboardList },
+      { href: "/evolucao", labelKey: "nav.evolution", icon: CalendarRange },
+      { href: "/cambio", labelKey: "nav.exchange", icon: RefreshCw },
+      { href: "/investimentos", labelKey: "nav.investments", icon: TrendingUp },
+      { href: "/simulador", labelKey: "nav.simulator", icon: Calculator },
     ],
   },
   {
-    label: "Conta",
+    labelKey: "nav.group.account",
     items: [
-      { href: "/manual", label: "Manual do usuário", icon: BookOpen },
-      { href: "/configuracoes", label: "Segurança", icon: Settings },
+      { href: "/manual", labelKey: "nav.manual", icon: BookOpen },
+      { href: "/configuracoes", labelKey: "nav.settings", icon: Settings },
     ],
   },
 ];
@@ -75,6 +81,7 @@ export function AppShell({
 }) {
   const pathname = usePathname();
   const router = useRouter();
+  const { t } = useI18n();
   const [mobileOpen, setMobileOpen] = React.useState(false);
   const [loggingOut, setLoggingOut] = React.useState(false);
 
@@ -101,7 +108,7 @@ export function AppShell({
           type="button"
           onClick={() => setMobileOpen(false)}
           className="rounded-lg p-1.5 text-muted-foreground hover:bg-accent lg:hidden"
-          aria-label="Fechar menu"
+          aria-label={t("common.closeMenu")}
         >
           <X className="size-4" />
         </button>
@@ -109,16 +116,18 @@ export function AppShell({
 
       {isDemo ? (
         <div className="mx-4 mt-4 rounded-xl border border-amber-500/25 bg-amber-500/8 px-3 py-2 text-[10px] leading-relaxed text-amber-800 dark:text-amber-200">
-          <strong className="font-semibold">Modo demonstração.</strong> Dados em memória. Configure{" "}
-          <code className="rounded bg-amber-500/10 px-1">DATABASE_URL</code> para persistir.
+          <strong className="font-semibold">{t("common.demoNoticeTitle")}</strong>{" "}
+          {t("common.demoNoticeText")}{" "}
+          <code className="rounded bg-amber-500/10 px-1">DATABASE_URL</code>{" "}
+          {t("common.demoNoticeTextEnd")}
         </div>
       ) : null}
 
       <nav className="scroll-thin flex-1 space-y-6 overflow-y-auto p-4">
         {navigation.map((group) => (
-          <div key={group.label}>
+          <div key={group.labelKey}>
             <p className="mb-1.5 px-3 text-[10px] font-semibold uppercase tracking-[0.16em] text-muted-foreground/70">
-              {group.label}
+              {t(group.labelKey)}
             </p>
             <div className="space-y-0.5">
               {group.items.map((item) => {
@@ -135,7 +144,7 @@ export function AppShell({
                     )}
                   >
                     <item.icon className={cn("size-4", active ? "text-primary" : "text-muted-foreground/80")} />
-                    <span className="flex-1">{item.label}</span>
+                    <span className="flex-1">{t(item.labelKey)}</span>
                     {active ? <ChevronRight className="size-3.5 opacity-60" /> : null}
                   </Link>
                 );
@@ -165,10 +174,10 @@ export function AppShell({
           onClick={logout}
           disabled={loggingOut}
         >
-          <LogOut className="size-3.5" /> {loggingOut ? "Saindo..." : "Sair da conta"}
+          <LogOut className="size-3.5" /> {loggingOut ? t("common.loggingOut") : t("common.logout")}
         </Button>
         <p className="mt-3 text-center text-[9px] leading-relaxed text-muted-foreground/70">
-          Sessão de 15 dias · senha renovada a cada 15 dias
+          {t("common.sessionNote")}
         </p>
       </div>
     </div>
@@ -196,20 +205,21 @@ export function AppShell({
               type="button"
               onClick={() => setMobileOpen(true)}
               className="inline-flex size-9 items-center justify-center rounded-lg border bg-background text-muted-foreground lg:hidden"
-              aria-label="Abrir menu"
+              aria-label={t("common.openMenu")}
             >
               <Menu className="size-4" />
             </button>
             <div className="hidden items-center gap-1.5 text-xs text-muted-foreground sm:flex">
-              <ShieldCheck className="size-3.5 text-emerald-500" />
-              Ambiente seguro · <span className="font-medium text-foreground">LGPD</span>
+              <ShieldCheck className="size-3.5 text-emerald-600" />
+              {t("common.safeEnvironment")} · <span className="font-medium text-foreground">{t("common.lgpd")}</span>
             </div>
           </div>
           <div className="flex items-center gap-2">
-            {isDemo ? <Badge variant="warning" className="hidden sm:inline-flex">demo</Badge> : null}
+            {isDemo ? <Badge variant="warning" className="hidden sm:inline-flex">{t("common.demo")}</Badge> : null}
+            <LanguageSwitcher testId="app-language-switcher" />
             <Link
               href="/configuracoes"
-              className="hidden text-xs text-muted-foreground transition hover:text-foreground sm:block"
+              className="hidden text-xs text-muted-foreground transition hover:text-foreground xl:block"
             >
               {user.email}
             </Link>

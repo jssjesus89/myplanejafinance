@@ -6,6 +6,7 @@ import type {
   DebtClassificationResult,
   DebtKind,
 } from "@/lib/types";
+import type { Locale } from "@/lib/i18n/config";
 
 export const DEBT_LEVELS: Record<
   DebtClassificationLevel,
@@ -36,6 +37,37 @@ export const DEBT_LEVELS: Record<
     max: 0.01,
   },
 };
+
+export const DEBT_LEVELS_EN: typeof DEBT_LEVELS = {
+  1: {
+    label: "Level 1 — Toxic / Critical Debt",
+    classification: "Overdraft and credit card revolving credit",
+    min: 0.05,
+    max: Number.POSITIVE_INFINITY,
+  },
+  2: {
+    label: "Level 2 — Costly / Unsecured Debt",
+    classification: "Personal and payroll loans",
+    min: 0.019,
+    max: 0.05,
+  },
+  3: {
+    label: "Level 3 — Structural / Secured Debt",
+    classification: "Vehicle financing",
+    min: 0.01,
+    max: 0.019,
+  },
+  4: {
+    label: "Level 4 — Wealth / Long-Term Debt",
+    classification: "Real estate financing",
+    min: 0,
+    max: 0.01,
+  },
+};
+
+export function debtLevelsFor(locale?: Locale) {
+  return locale === "en-US" ? DEBT_LEVELS_EN : DEBT_LEVELS;
+}
 
 export function annualFromMonthly(monthlyRate: number) {
   return Math.pow(1 + Math.max(0, monthlyRate), 12) - 1;
@@ -128,6 +160,19 @@ const KIND_LABELS: Record<DebtKind, string> = {
   OTHER: "Empréstimo / outra dívida",
 };
 
+export const KIND_LABELS_EN: Record<DebtKind, string> = {
+  OVERDRAFT: "Overdraft",
+  VEHICLE: "Vehicle financing",
+  PAYROLL_LOAN: "Payroll loan",
+  CREDIT_CARD: "Credit card",
+  REAL_ESTATE: "Real estate financing",
+  OTHER: "Loan / other debt",
+};
+
+export function debtKindLabelsFor(locale?: Locale): Record<DebtKind, string> {
+  return locale === "en-US" ? KIND_LABELS_EN : KIND_LABELS;
+}
+
 function recommendationsFor(
   level: DebtClassificationLevel,
   item: {
@@ -139,59 +184,97 @@ function recommendationsFor(
     hasPrestamista: boolean;
     inverse: { extraMonthly: number; monthsSaved: number; interestSaved: number };
   },
+  locale?: Locale,
 ) {
+  const en = locale === "en-US";
   const recommendations: string[] = [];
   const alerts: string[] = [];
 
   if (level === 1) {
     recommendations.push(
-      "Prioridade zero: direcione todo o caixa livre para zerar esta dívida antes de qualquer investimento.",
+      en
+        ? "Top priority: direct all free cash flow to pay off this debt before any investment."
+        : "Prioridade zero: direcione todo o caixa livre para zerar esta dívida antes de qualquer investimento.",
     );
     recommendations.push(
-      "Negocie parcelamento ou portabilidade para uma taxa abaixo de 2% a.m.; juros rotativos consomem o principal.",
+      en
+        ? "Negotiate installments or portability to a rate below 2% per month; revolving interest consumes the principal."
+        : "Negocie parcelamento ou portabilidade para uma taxa abaixo de 2% a.m.; juros rotativos consomem o principal.",
     );
-    alerts.push("Custo financeiro destrutivo: o saldo cresce mais rápido do que a amortização.");
+    alerts.push(
+      en
+        ? "Destructive financial cost: the balance grows faster than amortization."
+        : "Custo financeiro destrutivo: o saldo cresce mais rápido do que a amortização.",
+    );
   }
 
   if (level === 2) {
     recommendations.push(
-      "Avalie consolidação/portabilidade para reduzir o CET e comparar com o CDI líquido.",
+      en
+        ? "Evaluate consolidation/portability to reduce the CET and compare with net CDI."
+        : "Avalie consolidação/portabilidade para reduzir o CET e comparar com o CDI líquido.",
     );
     recommendations.push(
-      "Peça a discriminação do contrato e tente remover seguros embutidos que encarecem o custo efetivo.",
+      en
+        ? "Request the contract breakdown and try to remove bundled insurance that increases the effective cost."
+        : "Peça a discriminação do contrato e tente remover seguros embutidos que encarecem o custo efetivo.",
     );
     if (item.hasPrestamista) {
-      alerts.push("Possível seguro prestamista embutido encarecendo o contrato.");
+      alerts.push(
+        en
+          ? "Possible bundled credit insurance increasing the contract cost."
+          : "Possível seguro prestamista embutido encarecendo o contrato.",
+      );
     }
   }
 
   if (level === 3) {
     recommendations.push(
-      "Não refinancie este contrato com crédito mais caro (cartão/consignado): a garantia real já protege a taxa.",
+      en
+        ? "Do not refinance this contract with more expensive credit (card/payroll loan): the collateral already protects the rate."
+        : "Não refinancie este contrato com crédito mais caro (cartão/consignado): a garantia real já protege a taxa.",
     );
     recommendations.push(
-      `Amortização inversa: aporte ${item.inverse.extraMonthly.toFixed(2)}/mês nas últimas parcelas para reduzir ${item.inverse.monthsSaved} mês(es) e economizar ${item.inverse.interestSaved.toFixed(2)} em juros.`,
+      en
+        ? `Inverse amortization: contribute ${item.inverse.extraMonthly.toFixed(2)}/month to the last installments to reduce ${item.inverse.monthsSaved} month(s) and save ${item.inverse.interestSaved.toFixed(2)} in interest.`
+        : `Amortização inversa: aporte ${item.inverse.extraMonthly.toFixed(2)}/mês nas últimas parcelas para reduzir ${item.inverse.monthsSaved} mês(es) e economizar ${item.inverse.interestSaved.toFixed(2)} em juros.`,
     );
     if (item.secured) {
-      recommendations.push("Use a quitação antecipada apenas se o desconto superar o rendimento líquido do CDI.");
+      recommendations.push(
+        en
+          ? "Use early payoff only if the discount exceeds the net CDI yield."
+          : "Use a quitação antecipada apenas se o desconto superar o rendimento líquido do CDI.",
+      );
     }
   }
 
   if (level === 4) {
     if (item.spreadMonthly > 0) {
       recommendations.push(
-        `O CET supera o CDI líquido em ${(item.spreadMonthly * 100).toFixed(2)} p.p. a.m.; amortizar ainda é o melhor “investimento”.`,
+        en
+          ? `The CET exceeds net CDI by ${(item.spreadMonthly * 100).toFixed(2)} p.p. per month; amortizing is still the best “investment”.`
+          : `O CET supera o CDI líquido em ${(item.spreadMonthly * 100).toFixed(2)} p.p. a.m.; amortizar ainda é o melhor “investimento”.`,
       );
     } else {
       recommendations.push(
-        "CET abaixo do CDI líquido: mantenha o contrato e priorize a reserva de emergência e a diversificação.",
+        en
+          ? "CET below net CDI: keep the contract and prioritize the emergency reserve and diversification."
+          : "CET abaixo do CDI líquido: mantenha o contrato e priorize a reserva de emergência e a diversificação.",
       );
     }
-    recommendations.push("Compare SAC e PRICE: no SAC o principal cai mais rápido e reduz juros no longo prazo.");
+    recommendations.push(
+      en
+        ? "Compare SAC and PRICE: with SAC the principal falls faster and reduces long-term interest."
+        : "Compare SAC e PRICE: no SAC o principal cai mais rápido e reduz juros no longo prazo.",
+    );
   }
 
   if (item.installmentAmount <= 0) {
-    alerts.push("Parcela não informada: comprometimento da renda calculado apenas pelos juros.");
+    alerts.push(
+      en
+        ? "Installment not provided: income commitment calculated from interest only."
+        : "Parcela não informada: comprometimento da renda calculado apenas pelos juros.",
+    );
   }
 
   return { recommendations, alerts };
@@ -203,6 +286,7 @@ export function classifyDebt(input: {
   cdiMonthly: number;
   cdiAnnual?: number;
   origin?: "ACCOUNT" | "DEBT" | "IMPORT";
+  locale?: Locale;
 }): ClassifiedDebt {
   const { debt } = input;
   const cetMonthly = Math.max(0, debt.cetMonthly ?? debt.monthlyRate);
@@ -229,7 +313,7 @@ export function classifyDebt(input: {
   });
 
   const level = levelForRate(cetMonthly);
-  const levelMeta = DEBT_LEVELS[level];
+  const levelMeta = debtLevelsFor(input.locale)[level];
   const secured = debt.kind === "VEHICLE" || debt.kind === "REAL_ESTATE";
   const hasPrestamista =
     debt.hasPrestamista ?? /prestamista|prote[cç][aã]o/i.test(debt.name ?? "");
@@ -237,22 +321,30 @@ export function classifyDebt(input: {
   const spreadMonthly = cetMonthly - cdiNetMonthly;
   const spreadAnnual = cetAnnual - cdiNetAnnual;
 
-  const { recommendations, alerts } = recommendationsFor(level, {
-    monthlyRate: cetMonthly,
-    cdiNetMonthly,
-    spreadMonthly,
-    installmentAmount,
-    secured,
-    hasPrestamista,
-    inverse: {
-      extraMonthly: inverse.extraMonthly,
-      monthsSaved: inverse.monthsSaved,
-      interestSaved: inverse.interestSaved,
+  const { recommendations, alerts } = recommendationsFor(
+    level,
+    {
+      monthlyRate: cetMonthly,
+      cdiNetMonthly,
+      spreadMonthly,
+      installmentAmount,
+      secured,
+      hasPrestamista,
+      inverse: {
+        extraMonthly: inverse.extraMonthly,
+        monthsSaved: inverse.monthsSaved,
+        interestSaved: inverse.interestSaved,
+      },
     },
-  });
+    input.locale,
+  );
 
   if (input.monthlyIncome > 0 && installmentAmount / input.monthlyIncome > 0.3) {
-    alerts.push("Comprometimento da renda acima de 30%: risco elevado de insolvência.");
+    alerts.push(
+      input.locale === "en-US"
+        ? "Income commitment above 30%: high risk of insolvency."
+        : "Comprometimento da renda acima de 30%: risco elevado de insolvência.",
+    );
   }
 
   return {
@@ -286,13 +378,13 @@ export function classifyDebt(input: {
   };
 }
 
-function overdraftDebt(account: Account): Debt | null {
+function overdraftDebt(account: Account, locale?: Locale): Debt | null {
   if (account.balance >= 0) return null;
   const balance = Math.abs(account.balance);
   const rate = account.monthlyRate > 0 ? account.monthlyRate : 0.08;
   return {
     id: `account:${account.id}`,
-    name: `Cheque especial — ${account.name}`,
+    name: locale === "en-US" ? `Checking overdraft — ${account.name}` : `Cheque especial — ${account.name}`,
     kind: "OVERDRAFT",
     outstandingBalance: balance,
     payoffBalance: balance,
@@ -313,9 +405,10 @@ export function classifyDebts(input: {
   monthlyIncome: number;
   cdiMonthly: number;
   cdiAnnual?: number;
+  locale?: Locale;
 }): DebtClassificationResult {
   const accountDebts = input.accounts
-    .map(overdraftDebt)
+    .map((account) => overdraftDebt(account, input.locale))
     .filter((debt): debt is Debt => debt !== null);
 
   const allDebts: Array<{ debt: Debt; origin: "ACCOUNT" | "DEBT" | "IMPORT" }> = [
@@ -336,6 +429,7 @@ export function classifyDebts(input: {
         cdiMonthly: input.cdiMonthly,
         cdiAnnual: input.cdiAnnual,
         origin,
+        locale: input.locale,
       }),
     )
     .sort((a, b) => b.cetMonthly - a.cetMonthly || b.balance - a.balance)

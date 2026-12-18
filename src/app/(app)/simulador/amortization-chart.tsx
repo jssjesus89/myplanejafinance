@@ -9,37 +9,14 @@ import {
   XAxis,
   YAxis,
 } from "recharts";
-import { formatBRL, formatBRLCompact } from "@/lib/utils";
+import { ChartTooltip } from "@/components/charts/chart-tooltip";
+import { useI18n } from "@/lib/i18n/provider";
+import { FINANCE_CHART_COLORS } from "@/lib/finance/amount-tone";
 
 type Point = { month: number; baseline: number | null; accelerated: number | null };
 
-function ChartTooltip({
-  active,
-  payload,
-  label,
-}: {
-  active?: boolean;
-  payload?: Array<{ name: string; value: number; color: string }>;
-  label?: string;
-}) {
-  if (!active || !payload?.length) return null;
-  return (
-    <div className="min-w-[180px] rounded-lg border bg-card px-3 py-2 text-xs shadow-soft">
-      <p className="mb-1 font-medium">Mês {label}</p>
-      {payload.map((item) => (
-        <p key={item.name} className="flex items-center justify-between gap-4 text-muted-foreground">
-          <span className="inline-flex items-center gap-1.5">
-            <span className="size-2 rounded-full" style={{ backgroundColor: item.color }} />
-            {item.name}
-          </span>
-          <span className="font-medium text-foreground">{formatBRL(item.value)}</span>
-        </p>
-      ))}
-    </div>
-  );
-}
-
 export function AmortizationChart({ data }: { data: Point[] }) {
+  const { t, locale } = useI18n();
   return (
     <div className="h-72 w-full">
       <ResponsiveContainer width="100%" height="100%">
@@ -57,15 +34,29 @@ export function AmortizationChart({ data }: { data: Point[] }) {
             tickLine={false}
             axisLine={false}
             tick={{ fontSize: 10, fill: "hsl(var(--muted-foreground))" }}
-            tickFormatter={(value) => formatBRLCompact(Number(value))}
+            tickFormatter={(value) =>
+              new Intl.NumberFormat(locale, {
+                style: "currency",
+                currency: "BRL",
+                notation: "compact",
+                maximumFractionDigits: 1,
+              }).format(Number(value))
+            }
             width={64}
           />
-          <Tooltip content={<ChartTooltip />} />
+          <Tooltip
+            content={
+              <ChartTooltip
+                tones={{ baseline: "out", accelerated: "in" }}
+                labelFormatter={(value) => t("chart.tooltip.month", { month: value })}
+              />
+            }
+          />
           <Line
             type="monotone"
             dataKey="baseline"
-            name="Sem antecipação"
-            stroke="#f97316"
+            name={t("simulator.chartBase")}
+            stroke={FINANCE_CHART_COLORS.expense}
             strokeWidth={2}
             dot={false}
             connectNulls
@@ -73,8 +64,8 @@ export function AmortizationChart({ data }: { data: Point[] }) {
           <Line
             type="monotone"
             dataKey="accelerated"
-            name="Com antecipação"
-            stroke="#10b981"
+            name={t("simulator.chartAccelerated")}
+            stroke={FINANCE_CHART_COLORS.income}
             strokeWidth={2}
             dot={false}
             connectNulls

@@ -8,6 +8,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
+import { useI18n } from "@/lib/i18n/provider";
 import { cn } from "@/lib/utils";
 
 type Heading = {
@@ -47,7 +48,14 @@ function extractHeadings(markdown: string): Heading[] {
   return headings;
 }
 
-export function ManualViewer({ markdown }: { markdown: string }) {
+export function ManualViewer({
+  markdown,
+  fileName = "USER_MANUAL.md",
+}: {
+  markdown: string;
+  fileName?: string;
+}) {
+  const { t } = useI18n();
   const headings = React.useMemo(() => extractHeadings(markdown), [markdown]);
   const [query, setQuery] = React.useState("");
   const [activeId, setActiveId] = React.useState<string | null>(headings[0]?.id ?? null);
@@ -83,7 +91,7 @@ export function ManualViewer({ markdown }: { markdown: string }) {
     const url = URL.createObjectURL(blob);
     const anchor = document.createElement("a");
     anchor.href = url;
-    anchor.download = "manual-usuario-consultor-financeiro.md";
+    anchor.download = fileName;
     anchor.click();
     URL.revokeObjectURL(url);
   };
@@ -100,18 +108,17 @@ export function ManualViewer({ markdown }: { markdown: string }) {
       <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
         <div>
           <div className="flex flex-wrap items-center gap-2">
-            <h1 className="text-2xl font-semibold tracking-tight sm:text-3xl">Manual do usuário</h1>
+            <h1 className="text-2xl font-semibold tracking-tight sm:text-3xl">{t("manual.title")}</h1>
             <Badge variant="success" className="gap-1">
               <BookOpen className="size-3" /> docs-as-code
             </Badge>
           </div>
           <p className="mt-1.5 max-w-2xl text-sm text-muted-foreground">
-            Documentação oficial renderizada a partir de <code>docs/USER_MANUAL.md</code>. O conteúdo é
-            versionado junto com o código.
+            {t("manual.subtitle", { file: `docs/${fileName}` })}
           </p>
         </div>
         <Button variant="outline" onClick={download} className="w-full sm:w-auto">
-          <Download className="size-4" /> Baixar .md
+          <Download className="size-4" /> {t("manual.download")}
         </Button>
       </div>
 
@@ -121,7 +128,7 @@ export function ManualViewer({ markdown }: { markdown: string }) {
             <CardContent className="space-y-4 p-4">
               <div className="flex items-center justify-between">
                 <p className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-                  <List className="size-3.5" /> Índice
+                  <List className="size-3.5" /> {t("manual.index")}
                 </p>
                 <Badge variant="secondary">{headings.length}</Badge>
               </div>
@@ -131,16 +138,16 @@ export function ManualViewer({ markdown }: { markdown: string }) {
                 <Input
                   value={query}
                   onChange={(event) => setQuery(event.target.value)}
-                  placeholder="Buscar seção"
+                  placeholder={t("manual.searchPlaceholder")}
                   className="h-9 pl-8 pr-8 text-xs"
-                  aria-label="Buscar seção do manual"
+                  aria-label={t("manual.searchPlaceholder")}
                 />
                 {query ? (
                   <button
                     type="button"
                     onClick={() => setQuery("")}
                     className="absolute right-2 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
-                    aria-label="Limpar busca"
+                    aria-label={t("common.close")}
                   >
                     <X className="size-3.5" />
                   </button>
@@ -149,7 +156,7 @@ export function ManualViewer({ markdown }: { markdown: string }) {
 
               <nav className="scroll-thin max-h-[60vh] space-y-0.5 overflow-y-auto pr-1">
                 {filtered.length === 0 ? (
-                  <p className="px-2 py-3 text-xs text-muted-foreground">Nenhuma seção encontrada.</p>
+                  <p className="px-2 py-3 text-xs text-muted-foreground">{t("manual.noResults")}</p>
                 ) : (
                   filtered.map((heading) => (
                     <a

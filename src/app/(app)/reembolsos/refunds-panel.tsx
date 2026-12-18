@@ -23,9 +23,10 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { AmountValue, MoneyColorLegend } from "@/components/ui/amount-value";
 import { ApiError, patchJson } from "@/lib/client";
+import { useI18n } from "@/lib/i18n/provider";
 import type { ReimbursementStatus, Transaction } from "@/lib/types";
-import { cn, formatBRL, formatDate } from "@/lib/utils";
 
 export function RefundsPanel({
   initialPocket,
@@ -39,6 +40,7 @@ export function RefundsPanel({
   monthlyIncome: number;
 }) {
   const router = useRouter();
+  const { t, formatDate, formatCurrency, categoryName } = useI18n();
   const [pocket, setPocket] = React.useState(initialPocket);
   const [transactions, setTransactions] = React.useState(initialTransactions);
   const [balanceInput, setBalanceInput] = React.useState(String(initialPocket).replace(".", ","));
@@ -57,13 +59,16 @@ export function RefundsPanel({
     setSavingBalance(true);
     setError(null);
     try {
-      const value = Number(balanceInput.replace(/\./g, "").replace(",", "."));
+      const raw = balanceInput.trim();
+      const value = raw.includes(",")
+        ? Number(raw.replace(/\./g, "").replace(",", "."))
+        : Number(raw);
       const data = await patchJson<{ balance: number }>("/api/refunds", { balance: value });
       setPocket(data.balance);
-      setNotice("Saldo do cofre atualizado.");
+      setNotice(t("refunds.balanceUpdated"));
       router.refresh();
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : "Não foi possível atualizar o saldo.");
+      setError(err instanceof ApiError ? err.message : t("refunds.balanceError"));
     } finally {
       setSavingBalance(false);
     }
@@ -95,44 +100,49 @@ export function RefundsPanel({
 
       setNotice(
         status === "RECEIVED"
-          ? "Reembolso confirmado e creditado no cofre blindado."
+          ? t("refunds.statusReceivedNotice")
           : status === "REJECTED"
-            ? "Reembolso marcado como rejeitado."
-            : "Lançamento reaberto para análise.",
+            ? t("refunds.statusRejectedNotice")
+            : t("refunds.statusReopenedNotice"),
       );
       router.refresh();
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : "Não foi possível atualizar o reembolso.");
+      setError(err instanceof ApiError ? err.message : t("refunds.statusError"));
     } finally {
       setBusyId(null);
     }
   };
+
+  const statusLabel = (status: ReimbursementStatus | string) =>
+    status === "PENDING"
+      ? t("refunds.pendingLower")
+      : status === "RECEIVED"
+        ? t("refunds.receivedLower")
+        : t("refunds.rejectedLower");
 
   return (
     <div className="space-y-6">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
         <div>
           <div className="flex items-center gap-2">
-            <h1 className="text-2xl font-semibold tracking-tight sm:text-3xl">Reembolsos corporativos</h1>
+            <h1 className="text-2xl font-semibold tracking-tight sm:text-3xl">
+              {t("refunds.corporateTitle")}
+            </h1>
             <Badge variant="success" className="gap-1">
-              <LockKeyhole className="size-3" /> cofre blindado
+              <LockKeyhole className="size-3" /> {t("refunds.pocketBadge")}
             </Badge>
           </div>
-          <p className="mt-1 text-sm text-muted-foreground">
-            Separe gastos de trabalho do orçamento pessoal e proteja o saldo do cheque especial.
-          </p>
+          <p className="mt-1 text-sm text-muted-foreground">{t("refunds.description")}</p>
         </div>
         <Button asChild>
           <Link href="/transacoes?new=1">
-            <Plus className="size-4" /> Novo gasto corporativo
+            <Plus className="size-4" /> {t("refunds.newExpense")}
           </Link>
         </Button>
       </div>
 
-      <Alert variant="info" title="Por que um cofre separado?">
-        Despesas de Uber e viagens fora da RMSP são marcadas automaticamente como reembolsáveis. Ao
-        confirmar o recebimento, o valor entra no cofre blindado — e não é absorvido pelo cheque especial
-        nem distorce seu fluxo pessoal.
+      <Alert variant="info" title={t("refunds.whyTitle")}>
+        {t("refunds.whyText")}
       </Alert>
 
       {notice ? <Alert variant="success">{notice}</Alert> : null}
@@ -141,32 +151,48 @@ export function RefundsPanel({
       <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
         <Card className="p-4">
           <div className="flex items-center gap-2 text-[10px] uppercase tracking-wider text-muted-foreground">
-            <PiggyBank className="size-3.5 text-emerald-500" /> Saldo blindado
+            <PiggyBank className="size-3.5 text-emerald-600" /> {t("refunds.pocketBalance")}
           </div>
-          <p className="mt-1.5 text-xl font-semibold text-emerald-600 dark:text-emerald-400">{formatBRL(pocket)}</p>
-          <p className="text-[10px] text-muted-foreground">separado da conta corrente</p>
+          <AmountValue value={pocket} mode="signed" className="mt-1.5 text-xl" />
+          <p className="text-[10px] text-muted-foreground">{t("refunds.pocketSeparate")}</p>
         </Card>
         <Card className="p-4">
           <div className="flex items-center gap-2 text-[10px] uppercase tracking-wider text-muted-foreground">
-            <HandCoins className="size-3.5 text-amber-500" /> Pendente de recebimento
+            <HandCoins className="size-3.5 text-amber-500" /> {t("refunds.pendingReceipt")}
           </div>
-          <p className="mt-1.5 text-xl font-semibold text-amber-600 dark:text-amber-400">{formatBRL(pendingTotal)}</p>
-          <p className="text-[10px] text-muted-foreground">{pending.length} lançamento(s)</p>
-        </Card>
-        <Card className="p-4">
-          <div className="flex items-center gap-2 text-[10px] uppercase tracking-wider text-muted-foreground">
-            <Check className="size-3.5 text-emerald-500" /> Reembolsado no histórico
-          </div>
-          <p className="mt-1.5 text-xl font-semibold">{formatBRL(receivedTotal)}</p>
-          <p className="text-[10px] text-muted-foreground">status recebido</p>
-        </Card>
-        <Card className="p-4">
-          <div className="flex items-center gap-2 text-[10px] uppercase tracking-wider text-muted-foreground">
-            <Landmark className="size-3.5 text-sky-500" /> Despesas de trabalho (mês)
-          </div>
-          <p className="mt-1.5 text-xl font-semibold">{formatBRL(corporateExpenses)}</p>
+          <p className="mt-1.5 whitespace-nowrap text-xl font-semibold tabular-nums text-amber-700 dark:text-amber-300">
+            {formatCurrency(pendingTotal)}
+          </p>
           <p className="text-[10px] text-muted-foreground">
-            {monthlyIncome > 0 ? `${((corporateExpenses / monthlyIncome) * 100).toFixed(1)}% da renda` : ""}
+            {t("refunds.entriesCount", { count: pending.length })}
+          </p>
+        </Card>
+        <Card className="p-4">
+          <div className="flex items-center gap-2 text-[10px] uppercase tracking-wider text-muted-foreground">
+            <Check className="size-3.5 text-emerald-600" /> {t("refunds.reimbursedHistory")}
+          </div>
+          <AmountValue
+            value={receivedTotal}
+            transactionType="INCOME"
+            className="mt-1.5 text-xl"
+          />
+          <p className="text-[10px] text-muted-foreground">{t("refunds.statusReceivedHint")}</p>
+        </Card>
+        <Card className="p-4">
+          <div className="flex items-center gap-2 text-[10px] uppercase tracking-wider text-muted-foreground">
+            <Landmark className="size-3.5 text-sky-500" /> {t("refunds.workExpensesMonth")}
+          </div>
+          <AmountValue
+            value={corporateExpenses}
+            transactionType="EXPENSE"
+            className="mt-1.5 text-xl"
+          />
+          <p className="text-[10px] text-muted-foreground">
+            {monthlyIncome > 0
+              ? t("refunds.incomeShare", {
+                  percent: ((corporateExpenses / monthlyIncome) * 100).toFixed(1),
+                })
+              : ""}
           </p>
         </Card>
       </div>
@@ -175,32 +201,43 @@ export function RefundsPanel({
         <Card>
           <CardHeader className="flex-row items-center justify-between space-y-0">
             <div>
-              <CardTitle>Lançamentos reembolsáveis</CardTitle>
-              <CardDescription>Confirme o crédito no cofre ou rejeite o reembolso</CardDescription>
+              <CardTitle>{t("refunds.transactionsTitle")}</CardTitle>
+              <CardDescription>{t("refunds.reimbursablesDesc")}</CardDescription>
             </div>
-            <Badge variant="outline">{transactions.length} registros</Badge>
+            <Badge variant="outline">{t("refunds.records", { count: transactions.length })}</Badge>
           </CardHeader>
           <CardContent>
+            <MoneyColorLegend className="mb-2" testId="refunds-money-legend" />
             <div className="scroll-thin overflow-x-auto">
               <table className="w-full min-w-[720px] text-left text-xs">
                 <thead>
                   <tr className="border-b text-[10px] uppercase tracking-wider text-muted-foreground">
-                    <th className="px-2 py-2 font-medium">Data</th>
-                    <th className="px-2 py-2 font-medium">Descrição</th>
-                    <th className="px-2 py-2 text-right font-medium">Valor</th>
-                    <th className="px-2 py-2 font-medium">Status</th>
-                    <th className="px-2 py-2 text-right font-medium">Ações</th>
+                    <th className="px-2 py-2 font-medium">{t("common.date")}</th>
+                    <th className="px-2 py-2 font-medium">{t("common.description")}</th>
+                    <th className="px-2 py-2 text-right font-medium">{t("common.value")}</th>
+                    <th className="px-2 py-2 font-medium">{t("common.status")}</th>
+                    <th className="px-2 py-2 text-right font-medium">{t("common.actions")}</th>
                   </tr>
                 </thead>
                 <tbody>
                   {transactions.map((tx) => (
                     <tr key={tx.id} className="border-b border-border/60 last:border-0">
-                      <td className="whitespace-nowrap px-2 py-2.5 text-muted-foreground">{formatDate(tx.occurredAt)}</td>
+                      <td className="whitespace-nowrap px-2 py-2.5 text-muted-foreground">
+                        {formatDate(tx.occurredAt)}
+                      </td>
                       <td className="max-w-[260px] px-2 py-2.5">
                         <p className="truncate font-medium">{tx.description}</p>
-                        <p className="text-[10px] text-muted-foreground">{tx.category?.name ?? "Sem categoria"}</p>
+                        <p className="text-[10px] text-muted-foreground">
+                          {tx.category ? categoryName(tx.category) : t("category.menu.none")}
+                        </p>
                       </td>
-                      <td className="whitespace-nowrap px-2 py-2.5 text-right font-semibold">{formatBRL(tx.amount)}</td>
+                      <td className="whitespace-nowrap px-2 py-2.5 text-right">
+                        <AmountValue
+                          value={tx.amount}
+                          transactionType={tx.type}
+                          className="justify-end text-xs"
+                        />
+                      </td>
                       <td className="px-2 py-2.5">
                         <Badge
                           variant={
@@ -212,11 +249,7 @@ export function RefundsPanel({
                           }
                           className="text-[9px]"
                         >
-                          {tx.reimbursementStatus === "PENDING"
-                            ? "pendente"
-                            : tx.reimbursementStatus === "RECEIVED"
-                              ? "recebido"
-                              : "rejeitado"}
+                          {statusLabel(tx.reimbursementStatus)}
                         </Badge>
                       </td>
                       <td className="whitespace-nowrap px-2 py-2.5 text-right">
@@ -230,7 +263,7 @@ export function RefundsPanel({
                               disabled={busyId === tx.id}
                             >
                               {busyId === tx.id ? <Loader2 className="size-3 animate-spin" /> : <Check className="size-3" />}
-                              Receber
+                              {t("refunds.receive")}
                             </Button>
                           ) : null}
                           {tx.reimbursementStatus !== "REJECTED" ? (
@@ -241,7 +274,7 @@ export function RefundsPanel({
                               onClick={() => updateStatus(tx, "REJECTED", true)}
                               disabled={busyId === tx.id}
                             >
-                              <X className="size-3" /> Rejeitar
+                              <X className="size-3" /> {t("refunds.reject")}
                             </Button>
                           ) : (
                             <Button
@@ -251,7 +284,7 @@ export function RefundsPanel({
                               onClick={() => updateStatus(tx, "PENDING", true)}
                               disabled={busyId === tx.id}
                             >
-                              <RotateCcw className="size-3" /> Reabrir
+                              <RotateCcw className="size-3" /> {t("refunds.reopen")}
                             </Button>
                           )}
                         </div>
@@ -261,8 +294,7 @@ export function RefundsPanel({
                   {transactions.length === 0 ? (
                     <tr>
                       <td colSpan={5} className="px-2 py-10 text-center text-sm text-muted-foreground">
-                        Nenhum lançamento reembolsável. Importe um extrato ou crie um lançamento marcando
-                        “despesa reembolsável”.
+                        {t("refunds.emptyLong")}
                       </td>
                     </tr>
                   ) : null}
@@ -276,14 +308,14 @@ export function RefundsPanel({
           <Card>
             <CardHeader>
               <CardTitle className="flex items-center gap-2">
-                <Wallet className="size-4 text-primary" /> Ajustar saldo do cofre
+                <Wallet className="size-4 text-primary" /> {t("refunds.pocketCardTitle")}
               </CardTitle>
-              <CardDescription>Use para conciliar valores recebidos fora do app</CardDescription>
+              <CardDescription>{t("refunds.pocketCardDesc")}</CardDescription>
             </CardHeader>
             <CardContent>
               <form onSubmit={saveBalance} className="space-y-3">
                 <div className="space-y-2">
-                  <Label htmlFor="pocket-balance">Saldo blindado (R$)</Label>
+                  <Label htmlFor="pocket-balance">{t("refunds.pocketBalanceLabel")}</Label>
                   <Input
                     id="pocket-balance"
                     inputMode="decimal"
@@ -293,7 +325,7 @@ export function RefundsPanel({
                 </div>
                 <Button type="submit" className="w-full" disabled={savingBalance}>
                   {savingBalance ? <Loader2 className="size-4 animate-spin" /> : <PiggyBank className="size-4" />}
-                  Salvar saldo
+                  {t("refunds.saveBalance")}
                 </Button>
               </form>
             </CardContent>
@@ -302,14 +334,13 @@ export function RefundsPanel({
           <Card className="border-emerald-500/20 bg-emerald-500/5">
             <CardContent className="p-5">
               <ShieldCheck className="mb-2 size-5 text-emerald-600 dark:text-emerald-400" />
-              <p className="text-xs font-semibold">Regra de aprendizado</p>
+              <p className="text-xs font-semibold">{t("refunds.learningTitle")}</p>
               <p className="mt-1 text-[11px] leading-relaxed text-muted-foreground">
-                Uber e estabelecimentos fora da Região Metropolitana de São Paulo são marcados como
-                reembolsáveis automaticamente. O sistema aprende por estabelecimento, sem armazenar PII.
+                {t("refunds.learningText")}
               </p>
               <Button asChild variant="link" size="sm" className="mt-1 px-0">
                 <Link href="/manual#reembolsos">
-                  Entender a regra <ArrowRight className="size-3.5" />
+                  {t("refunds.learnMore")} <ArrowRight className="size-3.5" />
                 </Link>
               </Button>
             </CardContent>

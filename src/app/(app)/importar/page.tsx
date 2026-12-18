@@ -3,8 +3,13 @@ import { redirect } from "next/navigation";
 import { getAuthenticatedUser } from "@/lib/auth/session";
 import { getCategories, getDebts, getMerchantRules } from "@/lib/repository";
 import { ImportWizard } from "./import-wizard";
+import { getServerLocale } from "@/lib/i18n/server";
+import { getMessages } from "@/lib/i18n/messages";
 
-export const metadata: Metadata = { title: "Importar extrato" };
+export async function generateMetadata(): Promise<Metadata> {
+  const locale = await getServerLocale();
+  return { title: getMessages(locale)["meta.import"] };
+}
 export const dynamic = "force-dynamic";
 
 export default async function ImportPage() {

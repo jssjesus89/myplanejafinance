@@ -156,6 +156,7 @@ export function buildPeriodCashflow(transactions: Transaction[]) {
     .sort(([a], [b]) => a.localeCompare(b))
     .map(([key, value]) => ({
       month: monthLabel(key),
+      monthKey: key,
       receitas: Number(value.receitas.toFixed(2)),
       despesas: Number(value.despesas.toFixed(2)),
       trabalho: Number(value.trabalho.toFixed(2)),

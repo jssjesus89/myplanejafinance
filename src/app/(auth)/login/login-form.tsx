@@ -9,6 +9,8 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { ApiError, postJson } from "@/lib/client";
+import { apiErrorMessage } from "@/lib/i18n";
+import { useI18n } from "@/lib/i18n/provider";
 
 type LoginResponse = {
   redirect?: string;
@@ -17,6 +19,7 @@ type LoginResponse = {
 
 export function LoginForm({ isDemo, reset, next }: { isDemo: boolean; reset: boolean; next: string }) {
   const router = useRouter();
+  const { t, locale } = useI18n();
   const [email, setEmail] = React.useState("");
   const [password, setPassword] = React.useState("");
   const [totp, setTotp] = React.useState("");
@@ -39,19 +42,19 @@ export function LoginForm({ isDemo, reset, next }: { isDemo: boolean; reset: boo
         ...(useRecovery && recoveryCode ? { recoveryCode } : totp ? { totp } : {}),
       });
       const target = data.redirect ?? (next.startsWith("/") ? next : "/dashboard");
-      setNotice(data.message ?? "Login realizado.");
+      setNotice(t("auth.loginSuccess"));
       router.replace(target);
       router.refresh();
     } catch (err) {
       if (err instanceof ApiError) {
         if (err.code === "TOTP_REQUIRED") {
           setShowTotp(true);
-          setError("Este dispositivo exige autenticação em dois fatores.");
+          setError(t("auth.totpRequired"));
         } else {
-          setError(err.message);
+          setError(apiErrorMessage(err.code, locale, err.message));
         }
       } else {
-        setError("Falha de conexão. Tente novamente.");
+        setError(t("auth.connectionError"));
       }
     } finally {
       setLoading(false);
@@ -71,7 +74,9 @@ export function LoginForm({ isDemo, reset, next }: { isDemo: boolean; reset: boo
       router.replace(data.redirect ?? "/dashboard");
       router.refresh();
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : "Falha ao abrir a conta demo.");
+      setError(
+        err instanceof ApiError ? apiErrorMessage(err.code, locale, err.message) : t("auth.demoError"),
+      );
     } finally {
       setLoading(false);
     }
@@ -80,34 +85,32 @@ export function LoginForm({ isDemo, reset, next }: { isDemo: boolean; reset: boo
   return (
     <div className="space-y-6">
       <div>
-        <h1 className="text-2xl font-semibold tracking-tight">Acessar sua conta</h1>
-        <p className="mt-1.5 text-sm text-muted-foreground">
-          Entre para acompanhar seu dashboard, câmbio e investimentos.
-        </p>
+        <h1 className="text-2xl font-semibold tracking-tight">{t("auth.login.title")}</h1>
+        <p className="mt-1.5 text-sm text-muted-foreground">{t("auth.login.subtitle")}</p>
       </div>
 
       {reset ? (
-        <Alert variant="success" title="Senha redefinida">
-          Todas as sessões anteriores foram invalidadas. Entre com a nova senha.
+        <Alert variant="success" title={t("auth.resetSuccessTitle")}>
+          {t("auth.resetSuccessText")}
         </Alert>
       ) : null}
       {notice ? <Alert variant="success">{notice}</Alert> : null}
       {error ? (
-        <Alert variant="destructive" title="Não foi possível entrar">
+        <Alert variant="destructive" title={t("auth.loginErrorTitle")}>
           {error}
         </Alert>
       ) : null}
 
       <form onSubmit={submit} className="space-y-4">
         <div className="space-y-2">
-          <Label htmlFor="email">E-mail</Label>
+          <Label htmlFor="email">{t("auth.email")}</Label>
           <div className="relative">
             <Mail className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
             <Input
               id="email"
               type="email"
               autoComplete="email"
-              placeholder="voce@exemplo.com"
+              placeholder={t("auth.emailPlaceholder")}
               className="pl-9"
               value={email}
               onChange={(event) => setEmail(event.target.value)}
@@ -118,9 +121,9 @@ export function LoginForm({ isDemo, reset, next }: { isDemo: boolean; reset: boo
 
         <div className="space-y-2">
           <div className="flex items-center justify-between">
-            <Label htmlFor="password">Senha</Label>
+            <Label htmlFor="password">{t("auth.password")}</Label>
             <Link href="/recuperar-senha" className="text-xs font-medium text-primary hover:underline">
-              Esqueci minha senha
+              {t("auth.forgotLink")}
             </Link>
           </div>
           <div className="relative">
@@ -141,7 +144,7 @@ export function LoginForm({ isDemo, reset, next }: { isDemo: boolean; reset: boo
         {showTotp ? (
           useRecovery ? (
             <div className="space-y-2">
-              <Label htmlFor="recoveryCode">Código de recuperação</Label>
+              <Label htmlFor="recoveryCode">{t("auth.recoveryLabel")}</Label>
               <Input
                 id="recoveryCode"
                 autoComplete="one-time-code"
@@ -151,19 +154,19 @@ export function LoginForm({ isDemo, reset, next }: { isDemo: boolean; reset: boo
                 autoFocus
               />
               <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-muted-foreground">
-                <span>Cada código funciona uma única vez.</span>
+                <span>{t("auth.recoveryHint")}</span>
                 <button
                   type="button"
                   onClick={() => setUseRecovery(false)}
                   className="underline-offset-4 hover:text-foreground hover:underline"
                 >
-                  Usar autenticador
+                  {t("auth.useAuthenticator")}
                 </button>
               </div>
             </div>
           ) : (
             <div className="space-y-2">
-              <Label htmlFor="totp">Código 2FA</Label>
+              <Label htmlFor="totp">{t("auth.totpLabel")}</Label>
               <Input
                 id="totp"
                 inputMode="numeric"
@@ -175,13 +178,13 @@ export function LoginForm({ isDemo, reset, next }: { isDemo: boolean; reset: boo
                 autoFocus
               />
               <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-muted-foreground">
-                <span>Código de 6 dígitos do seu autenticador.</span>
+                <span>{t("auth.totpHint")}</span>
                 <button
                   type="button"
                   onClick={() => setUseRecovery(true)}
                   className="underline-offset-4 hover:text-foreground hover:underline"
                 >
-                  Usar código de recuperação
+                  {t("auth.useRecovery")}
                 </button>
               </div>
             </div>
@@ -192,13 +195,13 @@ export function LoginForm({ isDemo, reset, next }: { isDemo: boolean; reset: boo
             onClick={() => setShowTotp(true)}
             className="text-xs text-muted-foreground underline-offset-4 hover:text-foreground hover:underline"
           >
-            Usar código 2FA
+            {t("auth.useTotp")}
           </button>
         )}
 
         <Button type="submit" className="w-full" size="lg" disabled={loading}>
           {loading ? <Loader2 className="size-4 animate-spin" /> : <ArrowRight className="size-4" />}
-          {loading ? "Entrando..." : "Entrar"}
+          {loading ? t("auth.entering") : t("auth.enter")}
         </Button>
       </form>
 
@@ -209,16 +212,16 @@ export function LoginForm({ isDemo, reset, next }: { isDemo: boolean; reset: boo
               <span className="w-full border-t" />
             </div>
             <div className="relative flex justify-center text-[10px] uppercase tracking-wider">
-              <span className="bg-background px-2 text-muted-foreground">ou</span>
+              <span className="bg-background px-2 text-muted-foreground">{t("auth.or")}</span>
             </div>
           </div>
 
           <Button type="button" variant="outline" className="w-full" onClick={loginDemo} disabled={loading}>
-            <Sparkles className="size-4" /> Entrar na conta de demonstração
+            <Sparkles className="size-4" /> {t("auth.demoButton")}
           </Button>
 
           <div className="rounded-xl border border-emerald-500/20 bg-emerald-500/5 p-3 text-[11px] leading-relaxed text-emerald-800 dark:text-emerald-200">
-            <p className="font-medium">Acesso demo</p>
+            <p className="font-medium">{t("auth.demoAccess")}</p>
             <p className="mt-0.5">
               <code>demo@consultor.finance</code> · <code>Demo@12345</code>
             </p>
@@ -227,15 +230,15 @@ export function LoginForm({ isDemo, reset, next }: { isDemo: boolean; reset: boo
       ) : null}
 
       <p className="text-center text-sm text-muted-foreground">
-        Ainda não tem conta?{" "}
+        {t("auth.noAccount")}{" "}
         <Link href="/cadastro" className="font-medium text-primary hover:underline">
-          Criar conta
+          {t("auth.createAccount")}
         </Link>
       </p>
 
       <Alert variant="info" className="text-[11px]">
         <span className="inline-flex items-center gap-1.5">
-          <ShieldCheck className="size-3.5" /> Sessão de 15 dias · senha com renovação a cada 15 dias.
+          <ShieldCheck className="size-3.5" /> {t("auth.sessionInfo")}
         </span>
       </Alert>
     </div>

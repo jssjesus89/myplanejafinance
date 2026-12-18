@@ -7,6 +7,7 @@ import { Alert } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
+import { AmountValue } from "@/components/ui/amount-value";
 import { CategoryChart } from "@/components/charts/category-chart";
 import {
   CategoryEditToast,
@@ -17,15 +18,12 @@ import { ApiError, patchJson, postJson } from "@/lib/client";
 import { buildCategoryBreakdownFor } from "@/lib/finance";
 import { normalizeMerchantKey } from "@/lib/categorizer";
 import {
-  PAYMENT_METHOD_DESCRIPTIONS,
-  paymentMethodLabel,
-} from "@/lib/finance/payment-method";
-import {
   buildCategoryDrilldown,
   paymentMethodForTransaction,
 } from "@/lib/finance/work-expenses";
+import { useI18n } from "@/lib/i18n/provider";
 import type { Category, ReimbursementStatus, Transaction } from "@/lib/types";
-import { cn, formatBRL, formatDate } from "@/lib/utils";
+import { cn } from "@/lib/utils";
 
 type Override = { isReimbursable?: boolean; reimbursementStatus?: ReimbursementStatus };
 
@@ -41,6 +39,7 @@ export function CategoryDrilldown({
   categories: Category[];
 }) {
   const router = useRouter();
+  const { t, locale, formatDate, categoryName, paymentMethodLabel, formatCurrency } = useI18n();
   const [open, setOpen] = React.useState(false);
   const [selected, setSelected] = React.useState<string>(ALL);
   const [memorize, setMemorize] = React.useState(false);
@@ -96,6 +95,30 @@ export function CategoryDrilldown({
     [mergedTransactions, categories],
   );
 
+  const categoryByName = React.useMemo(
+    () => new Map(categories.map((category) => [category.name, category])),
+    [categories],
+  );
+  const displayNameFor = React.useCallback(
+    (name: string) => {
+      const category = categoryByName.get(name);
+      if (category) return categoryName(category);
+      if (name === "Sem categoria") return locale === "en-US" ? "No category" : name;
+      if (name === "Outras Receitas") return t("categoryNames.outras-receitas");
+      if (name === "Outros") return t("categoryNames.outros");
+      return name;
+    },
+    [categoryByName, categoryName, locale, t],
+  );
+  const localizedSlices = React.useMemo(
+    () => chartSlices.map((item) => ({ ...item, name: displayNameFor(item.name) })),
+    [chartSlices, displayNameFor],
+  );
+  const canonicalByDisplay = React.useMemo(
+    () => new Map(chartSlices.map((item) => [displayNameFor(item.name), item.name])),
+    [chartSlices, displayNameFor],
+  );
+
   const chartTotal = React.useMemo(
     () => Number(chartSlices.reduce((acc, item) => acc + item.value, 0).toFixed(2)),
     [chartSlices],
@@ -130,20 +153,18 @@ export function CategoryDrilldown({
         reimbursementStatus: next ? "PENDING" : "NONE",
       };
       setOverrides((current) => ({ ...current, [transaction.id]: override }));
-      setNotice(
-        next
-          ? "Lançamento marcado como Profissional (reembolsável)."
-          : "Lançamento marcado como Pessoal.",
-      );
+      setNotice(next ? t("drilldown.professionalDone") : t("drilldown.personalDone"));
       router.refresh();
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : "Não foi possível atualizar o escopo do lançamento.");
+      setError(err instanceof ApiError ? err.message : t("drilldown.scopeError"));
     } finally {
       setBusyId(null);
     }
   };
 
-  const selectedLabel = drilldown.categoryName ?? "Todas as categorias";
+  const selectedLabel = drilldown.categoryName
+    ? displayNameFor(drilldown.categoryName)
+    : t("drilldown.all");
 
   return (
     <>
@@ -157,13 +178,16 @@ export function CategoryDrilldown({
             onClick={() => openWith(ALL)}
             data-testid="category-drilldown-button"
           >
-            <ListFilter className="size-3.5" /> Detalhar gastos
+            <ListFilter className="size-3.5" /> {t("drilldown.trigger")}
           </Button>
         </div>
-        <CategoryChart data={chartSlices} onSelect={(name) => openWith(name)} />
+        <CategoryChart
+          data={localizedSlices}
+          onSelect={(name) => openWith(canonicalByDisplay.get(name) ?? name)}
+        />
         {chartSlices.length > 0 ? (
           <p className="text-center text-[10px] text-muted-foreground">
-            Clique em uma fatia ou na legenda para detalhar os gastos da categoria.
+            {t("drilldown.chartHint")}
           </p>
         ) : null}
       </div>
@@ -174,46 +198,55 @@ export function CategoryDrilldown({
           setOpen(next);
           if (!next) categoryEdit.dismissNotice();
         }}
-        title="Detalhamento de gastos por categoria"
-        description={`Período preservado: ${periodLabel} · dados sanitizados, sem PII.`}
+        title={t("drilldown.dialogTitle")}
+        description={t("drilldown.dialogDesc", { period: periodLabel })}
         className="sm:max-w-5xl"
       >
         <div className="space-y-4">
           <div className="grid gap-2 sm:grid-cols-4">
             <div className="rounded-xl border bg-muted/20 p-3">
               <p className="text-[10px] uppercase tracking-wider text-muted-foreground">
-                Total do gráfico
+                {t("drilldown.chartTotal")}
               </p>
-              <p className="mt-1 text-sm font-semibold" data-testid="drilldown-chart-total">
-                {formatBRL(chartTotal)}
-              </p>
+              <AmountValue
+                value={chartTotal}
+                transactionType="EXPENSE"
+                className="mt-1 text-sm"
+                testId="drilldown-chart-total"
+              />
             </div>
             <div className="rounded-xl border bg-primary/5 p-3">
               <p className="text-[10px] uppercase tracking-wider text-muted-foreground">
-                Total da categoria
+                {t("drilldown.categoryTotal")}
               </p>
-              <p className="mt-1 text-sm font-semibold" data-testid="drilldown-top-total">
-                {formatBRL(drilldown.total)}
-              </p>
+              <AmountValue
+                value={drilldown.total}
+                transactionType="EXPENSE"
+                className="mt-1 text-sm"
+                testId="drilldown-top-total"
+              />
             </div>
             <div className="rounded-xl border bg-muted/20 p-3">
               <p className="text-[10px] uppercase tracking-wider text-muted-foreground">
-                Subtotal Pessoal
+                {t("drilldown.personalSubtotal")}
               </p>
-              <p className="mt-1 text-sm font-semibold" data-testid="drilldown-top-personal">
-                {formatBRL(drilldown.personalTotal)}
-              </p>
+              <AmountValue
+                value={drilldown.personalTotal}
+                transactionType="EXPENSE"
+                className="mt-1 text-sm"
+                testId="drilldown-top-personal"
+              />
             </div>
             <div className="rounded-xl border bg-amber-500/5 p-3">
               <p className="text-[10px] uppercase tracking-wider text-muted-foreground">
-                Subtotal Profissional
+                {t("drilldown.professionalSubtotal")}
               </p>
-              <p
-                className="mt-1 text-sm font-semibold text-amber-600 dark:text-amber-400"
-                data-testid="drilldown-top-professional"
-              >
-                {formatBRL(drilldown.professionalTotal)}
-              </p>
+              <AmountValue
+                value={drilldown.professionalTotal}
+                transactionType="EXPENSE"
+                className="mt-1 text-sm"
+                testId="drilldown-top-professional"
+              />
             </div>
           </div>
 
@@ -228,7 +261,7 @@ export function CategoryDrilldown({
                   : "border-border text-muted-foreground hover:border-primary/40",
               )}
             >
-              Todas as categorias
+              {t("drilldown.all")}
             </button>
             {chartSlices.map((item) => (
               <button
@@ -244,8 +277,13 @@ export function CategoryDrilldown({
                 )}
               >
                 <span className="size-2 rounded-full" style={{ backgroundColor: item.color }} />
-                {item.name}
-                <span className="text-[10px] opacity-70">{formatBRL(item.value)}</span>
+                {displayNameFor(item.name)}
+                <AmountValue
+                  value={item.value}
+                  transactionType="EXPENSE"
+                  showSign={false}
+                  className="text-[10px] font-medium"
+                />
               </button>
             ))}
           </div>
@@ -259,10 +297,10 @@ export function CategoryDrilldown({
                 data-testid="drilldown-memorize-rule"
                 className="size-3.5 accent-primary"
               />
-              Memorizar regra para este estabelecimento (ao alternar Pessoal/Profissional)
+              {t("drilldown.memorizeToggle")}
             </label>
             <span className="text-[10px] text-muted-foreground">
-              {drilldown.rows.length} lançamento(s) em “{selectedLabel}”
+              {t("drilldown.rowsIn", { count: drilldown.rows.length, category: selectedLabel })}
             </span>
           </div>
 
@@ -273,12 +311,12 @@ export function CategoryDrilldown({
             <table className="w-full min-w-[900px] text-left text-xs">
               <thead className="sticky top-0 bg-muted/90 backdrop-blur">
                 <tr className="text-[10px] uppercase tracking-wider text-muted-foreground">
-                  <th className="px-3 py-2.5 font-medium">Data</th>
-                  <th className="px-3 py-2.5 font-medium">Estabelecimento</th>
-                  <th className="px-3 py-2.5 font-medium">Categoria</th>
-                  <th className="px-3 py-2.5 font-medium">Forma de pagamento</th>
-                  <th className="px-3 py-2.5 font-medium">Pessoal / Profissional</th>
-                  <th className="px-3 py-2.5 text-right font-medium">Valor</th>
+                  <th className="px-3 py-2.5 font-medium">{t("drilldown.date")}</th>
+                  <th className="px-3 py-2.5 font-medium">{t("drilldown.merchant")}</th>
+                  <th className="px-3 py-2.5 font-medium">{t("drilldown.category")}</th>
+                  <th className="px-3 py-2.5 font-medium">{t("drilldown.paymentMethod")}</th>
+                  <th className="px-3 py-2.5 font-medium">{t("drilldown.scopeHeader")}</th>
+                  <th className="px-3 py-2.5 text-right font-medium">{t("drilldown.value")}</th>
                 </tr>
               </thead>
               <tbody>
@@ -308,7 +346,7 @@ export function CategoryDrilldown({
                         />
                       </td>
                       <td className="whitespace-nowrap px-3 py-2.5">
-                        <Badge variant="outline" title={PAYMENT_METHOD_DESCRIPTIONS[method]}>
+                        <Badge variant="outline" title={paymentMethodLabel(method, { description: true })}>
                           {paymentMethodLabel(method)}
                         </Badge>
                       </td>
@@ -318,7 +356,7 @@ export function CategoryDrilldown({
                           onClick={() => void toggleScope(transaction)}
                           disabled={busy}
                           data-testid={`scope-toggle-${transaction.id}`}
-                          aria-label={`Alternar escopo de ${transaction.description}`}
+                          aria-label={t("drilldown.scopeToggleAria", { description: transaction.description })}
                           className="disabled:opacity-60"
                         >
                           {transaction.isReimbursable ? (
@@ -328,18 +366,22 @@ export function CategoryDrilldown({
                               ) : (
                                 <BriefcaseBusiness className="size-3" />
                               )}
-                              Profissional
+                              {t("drilldown.professional")}
                             </Badge>
                           ) : (
                             <Badge variant="outline" className="cursor-pointer">
                               {busy ? <Loader2 className="size-3 animate-spin" /> : <User className="size-3" />}
-                              Pessoal
+                              {t("drilldown.personal")}
                             </Badge>
                           )}
                         </button>
                       </td>
-                      <td className="whitespace-nowrap px-3 py-2.5 text-right font-semibold">
-                        {formatBRL(transaction.amount)}
+                      <td className="whitespace-nowrap px-3 py-2.5 text-right">
+                        <AmountValue
+                          value={transaction.amount}
+                          transactionType="EXPENSE"
+                          className="justify-end text-xs"
+                        />
                       </td>
                     </tr>
                   );
@@ -347,7 +389,7 @@ export function CategoryDrilldown({
                 {drilldown.rows.length === 0 ? (
                   <tr>
                     <td colSpan={6} className="px-3 py-10 text-center text-muted-foreground">
-                      Nenhuma despesa nesta categoria no período selecionado.
+                      {t("drilldown.emptyCategory")}
                     </td>
                   </tr>
                 ) : null}
@@ -355,29 +397,41 @@ export function CategoryDrilldown({
               <tfoot className="sticky bottom-0 bg-muted/95 backdrop-blur">
                 <tr className="border-t text-[11px]">
                   <td colSpan={5} className="px-3 py-2 text-muted-foreground">
-                    Subtotal Pessoal
+                    {t("drilldown.personalSubtotal")}
                   </td>
-                  <td className="px-3 py-2 text-right font-semibold" data-testid="drilldown-personal-total">
-                    {formatBRL(drilldown.personalTotal)}
+                  <td className="px-3 py-2 text-right">
+                    <AmountValue
+                      value={drilldown.personalTotal}
+                      transactionType="EXPENSE"
+                      className="justify-end text-xs"
+                      testId="drilldown-personal-total"
+                    />
                   </td>
                 </tr>
                 <tr className="border-t text-[11px]">
                   <td colSpan={5} className="px-3 py-2 text-muted-foreground">
-                    Subtotal Profissional
+                    {t("drilldown.professionalSubtotal")}
                   </td>
-                  <td
-                    className="px-3 py-2 text-right font-semibold text-amber-600 dark:text-amber-400"
-                    data-testid="drilldown-professional-total"
-                  >
-                    {formatBRL(drilldown.professionalTotal)}
+                  <td className="px-3 py-2 text-right">
+                    <AmountValue
+                      value={drilldown.professionalTotal}
+                      transactionType="EXPENSE"
+                      className="justify-end text-xs"
+                      testId="drilldown-professional-total"
+                    />
                   </td>
                 </tr>
                 <tr className="border-t text-[11px]">
                   <td colSpan={5} className="px-3 py-2 font-medium">
-                    Total da categoria (Pessoal + Profissional)
+                    {t("drilldown.categoryTotalFull")}
                   </td>
-                  <td className="px-3 py-2 text-right font-semibold" data-testid="drilldown-category-total">
-                    {formatBRL(drilldown.total)}
+                  <td className="px-3 py-2 text-right">
+                    <AmountValue
+                      value={drilldown.total}
+                      transactionType="EXPENSE"
+                      className="justify-end text-xs"
+                      testId="drilldown-category-total"
+                    />
                   </td>
                 </tr>
               </tfoot>
@@ -385,7 +439,10 @@ export function CategoryDrilldown({
           </div>
           {selected === ALL ? (
             <p className="text-[10px] text-muted-foreground">
-              Total do gráfico: {formatBRL(chartTotal)} · soma das categorias: {formatBRL(drilldown.total)}.
+              {t("drilldown.chartVsCategories", {
+                chart: formatCurrency(chartTotal),
+                total: formatCurrency(drilldown.total),
+              })}
             </p>
           ) : null}
         </div>

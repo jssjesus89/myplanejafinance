@@ -1,8 +1,13 @@
 import type { Metadata } from "next";
 import { env } from "@/lib/env";
+import { getServerLocale } from "@/lib/i18n/server";
+import { getMessages } from "@/lib/i18n/messages";
 import { LoginForm } from "./login-form";
 
-export const metadata: Metadata = { title: "Entrar" };
+export async function generateMetadata(): Promise<Metadata> {
+  const locale = await getServerLocale();
+  return { title: getMessages(locale)["meta.login"] };
+}
 
 export default async function LoginPage({
   searchParams,

@@ -25,6 +25,7 @@ export type DemoUserRecord = {
   twoFactorEnabled: boolean;
   twoFactorSecret: string | null;
   totpLastUsedCounter?: number | null;
+  locale?: string;
   createdAt: string;
 };
 
@@ -408,6 +409,7 @@ export async function buildDemoSeed(): Promise<DemoState> {
         twoFactorEnabled: false,
         twoFactorSecret: null,
         totpLastUsedCounter: null,
+        locale: "pt-BR",
         createdAt: iso(new Date(now.getTime() - 90 * 86_400_000)),
       },
     ],

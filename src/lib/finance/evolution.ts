@@ -18,6 +18,7 @@ import type {
   Transaction,
 } from "@/lib/types";
 import { addMonths, monthKey } from "@/lib/utils";
+import type { Locale } from "@/lib/i18n/config";
 
 export type EvolutionInput = {
   transactions: Transaction[];
@@ -28,9 +29,14 @@ export type EvolutionInput = {
   snapshots: MonthlySnapshot[];
   months?: number;
   now?: Date;
+  locale?: Locale;
 };
 
 const DEFAULT_MONTHS = 12;
+
+function tr(locale: Locale | undefined, pt: string, en: string) {
+  return locale === "en-US" ? en : pt;
+}
 
 export const FINANCIAL_BEST_PRACTICES: FinancialTip[] = [
   {
@@ -115,6 +121,94 @@ export const FINANCIAL_BEST_PRACTICES: FinancialTip[] = [
   },
 ];
 
+
+export const FINANCIAL_BEST_PRACTICES_EN: FinancialTip[] = [
+  {
+    id: "reserve-3-6",
+    priority: "ALTA",
+    category: "RESERVA",
+    title: "Keep 3 to 6 months of expenses in liquid assets",
+    description:
+      "An emergency reserve prevents selling investments or resorting to revolving credit in emergencies. Prefer Tesouro Selic or daily-liquidity CDB.",
+  },
+  {
+    id: "quit-expensive-debt",
+    priority: "ALTA",
+    category: "DIVIDA",
+    title: "Pay off expensive debt before investing",
+    description:
+      "If the debt's CET exceeds the investment's net return, amortizing yields more than contributing. Prioritize overdraft, revolving credit and unsecured loans.",
+  },
+  {
+    id: "automate-contributions",
+    priority: "MEDIA",
+    category: "INVESTIMENTO",
+    title: "Automate contributions",
+    description:
+      "Schedule a fixed contribution right after receiving your salary. Monthly consistency beats trying to time the market.",
+  },
+  {
+    id: "diversify",
+    priority: "MEDIA",
+    category: "INVESTIMENTO",
+    title: "Diversify without complicating",
+    description:
+      "Combine liquid fixed income for the reserve with long-term assets. Avoid concentrating wealth in a single product or issuer.",
+  },
+  {
+    id: "watch-fees-taxes",
+    priority: "MEDIA",
+    category: "INVESTIMENTO",
+    title: "Compare costs and taxation",
+    description:
+      "Management fees, brokerage and income tax reduce returns. Prefer low-cost products and understand the exemption/regressive table period.",
+  },
+  {
+    id: "avoid-revolving",
+    priority: "ALTA",
+    category: "DIVIDA",
+    title: "Never finance credit card revolving debt",
+    description:
+      "Revolving credit is one of the most expensive lines in the market. If you cannot pay the full invoice, negotiate installments or cheaper credit immediately.",
+  },
+  {
+    id: "review-monthly",
+    priority: "BAIXA",
+    category: "HABITO",
+    title: "Review the month in 15 minutes",
+    description:
+      "Check income, expenses, debts and contributions once a month. Small, frequent adjustments avoid surprises at year-end.",
+  },
+  {
+    id: "rebalance",
+    priority: "BAIXA",
+    category: "INVESTIMENTO",
+    title: "Rebalance once a year",
+    description:
+      "If an asset class grew well above target, reassess risk. Rebalancing keeps the portfolio aligned with your profile.",
+  },
+  {
+    id: "emergency-first",
+    priority: "ALTA",
+    category: "RESERVA",
+    title: "Reserve before ambitious goals",
+    description:
+      "Before increasing risk or taking on new financing, ensure the reserve covers essential expenses for at least 3 months.",
+  },
+  {
+    id: "goals",
+    priority: "BAIXA",
+    category: "HABITO",
+    title: "Set goals with deadline and amount",
+    description:
+      "Clear goals (amount, deadline and priority) make monthly contributions easier to keep and allow choosing suitable products for each horizon.",
+  },
+];
+
+export function financialBestPracticesFor(locale?: Locale): FinancialTip[] {
+  return locale === "en-US" ? FINANCIAL_BEST_PRACTICES_EN : FINANCIAL_BEST_PRACTICES;
+}
+
 function delta(current: number | null, previous: number | null): EvolutionDelta {
   if (current === null || previous === null) {
     return { absolute: null, percent: null, direction: "none" };
@@ -131,9 +225,11 @@ function round(value: number, digits = 2) {
   return Number(value.toFixed(digits));
 }
 
-function labelFor(month: string) {
+function labelFor(month: string, locale?: Locale) {
   const [year, monthNumber] = month.split("-");
-  const names = ["jan", "fev", "mar", "abr", "mai", "jun", "jul", "ago", "set", "out", "nov", "dez"];
+  const names = locale === "en-US"
+    ? ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+    : ["jan", "fev", "mar", "abr", "mai", "jun", "jul", "ago", "set", "out", "nov", "dez"];
   const name = names[Number(monthNumber) - 1] ?? monthNumber;
   return `${name}/${year.slice(2)}`;
 }
@@ -170,12 +266,14 @@ function evaluateMonth(input: {
   investmentBalance: number | null;
   previous: EvolutionMonth | null;
   hasData: boolean;
+  locale?: Locale;
 }) {
+  const locale = input.locale;
   if (!input.hasData) {
     return {
       score: 0,
       status: "ATENCAO" as EvolutionStatus,
-      reasons: ["Sem dados suficientes neste mês."],
+      reasons: [tr(locale, "Sem dados suficientes neste mês.", "Not enough data for this month.")],
     };
   }
 
@@ -186,21 +284,21 @@ function evaluateMonth(input: {
   if (input.income > 0) {
     if (input.savingsRate >= 0.2) {
       score += 2;
-      reasons.push(`Taxa de poupança saudável (${(input.savingsRate * 100).toFixed(1)}%).`);
+      reasons.push(tr(locale, `Taxa de poupança saudável (${(input.savingsRate * 100).toFixed(1)}%).`, `Healthy savings rate (${(input.savingsRate * 100).toFixed(1)}%).`));
     } else if (input.savingsRate >= 0.1) {
-      reasons.push(`Taxa de poupança moderada (${(input.savingsRate * 100).toFixed(1)}%).`);
+      reasons.push(tr(locale, `Taxa de poupança moderada (${(input.savingsRate * 100).toFixed(1)}%).`, `Moderate savings rate (${(input.savingsRate * 100).toFixed(1)}%).`));
     } else {
       score -= 2;
-      reasons.push(`Taxa de poupança baixa (${(input.savingsRate * 100).toFixed(1)}%).`);
+      reasons.push(tr(locale, `Taxa de poupança baixa (${(input.savingsRate * 100).toFixed(1)}%).`, `Low savings rate (${(input.savingsRate * 100).toFixed(1)}%).`));
     }
   }
 
   if (input.freeCashFlow >= 0) {
     score += 1;
-    reasons.push("Fluxo de caixa livre positivo.");
+    reasons.push(tr(locale, "Fluxo de caixa livre positivo.", "Positive free cash flow."));
   } else {
     score -= 2;
-    reasons.push("Fluxo de caixa livre negativo.");
+    reasons.push(tr(locale, "Fluxo de caixa livre negativo.", "Negative free cash flow."));
   }
 
   if (previous && previous.hasData) {
@@ -208,20 +306,20 @@ function evaluateMonth(input: {
       const incomeChange = (input.income - previous.income) / previous.income;
       if (incomeChange >= 0.02) {
         score += 1;
-        reasons.push(`Renda cresceu ${(incomeChange * 100).toFixed(1)}% vs. mês anterior.`);
+        reasons.push(tr(locale, `Renda cresceu ${(incomeChange * 100).toFixed(1)}% vs. mês anterior.`, `Income grew ${(incomeChange * 100).toFixed(1)}% vs. previous month.`));
       } else if (incomeChange <= -0.05) {
         score -= 1;
-        reasons.push(`Renda caiu ${(Math.abs(incomeChange) * 100).toFixed(1)}% vs. mês anterior.`);
+        reasons.push(tr(locale, `Renda caiu ${(Math.abs(incomeChange) * 100).toFixed(1)}% vs. mês anterior.`, `Income fell ${(Math.abs(incomeChange) * 100).toFixed(1)}% vs. previous month.`));
       }
     }
     if (previous.expenses > 0) {
       const expenseChange = (input.expenses - previous.expenses) / previous.expenses;
       if (expenseChange >= 0.1) {
         score -= 1;
-        reasons.push(`Despesas subiram ${(expenseChange * 100).toFixed(1)}% vs. mês anterior.`);
+        reasons.push(tr(locale, `Despesas subiram ${(expenseChange * 100).toFixed(1)}% vs. mês anterior.`, `Expenses rose ${(expenseChange * 100).toFixed(1)}% vs. previous month.`));
       } else if (expenseChange <= 0) {
         score += 1;
-        reasons.push("Despesas estáveis ou menores que o mês anterior.");
+        reasons.push(tr(locale, "Despesas estáveis ou menores que o mês anterior.", "Expenses stable or lower than the previous month."));
       }
     }
   }
@@ -230,22 +328,22 @@ function evaluateMonth(input: {
     if (typeof previous?.debtBalance === "number") {
       if (input.debtBalance < previous.debtBalance) {
         score += 1;
-        reasons.push("Saldo devedor em queda.");
+        reasons.push(tr(locale, "Saldo devedor em queda.", "Debt balance decreasing."));
       } else if (input.debtBalance > previous.debtBalance) {
         score -= 2;
-        reasons.push("Saldo devedor aumentou.");
+        reasons.push(tr(locale, "Saldo devedor aumentou.", "Debt balance increased."));
       }
     }
     if (input.income > 0 && input.debtPayments !== null) {
       const commitment = input.debtPayments / input.income;
       if (commitment > 0.5) {
         score -= 2;
-        reasons.push(`Comprometimento da renda crítico (${(commitment * 100).toFixed(1)}%).`);
+        reasons.push(tr(locale, `Comprometimento da renda crítico (${(commitment * 100).toFixed(1)}%).`, `Critical income commitment (${(commitment * 100).toFixed(1)}%).`));
       } else if (commitment > 0.3) {
-        reasons.push(`Comprometimento da renda em atenção (${(commitment * 100).toFixed(1)}%).`);
+        reasons.push(tr(locale, `Comprometimento da renda em atenção (${(commitment * 100).toFixed(1)}%).`, `Income commitment on alert (${(commitment * 100).toFixed(1)}%).`));
       } else {
         score += 1;
-        reasons.push(`Comprometimento da renda controlado (${(commitment * 100).toFixed(1)}%).`);
+        reasons.push(tr(locale, `Comprometimento da renda controlado (${(commitment * 100).toFixed(1)}%).`, `Controlled income commitment (${(commitment * 100).toFixed(1)}%).`));
       }
     }
   }
@@ -254,10 +352,10 @@ function evaluateMonth(input: {
     if (typeof previous?.investmentBalance === "number") {
       if (input.investmentBalance > previous.investmentBalance) {
         score += 1;
-        reasons.push("Saldo de investimentos crescendo.");
+        reasons.push(tr(locale, "Saldo de investimentos crescendo.", "Investment balance growing."));
       } else if (input.investmentBalance < previous.investmentBalance) {
         score -= 1;
-        reasons.push("Saldo de investimentos caiu.");
+        reasons.push(tr(locale, "Saldo de investimentos caiu.", "Investment balance decreased."));
       }
     }
   }
@@ -355,6 +453,7 @@ export function buildMonthlySeries(input: EvolutionInput): EvolutionMonth[] {
       investmentBalance,
       previous,
       hasData,
+      locale: input.locale,
     });
 
     const window = [previous, series[series.length - 2]].filter(
@@ -376,7 +475,7 @@ export function buildMonthlySeries(input: EvolutionInput): EvolutionMonth[] {
 
     series.push({
       month: key,
-      label: labelFor(key),
+      label: labelFor(key, input.locale),
       income,
       expenses,
       freeCashFlow,
@@ -444,7 +543,9 @@ export function buildFinancialTips(input: {
   series: EvolutionMonth[];
   debts: Debt[];
   investments: Investment[];
+  locale?: Locale;
 }): FinancialTip[] {
+  const locale = input.locale;
   const tips: FinancialTip[] = [];
   const withData = input.series.filter((month) => month.hasData);
   const current = withData.at(-1) ?? null;
@@ -455,11 +556,14 @@ export function buildFinancialTips(input: {
         id: "start-import",
         priority: "ALTA",
         category: "HABITO",
-        title: "Importe seus documentos para começar",
-        description:
+        title: tr(locale, "Importe seus documentos para começar", "Import your documents to get started"),
+        description: tr(
+          locale,
           "Com extratos, holerites e faturas importados, o app compara meses e gera dicas personalizadas.",
+          "With statements, payslips and invoices imported, the app compares months and generates personalized tips.",
+        ),
       },
-      ...FINANCIAL_BEST_PRACTICES.slice(0, 3),
+      ...financialBestPracticesFor(locale).slice(0, 3),
     ];
   }
 
@@ -468,9 +572,12 @@ export function buildFinancialTips(input: {
       id: "low-savings",
       priority: "ALTA",
       category: "FLUXO",
-      title: "Taxa de poupança abaixo de 10%",
-      description:
+      title: tr(locale, "Taxa de poupança abaixo de 10%", "Savings rate below 10%"),
+      description: tr(
+        locale,
         "Reduza despesas não essenciais ou aumente a renda para liberar fluxo. Meta inicial: guardar 10% a 20% do que entra.",
+        "Reduce non-essential expenses or increase income to free up cash flow. Initial goal: save 10% to 20% of what comes in.",
+      ),
     });
   }
 
@@ -481,9 +588,12 @@ export function buildFinancialTips(input: {
         id: "debt-commitment",
         priority: commitment > 0.5 ? "ALTA" : "MEDIA",
         category: "DIVIDA",
-        title: `Comprometimento da renda em ${(commitment * 100).toFixed(0)}%`,
-        description:
+        title: tr(locale, `Comprometimento da renda em ${(commitment * 100).toFixed(0)}%`, `Income commitment at ${(commitment * 100).toFixed(0)}%`),
+        description: tr(
+          locale,
           "Acima de 30% é sinal de alerta. Evite novas dívidas e priorize as linhas com maior CET.",
+          "Above 30% is a warning sign. Avoid new debt and prioritize the lines with the highest CET.",
+        ),
       });
     }
   }
@@ -496,9 +606,12 @@ export function buildFinancialTips(input: {
       id: "toxic-debt",
       priority: "ALTA",
       category: "DIVIDA",
-      title: "Dívida com CET acima de 5% a.m.",
-      description:
+      title: tr(locale, "Dívida com CET acima de 5% a.m.", "Debt with CET above 5% per month"),
+      description: tr(
+        locale,
         "Cheque especial e rotativo de cartão custam caro. Priorize quitação ou troca por crédito mais barato antes de investir.",
+        "Overdraft and credit card revolving credit are expensive. Prioritize paying off or swapping for cheaper credit before investing.",
+      ),
     });
   }
 
@@ -507,18 +620,24 @@ export function buildFinancialTips(input: {
       id: "low-reserve",
       priority: "ALTA",
       category: "RESERVA",
-      title: "Reserva de emergência abaixo de 3 meses",
-      description:
+      title: tr(locale, "Reserva de emergência abaixo de 3 meses", "Emergency reserve below 3 months"),
+      description: tr(
+        locale,
         "Direcione o excedente para liquidez diária até cobrir 3 a 6 meses de despesas essenciais.",
+        "Direct the surplus to daily liquidity until covering 3 to 6 months of essential expenses.",
+      ),
     });
   } else if (current.reserveMonths !== null && current.reserveMonths < 6) {
     tips.push({
       id: "reserve-progress",
       priority: "MEDIA",
       category: "RESERVA",
-      title: "Reserva em construção",
-      description:
+      title: tr(locale, "Reserva em construção", "Reserve in progress"),
+      description: tr(
+        locale,
         "Você já tem algum colchão. Continue aportando até completar 6 meses de despesas.",
+        "You already have some cushion. Keep contributing until you complete 6 months of expenses.",
+      ),
     });
   }
 
@@ -527,9 +646,12 @@ export function buildFinancialTips(input: {
       id: "no-investments",
       priority: "MEDIA",
       category: "INVESTIMENTO",
-      title: "Nenhum investimento registrado",
-      description:
+      title: tr(locale, "Nenhum investimento registrado", "No investments registered"),
+      description: tr(
+        locale,
         "Cadastre suas posições em Investimentos para acompanhar a evolução do patrimônio mês a mês.",
+        "Add your positions in Investments to track net worth evolution month by month.",
+      ),
     });
   } else {
     const lastThree = withData.slice(-3);
@@ -547,9 +669,12 @@ export function buildFinancialTips(input: {
         id: "stagnant-investments",
         priority: "MEDIA",
         category: "INVESTIMENTO",
-        title: "Investimentos estagnados há 3 meses",
-        description:
+        title: tr(locale, "Investimentos estagnados há 3 meses", "Investments stagnant for 3 months"),
+        description: tr(
+          locale,
           "Revise os aportes mensais e considere automatizar uma contribuição fixa assim que receber a renda.",
+          "Review monthly contributions and consider automating a fixed contribution as soon as you receive income.",
+        ),
       });
     }
   }
@@ -564,14 +689,17 @@ export function buildFinancialTips(input: {
       id: "rising-expenses",
       priority: "MEDIA",
       category: "FLUXO",
-      title: "Despesas subindo há 3 meses",
-      description:
+      title: tr(locale, "Despesas subindo há 3 meses", "Expenses rising for 3 months"),
+      description: tr(
+        locale,
         "Revise assinaturas, alimentação fora e compras parceladas. Pequenos cortes recorrentes têm efeito composto.",
+        "Review subscriptions, dining out and installment purchases. Small recurring cuts have a compounding effect.",
+      ),
     });
   }
 
   const seen = new Set(tips.map((tip) => tip.id));
-  for (const practice of FINANCIAL_BEST_PRACTICES) {
+  for (const practice of financialBestPracticesFor(locale)) {
     if (tips.length >= 6) break;
     if (seen.has(practice.id)) continue;
     tips.push(practice);
@@ -591,14 +719,17 @@ export function buildEvolutionReport(input: EvolutionInput): EvolutionReport {
   const overallStatus: EvolutionStatus =
     averageScore >= 3 ? "SAUDAVEL" : averageScore <= -2 ? "CRITICO" : "ATENCAO";
 
-  const overallReasons = current ? [...current.reasons] : ["Sem dados suficientes para avaliar."];
+  const locale = input.locale;
+  const overallReasons = current
+    ? [...current.reasons]
+    : [tr(locale, "Sem dados suficientes para avaliar.", "Not enough data to evaluate.")];
   if (recent.length >= 2) {
     const first = recent[0];
     const last = recent[recent.length - 1];
     if (last.freeCashFlow > first.freeCashFlow) {
-      overallReasons.push("Fluxo livre em melhora no trimestre.");
+      overallReasons.push(tr(locale, "Fluxo livre em melhora no trimestre.", "Free cash flow improving over the quarter."));
     } else if (last.freeCashFlow < first.freeCashFlow) {
-      overallReasons.push("Fluxo livre em piora no trimestre.");
+      overallReasons.push(tr(locale, "Fluxo livre em piora no trimestre.", "Free cash flow worsening over the quarter."));
     }
   }
 
@@ -618,6 +749,7 @@ export function buildEvolutionReport(input: EvolutionInput): EvolutionReport {
       series,
       debts: input.debts,
       investments: input.investments,
+      locale,
     }),
     generatedAt: new Date().toISOString(),
   };

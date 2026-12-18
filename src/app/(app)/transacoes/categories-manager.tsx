@@ -27,6 +27,7 @@ import {
   KeywordsInput,
 } from "@/components/category-form";
 import { ApiError, deleteJson, patchJson } from "@/lib/client";
+import { useI18n } from "@/lib/i18n/provider";
 import type { Category } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
@@ -48,6 +49,9 @@ export function CategoriesManager({
   initialCounts?: Record<string, number>;
 }) {
   const router = useRouter();
+  const { t, categoryName } = useI18n();
+  const kindLabel = (kind: Category["kind"]) =>
+    kind === "INCOME" ? t("kind.INCOME") : kind === "BOTH" ? t("kind.BOTH") : t("kind.EXPENSE");
   const [categories, setCategories] = React.useState(initialCategories);
   const [counts, setCounts] = React.useState<Record<string, number>>(initialCounts);
   const [editing, setEditing] = React.useState<Category | null>(null);
@@ -72,7 +76,7 @@ export function CategoriesManager({
   const handleCreated = (category: Category) => {
     setCategories((list) => [...list.filter((item) => item.id !== category.id), category]);
     setCounts((current) => ({ ...current, [category.id]: current[category.id] ?? 0 }));
-    setNotice(`Categoria “${category.name}” cadastrada como ${kindLabel(category.kind)}.`);
+    setNotice(t("category.manager.created", { name: categoryName(category), kind: kindLabel(category.kind) }));
     router.refresh();
   };
 
@@ -94,7 +98,7 @@ export function CategoriesManager({
       return;
     }
     if (!/^#[0-9a-fA-F]{6}$/.test(color)) {
-      setError("Selecione uma cor válida.");
+      setError(t("category.form.colorError"));
       return;
     }
     setSaving(true);
@@ -108,11 +112,11 @@ export function CategoriesManager({
       setCategories((list) =>
         list.map((item) => (item.id === editing.id ? data.category : item)),
       );
-      setNotice(`Categoria “${data.category.name}” atualizada.`);
+      setNotice(t("category.manager.updated", { name: categoryName(data.category) }));
       setEditing(null);
       router.refresh();
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : "Não foi possível atualizar a categoria.");
+      setError(err instanceof ApiError ? err.message : t("category.manager.editError"));
     } finally {
       setSaving(false);
     }
@@ -139,8 +143,8 @@ export function CategoriesManager({
       const fallbackName =
         data.fallbackName ??
         (deleting.kind === "INCOME" || data.fallbackSlug === "outras-receitas"
-          ? "Outras Receitas"
-          : "Outros");
+          ? t("categoryNames.outras-receitas")
+          : t("categoryNames.outros"));
       setCategories((list) => list.filter((item) => item.id !== deleting.id));
       setCounts((current) => {
         const next = { ...current };
@@ -152,12 +156,17 @@ export function CategoriesManager({
         return next;
       });
       setNotice(
-        `Categoria “${deleting.name}” excluída. ${data.movedTransactions} lançamento(s) e ${data.movedRules} regra(s) foram movidos para ${fallbackName}.`,
+        t("category.manager.deleted", {
+          name: categoryName(deleting),
+          transactions: data.movedTransactions,
+          rules: data.movedRules,
+          fallback: fallbackName,
+        }),
       );
       setDeleting(null);
       router.refresh();
     } catch (err) {
-      setDeleteError(err instanceof ApiError ? err.message : "Não foi possível excluir a categoria.");
+      setDeleteError(err instanceof ApiError ? err.message : t("category.manager.deleteError"));
     } finally {
       setDeletingBusy(false);
     }
@@ -167,7 +176,7 @@ export function CategoriesManager({
   const expenseCategories = categories.filter((category) => category.kind !== "INCOME");
   const customCount = categories.filter((category) => !category.isDefault).length;
   const deletingFallbackName =
-    deleting?.kind === "INCOME" ? "Outras Receitas" : "Outros";
+    deleting?.kind === "INCOME" ? t("categoryNames.outras-receitas") : t("categoryNames.outros");
 
   const renderCategoryCard = (category: Category) => {
     const isFallback = category.slug === "outros" || category.slug === "outras-receitas";
@@ -192,7 +201,7 @@ export function CategoriesManager({
                 style={{ backgroundColor: category.color }}
               />
               <div className="min-w-0">
-                <p className="truncate text-sm font-semibold">{category.name}</p>
+                <p className="truncate text-sm font-semibold">{categoryName(category)}</p>
                 <p className="truncate font-mono text-[10px] text-muted-foreground">
                   {category.slug} · {category.color}
                 </p>
@@ -200,11 +209,11 @@ export function CategoriesManager({
             </div>
             <div className="flex shrink-0 flex-col items-end gap-1">
               <Badge variant={category.isDefault ? "secondary" : "outline"} className="text-[9px]">
-                {category.isDefault ? "Padrão" : "Personalizada"}
+                {category.isDefault ? t("category.manager.default") : t("category.manager.custom")}
               </Badge>
               {isFallback ? (
                 <Badge variant="success" className="text-[9px]">
-                  Fallback
+                  {t("category.manager.fallback")}
                 </Badge>
               ) : null}
             </div>
@@ -242,7 +251,7 @@ export function CategoriesManager({
                 </span>
               ))
             ) : (
-              <span className="text-[10px] text-muted-foreground">Sem palavras-chave</span>
+              <span className="text-[10px] text-muted-foreground">{t("category.manager.noKeywords")}</span>
             )}
           </div>
 
@@ -251,7 +260,7 @@ export function CategoriesManager({
               data-testid={`category-count-${category.slug}`}
               className="text-[10px] text-muted-foreground"
             >
-              {linked} lançamento(s) vinculado(s)
+              {t("category.manager.linked", { count: linked })}
             </span>
             <div className="flex items-center gap-1.5">
               <Button
@@ -262,7 +271,7 @@ export function CategoriesManager({
                 onClick={() => openEdit(category)}
                 data-testid={`edit-category-${category.slug}`}
               >
-                <Pencil className="size-3" /> Editar
+                <Pencil className="size-3" /> {t("category.manager.edit")}
               </Button>
               {!category.isDefault ? (
                 <Button
@@ -273,7 +282,7 @@ export function CategoriesManager({
                   onClick={() => openDelete(category)}
                   data-testid={`delete-category-${category.slug}`}
                 >
-                  <Trash2 className="size-3" /> Excluir
+                  <Trash2 className="size-3" /> {t("category.manager.delete")}
                 </Button>
               ) : null}
             </div>
@@ -288,29 +297,26 @@ export function CategoriesManager({
       <div className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
         <div>
           <div className="flex flex-wrap items-center gap-2">
-            <h1 className="text-2xl font-semibold tracking-tight sm:text-3xl">Categorias</h1>
+            <h1 className="text-2xl font-semibold tracking-tight sm:text-3xl">{t("category.manager.title")}</h1>
             <Badge variant="outline" className="gap-1">
-              <Tag className="size-3" /> {categories.length} categoria(s)
+              <Tag className="size-3" /> {t("category.manager.count", { count: categories.length })}
             </Badge>
           </div>
           <p className="mt-1 max-w-2xl text-sm text-muted-foreground">
-            Cadastre e gerencie categorias de <strong>Entrada (Receitas)</strong> e{" "}
-            <strong>Saída (Despesas)</strong>. Ao excluir uma categoria personalizada, os
-            lançamentos e regras vinculados são movidos para{" "}
-            <strong>Outras Receitas</strong> (entradas) ou <strong>Outros</strong> (saídas).
+            {t("category.manager.subtitle")}
           </p>
         </div>
         <div className="flex gap-2">
           <Button asChild variant="outline">
             <Link href="/transacoes">
-              <ArrowLeft className="size-4" /> Voltar aos lançamentos
+              <ArrowLeft className="size-4" /> {t("category.manager.back")}
             </Link>
           </Button>
         </div>
       </div>
 
       {notice ? (
-        <Alert variant="success" title="Categorias atualizadas">
+        <Alert variant="success" title={t("category.manager.title")}>
           {notice}
         </Alert>
       ) : null}
@@ -318,11 +324,10 @@ export function CategoriesManager({
       <Card className="border-primary/30" data-testid="new-category-card">
         <CardHeader className="pb-2">
           <CardTitle className="flex items-center gap-2 text-base">
-            <PlusCircle className="size-4 text-primary" /> Cadastrar nova categoria
+            <PlusCircle className="size-4 text-primary" /> {t("category.manager.newCardTitle")}
           </CardTitle>
           <CardDescription>
-            Escolha Entrada (Receita) ou Saída (Despesa), defina nome, cor e palavras-chave
-            opcionais para classificação automática nas importações.
+            {t("category.manager.newCardDesc")}
           </CardDescription>
         </CardHeader>
         <CardContent>
@@ -347,10 +352,9 @@ export function CategoriesManager({
                 style={{ backgroundColor: "#10b981" }}
               />
               <div>
-                <p className="text-sm font-semibold">Outras Receitas — fallback de receitas</p>
+                <p className="text-sm font-semibold">{t("category.manager.fallbackIncomeTitle")}</p>
                 <p className="text-[11px] text-muted-foreground">
-                  Recebe lançamentos de entrada genéricos/avulsos e é o destino automático ao
-                  excluir categorias personalizadas de Receita.
+                  {t("category.manager.fallbackIncomeDesc")}
                 </p>
               </div>
             </div>
@@ -369,11 +373,9 @@ export function CategoriesManager({
                 style={{ backgroundColor: "#94a3b8" }}
               />
               <div>
-                <p className="text-sm font-semibold">Outros — fallback de despesas</p>
+                <p className="text-sm font-semibold">{t("category.manager.fallbackExpenseTitle")}</p>
                 <p className="text-[11px] text-muted-foreground">
-                  Recebe lançamentos genéricos/avulsos (saques, tarifas avulsas, transferências sem
-                  palavra-chave) e é o destino automático ao excluir categorias personalizadas de
-                  Despesa.
+                  {t("category.manager.fallbackExpenseDesc")}
                 </p>
               </div>
             </div>
@@ -390,13 +392,13 @@ export function CategoriesManager({
           <div>
             <h2 className="flex items-center gap-2 text-sm font-semibold">
               <ArrowUpCircle className="size-4 text-emerald-600 dark:text-emerald-400" />
-              Categorias de Entrada / Receitas (INCOME)
+              {t("category.manager.sectionIncomeTitle")}
             </h2>
             <p className="text-[11px] text-muted-foreground">
-              Usadas em receitas, salários, reembolsos recebidos, freelas e outras entradas.
+              {t("category.manager.sectionIncomeDesc")}
             </p>
           </div>
-          <Badge variant="outline">{incomeCategories.length} categoria(s)</Badge>
+          <Badge variant="outline">{t("category.manager.count", { count: incomeCategories.length })}</Badge>
         </div>
         {incomeCategories.length > 0 ? (
           <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
@@ -404,7 +406,7 @@ export function CategoriesManager({
           </div>
         ) : (
           <p className="rounded-xl border bg-muted/20 p-4 text-sm text-muted-foreground">
-            Nenhuma categoria de entrada encontrada.
+            {t("category.manager.emptyIncome")}
           </p>
         )}
       </section>
@@ -414,13 +416,13 @@ export function CategoriesManager({
           <div>
             <h2 className="flex items-center gap-2 text-sm font-semibold">
               <ArrowDownCircle className="size-4 text-red-600 dark:text-red-400" />
-              Categorias de Saída / Despesas (EXPENSE)
+              {t("category.manager.sectionExpenseTitle")}
             </h2>
             <p className="text-[11px] text-muted-foreground">
-              Usadas em despesas, contas, compras, educação, lazer e demais saídas.
+              {t("category.manager.sectionExpenseDesc")}
             </p>
           </div>
-          <Badge variant="outline">{expenseCategories.length} categoria(s)</Badge>
+          <Badge variant="outline">{t("category.manager.count", { count: expenseCategories.length })}</Badge>
         </div>
         {expenseCategories.length > 0 ? (
           <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
@@ -428,14 +430,13 @@ export function CategoriesManager({
           </div>
         ) : (
           <p className="rounded-xl border bg-muted/20 p-4 text-sm text-muted-foreground">
-            Nenhuma categoria de saída encontrada.
+            {t("category.manager.emptyExpense")}
           </p>
         )}
       </section>
 
       <p className="text-[10px] text-muted-foreground">
-        {categories.length} categoria(s) · {customCount} personalizada(s) · categorias padrão do
-        sistema não podem ser excluídas.
+        {t("category.manager.footer", { total: categories.length, custom: customCount })}
       </p>
 
       <Dialog
@@ -443,8 +444,8 @@ export function CategoriesManager({
         onOpenChange={(open) => {
           if (!open) setEditing(null);
         }}
-        title="Editar categoria"
-        description="Altere o nome, a cor e as palavras-chave. O slug e o tipo (Entrada/Saída) são preservados para não quebrar regras e histórico."
+        title={t("category.manager.editTitle")}
+        description={t("category.manager.editDesc")}
       >
         <form onSubmit={saveEdit} className="space-y-4">
           {error ? <Alert variant="destructive">{error}</Alert> : null}
@@ -455,12 +456,12 @@ export function CategoriesManager({
               ) : (
                 <ArrowDownCircle className="size-4 text-red-600" />
               )}
-              Tipo: <strong>{KIND_LABELS[editing.kind] ?? editing.kind}</strong>
+              {t("category.manager.editType")} <strong>{kindLabel(editing.kind)}</strong>
               <span className="text-muted-foreground">(slug: {editing.slug})</span>
             </div>
           ) : null}
           <div className="space-y-2">
-            <Label htmlFor="edit-category-name">Nome</Label>
+            <Label htmlFor="edit-category-name">{t("category.manager.editName")}</Label>
             <Input
               id="edit-category-name"
               value={name}
@@ -473,7 +474,7 @@ export function CategoriesManager({
           </div>
 
           <div className="space-y-2">
-            <Label>Cor</Label>
+            <Label>{t("category.form.color")}</Label>
             <div className="flex flex-wrap gap-2" role="group" aria-label="Paleta de cores">
               {CATEGORY_COLOR_PALETTE.map((swatch) => {
                 const active = swatch.toLowerCase() === color.toLowerCase();
@@ -509,7 +510,7 @@ export function CategoriesManager({
           </div>
 
           <div className="space-y-2">
-            <Label>Palavras-chave automáticas (opcional)</Label>
+            <Label>{t("category.form.keywords")}</Label>
             <KeywordsInput
               value={keywords}
               onChange={setKeywords}
@@ -520,11 +521,11 @@ export function CategoriesManager({
 
           <div className="flex justify-end gap-2">
             <Button type="button" variant="ghost" onClick={() => setEditing(null)}>
-              Cancelar
+              {t("common.cancel")}
             </Button>
             <Button type="submit" disabled={saving} data-testid="save-category">
               {saving ? <Loader2 className="size-4 animate-spin" /> : null}
-              Salvar alterações
+              {t("category.manager.editSave")}
             </Button>
           </div>
         </form>
@@ -535,8 +536,8 @@ export function CategoriesManager({
         onOpenChange={(open) => {
           if (!open) setDeleting(null);
         }}
-        title={`Excluir categoria “${deleting?.name ?? ""}”`}
-        description={`Os lançamentos e regras de comerciante vinculados serão movidos automaticamente para a categoria ${deletingFallbackName} antes da exclusão. Esta ação não pode ser desfeita.`}
+        title={t("category.manager.deleteTitle", { name: deleting ? categoryName(deleting) : "" })}
+        description={t("category.manager.deleteDesc", { fallback: deletingFallbackName })}
       >
         {deleteError ? <Alert variant="destructive">{deleteError}</Alert> : null}
         <div className="mt-4 flex justify-end gap-2">
@@ -551,7 +552,7 @@ export function CategoriesManager({
             data-testid="confirm-delete-category"
           >
             {deletingBusy ? <Loader2 className="size-4 animate-spin" /> : <Trash2 className="size-4" />}
-            Excluir e mover para {deletingFallbackName}
+            {t("category.manager.deleteConfirm", { fallback: deletingFallbackName })}
           </Button>
         </div>
       </Dialog>

@@ -68,6 +68,7 @@ import type {
 } from "@/lib/types";
 import type { PayslipLoanItem, PayslipMetadata, PayslipRubricItem } from "@/lib/import/types";
 import { normalizeText, monthKey } from "@/lib/utils";
+import { normalizeLocale } from "@/lib/i18n/config";
 
 export const isDemoMode = () => env.demoMode;
 
@@ -101,6 +102,7 @@ function mapPrismaUser(user: any): UserRecord {
     passwordUpdatedAt: iso(user.passwordUpdatedAt) ?? new Date().toISOString(),
     twoFactorEnabled: Boolean(user.twoFactorEnabled),
     createdAt: iso(user.createdAt) ?? new Date().toISOString(),
+    locale: normalizeLocale(user.locale ?? "pt-BR"),
     passwordHash: user.passwordHash,
     failedLoginAttempts: user.failedLoginAttempts ?? 0,
     lockedUntil: iso(user.lockedUntil),
@@ -344,9 +346,11 @@ export async function createUser(data: {
   firstName: string;
   email: string;
   passwordHash: string;
+  locale?: string;
 }): Promise<UserRecord> {
+  const locale = normalizeLocale(data.locale ?? "pt-BR");
   if (isDemoMode()) {
-    const user = await createDemoUser(data);
+    const user = await createDemoUser({ ...data, locale });
     return mapDemoUser(user);
   }
   const user = await db().user.create({
@@ -355,10 +359,27 @@ export async function createUser(data: {
       email: data.email.toLowerCase(),
       passwordHash: data.passwordHash,
       emailVerified: new Date(),
+      locale,
       passwordHistory: { create: { passwordHash: data.passwordHash } },
     },
   });
   return mapPrismaUser(user);
+}
+
+/** Atualiza a preferência de idioma do usuário (escopo estrito por userId). */
+export async function updateUserLocale(userId: string, locale: string): Promise<string | null> {
+  const normalized = normalizeLocale(locale);
+  if (isDemoMode()) {
+    const state = await getDemoState();
+    const user = state.users.find((item) => item.id === userId);
+    if (!user) return null;
+    user.locale = normalized;
+    return normalized;
+  }
+  const existing = await db().user.findUnique({ where: { id: userId }, select: { id: true } });
+  if (!existing) return null;
+  await db().user.update({ where: { id: userId }, data: { locale: normalized } });
+  return normalized;
 }
 
 export async function markLoginFailure(userId: string) {
@@ -3879,6 +3900,7 @@ export async function exportUserData(userId: string) {
       emailVerified: user.emailVerified,
       twoFactorEnabled: user.twoFactorEnabled,
       createdAt: user.createdAt,
+      locale: normalizeLocale(user.locale ?? "pt-BR"),
     },
     refundPocket,
     categories,

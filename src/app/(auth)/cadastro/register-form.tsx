@@ -11,6 +11,8 @@ import { Label } from "@/components/ui/label";
 import { PasswordField } from "@/components/auth/password-field";
 import { ApiError, postJson } from "@/lib/client";
 import { evaluatePassword } from "@/lib/password-strength";
+import { apiErrorMessage } from "@/lib/i18n";
+import { useI18n } from "@/lib/i18n/provider";
 
 type RegisterResponse = {
   email: string;
@@ -21,6 +23,7 @@ type RegisterResponse = {
 
 export function RegisterForm() {
   const router = useRouter();
+  const { t, locale } = useI18n();
   const [firstName, setFirstName] = React.useState("");
   const [email, setEmail] = React.useState("");
   const [password, setPassword] = React.useState("");
@@ -38,7 +41,7 @@ export function RegisterForm() {
     setError(null);
 
     if (!strength.ok) {
-      setError("Crie uma senha forte: " + strength.issues.join(" "));
+      setError(`${t("auth.register.passwordWeakPrefix")} ${t("errors.PASSWORD_WEAK")}`);
       return;
     }
 
@@ -52,14 +55,17 @@ export function RegisterForm() {
       });
 
       if (data.recoveryCodes?.length) {
-        // A entrada no dashboard só é liberada após confirmar que salvou os códigos.
         setRecoveryCodes(data.recoveryCodes);
         return;
       }
       router.replace(data.redirect ?? "/dashboard");
       router.refresh();
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : "Não foi possível criar a conta.");
+      setError(
+        err instanceof ApiError
+          ? apiErrorMessage(err.code, locale, err.message)
+          : t("errors.GENERIC"),
+      );
     } finally {
       setLoading(false);
     }
@@ -68,17 +74,17 @@ export function RegisterForm() {
   const copyAll = async () => {
     try {
       await navigator.clipboard.writeText(recoveryCodes.join("\n"));
-      setCopyNotice("Códigos copiados.");
+      setCopyNotice(t("auth.register.copied"));
     } catch {
-      setCopyNotice("Não foi possível copiar. Selecione os códigos manualmente.");
+      setCopyNotice(t("auth.register.copyError"));
     }
   };
 
   const downloadAll = () => {
     const blob = new Blob(
       [
-        "Consultor Financeiro — códigos de recuperação\n",
-        "Guarde este arquivo em local seguro. Cada código funciona uma única vez.\n\n",
+        `${t("auth.register.downloadFileHeader")}\n`,
+        `${t("auth.register.downloadFileNote")}\n\n`,
         recoveryCodes.join("\n"),
         "\n",
       ],
@@ -101,28 +107,26 @@ export function RegisterForm() {
   return (
     <div className="space-y-6">
       <div>
-        <h1 className="text-2xl font-semibold tracking-tight">Criar conta segura</h1>
-        <p className="mt-1.5 text-sm text-muted-foreground">
-          Cadastro imediato, sem confirmação por e-mail. Proteja o acesso com uma senha forte e ative o
-          2FA depois de entrar.
-        </p>
+        <h1 className="text-2xl font-semibold tracking-tight">{t("auth.register.title")}</h1>
+        <p className="mt-1.5 text-sm text-muted-foreground">{t("auth.register.subtitleForm")}</p>
       </div>
 
       {error ? (
-        <Alert variant="destructive" title="Revise os dados">
+        <Alert variant="destructive" title={t("auth.register.review")}>
           {error}
         </Alert>
       ) : null}
 
       <form onSubmit={submit} className="space-y-4">
         <div className="space-y-2">
-          <Label htmlFor="firstName">Como quer ser chamado?</Label>
+          <Label htmlFor="firstName">{t("auth.register.firstName")}</Label>
           <div className="relative">
             <User className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
             <Input
               id="firstName"
+              name="firstName"
               autoComplete="given-name"
-              placeholder="Seu primeiro nome ou apelido"
+              placeholder={t("auth.register.firstNamePlaceholder")}
               className="pl-9"
               value={firstName}
               onChange={(event) => setFirstName(event.target.value)}
@@ -134,26 +138,24 @@ export function RegisterForm() {
         </div>
 
         <div className="space-y-2">
-          <Label htmlFor="email">E-mail</Label>
+          <Label htmlFor="email">{t("auth.email")}</Label>
           <div className="relative">
             <Mail className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
             <Input
               id="email"
               type="email"
               autoComplete="email"
-              placeholder="voce@exemplo.com"
+              placeholder={t("auth.emailPlaceholder")}
               className="pl-9"
               value={email}
               onChange={(event) => setEmail(event.target.value)}
               required
             />
           </div>
-          <p className="text-[11px] text-muted-foreground">
-            O e-mail é apenas o identificador de login. Nenhuma mensagem será enviada.
-          </p>
+          <p className="text-[11px] text-muted-foreground">{t("auth.register.emailHintForm")}</p>
         </div>
 
-        <PasswordField id="password" value={password} onChange={setPassword} label="Senha forte" />
+        <PasswordField id="password" value={password} onChange={setPassword} label={t("auth.register.passwordLabel")} />
 
         <label className="flex items-start gap-2.5 text-xs text-muted-foreground">
           <input
@@ -164,44 +166,43 @@ export function RegisterForm() {
             required
           />
           <span>
-            Li e aceito os{" "}
+            {t("auth.register.acceptTerms")}{" "}
             <Link
               href="/termos"
               target="_blank"
               className="font-medium text-primary hover:underline"
               onClick={(event) => event.stopPropagation()}
             >
-              termos de uso
+              {t("auth.register.termsLink")}
             </Link>{" "}
-            e a{" "}
+            {t("auth.register.and")}{" "}
             <Link
               href="/privacidade"
               target="_blank"
               className="font-medium text-primary hover:underline"
               onClick={(event) => event.stopPropagation()}
             >
-              política de privacidade
+              {t("auth.register.privacyLink")}
             </Link>{" "}
-            (LGPD). Seus dados financeiros ficam vinculados apenas à sua conta; nenhum dado bancário é
-            solicitado.
+            {t("auth.register.lgpdNote")}
           </span>
         </label>
 
         <Button type="submit" size="lg" className="w-full" disabled={loading || !accepted}>
           {loading ? <Loader2 className="size-4 animate-spin" /> : <ArrowRight className="size-4" />}
-          {loading ? "Criando conta..." : "Criar conta e entrar"}
+          {loading ? t("auth.register.submitting") : t("auth.register.submit")}
         </Button>
       </form>
 
       <p className="text-center text-sm text-muted-foreground">
-        Já tem conta?{" "}
+        {t("auth.register.hasAccount")}{" "}
         <Link href="/login" className="font-medium text-primary hover:underline">
-          Entrar
+          {t("auth.register.login")}
         </Link>
       </p>
 
       <p className="text-center text-[11px] leading-relaxed text-muted-foreground">
-        Protegido por hash bcrypt (custo 12), criptografia AES-256-GCM e bloqueio após 5 tentativas.
+        {t("auth.register.securityNote")}
       </p>
 
       {recoveryCodes.length > 0 ? (
@@ -219,11 +220,10 @@ export function RegisterForm() {
               </span>
               <div>
                 <h2 id="recovery-title" className="text-lg font-semibold tracking-tight">
-                  Códigos de emergência
+                  {t("auth.register.recoveryTitle")}
                 </h2>
                 <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
-                  Estes 10 códigos permitem redefinir sua senha sem e-mail. Eles serão exibidos{" "}
-                  <strong>apenas esta vez</strong>. Guarde-os em local seguro e offline.
+                  {t("auth.register.recoveryModalDesc")}
                 </p>
               </div>
             </div>
@@ -242,10 +242,10 @@ export function RegisterForm() {
 
             <div className="mt-4 flex flex-wrap gap-2">
               <Button type="button" variant="outline" size="sm" onClick={copyAll}>
-                <Copy className="size-3.5" /> Copiar todos
+                <Copy className="size-3.5" /> {t("auth.register.copyAll")}
               </Button>
               <Button type="button" variant="outline" size="sm" onClick={downloadAll}>
-                <Download className="size-3.5" /> Baixar arquivo (.txt)
+                <Download className="size-3.5" /> {t("auth.register.download")}
               </Button>
             </div>
             {copyNotice ? (
@@ -261,7 +261,7 @@ export function RegisterForm() {
                 onChange={(event) => setConfirmed(event.target.checked)}
                 className="mt-0.5 size-4 rounded border-input accent-emerald-600"
               />
-              <span>Salvei meus códigos de recuperação em um local seguro.</span>
+              <span>{t("auth.register.recoveryConfirm")}</span>
             </label>
 
             <Button
@@ -271,7 +271,7 @@ export function RegisterForm() {
               onClick={continueToDashboard}
               disabled={!confirmed}
             >
-              <CheckCircle2 className="size-4" /> Continuar para o dashboard
+              <CheckCircle2 className="size-4" /> {t("auth.register.continue")}
             </Button>
           </div>
         </div>

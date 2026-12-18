@@ -1,7 +1,12 @@
 import type { Metadata } from "next";
+import { getServerLocale } from "@/lib/i18n/server";
+import { getMessages } from "@/lib/i18n/messages";
 import { RecoveryForm } from "./forgot-form";
 
-export const metadata: Metadata = { title: "Recuperar senha" };
+export async function generateMetadata(): Promise<Metadata> {
+  const locale = await getServerLocale();
+  return { title: getMessages(locale)["meta.forgot"] };
+}
 
 export default function ForgotPasswordPage() {
   return <RecoveryForm />;

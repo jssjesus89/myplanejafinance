@@ -5,6 +5,7 @@ import { inferPaymentMethod } from "@/lib/finance/payment-method";
 import { detectReconciliation } from "@/lib/import/reconcile";
 import { sanitizeDescription } from "@/lib/sanitizer";
 import { fingerprint } from "@/lib/crypto";
+import { getServerLocale } from "@/lib/i18n/server";
 import {
   addAuditLog,
   createDebt,
@@ -405,11 +406,19 @@ export async function POST(request: Request) {
     },
   });
 
-  const message = payslipKeptDefinitive
-    ? "Demonstrativo provisório ignorado: o definitivo desta competência já foi importado."
-    : `${imported} lançamento(s) importado(s), ${skipped} ignorado(s), ${reconciledTotal} conciliado(s)${
-        contractsSaved ? `, ${contractsSaved} contrato(s) salvo(s)` : ""
-      }${payslipResult?.replacedProvisional ? ", provisório substituído pelo definitivo" : ""}.`;
+  const locale = await getServerLocale();
+  const message =
+    locale === "en-US"
+      ? payslipKeptDefinitive
+        ? "Provisional payslip ignored: the definitive one for this period was already imported."
+        : `${imported} transaction(s) imported, ${skipped} skipped, ${reconciledTotal} reconciled${
+            contractsSaved ? `, ${contractsSaved} contract(s) saved` : ""
+          }${payslipResult?.replacedProvisional ? ", provisional replaced by definitive" : ""}.`
+      : payslipKeptDefinitive
+        ? "Demonstrativo provisório ignorado: o definitivo desta competência já foi importado."
+        : `${imported} lançamento(s) importado(s), ${skipped} ignorado(s), ${reconciledTotal} conciliado(s)${
+            contractsSaved ? `, ${contractsSaved} contrato(s) salvo(s)` : ""
+          }${payslipResult?.replacedProvisional ? ", provisório substituído pelo definitivo" : ""}.`;
 
   return json({
     ok: true,

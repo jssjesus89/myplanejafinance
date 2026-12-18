@@ -1,7 +1,9 @@
 import { DEFAULT_CATEGORIES, RMSP_CITIES } from "@/lib/constants";
 import { normalizeText } from "@/lib/utils";
+import type { ScopeReason, TransactionScope, TransactionType } from "@/lib/types";
 
 export { DEFAULT_CATEGORIES };
+export type { ScopeReason, TransactionScope };
 
 export type MerchantRule = {
   merchantKey: string;
@@ -37,9 +39,27 @@ export type CategorizationResult = {
   categorySlug: string;
   categoryName: string;
   isReimbursable: boolean;
+  scope: TransactionScope;
+  scopeReason: ScopeReason;
   confidence: number;
   matchedBy: "rule" | "keyword" | "reimbursement" | "fallback";
   reasons: string[];
+};
+
+export type ScopeInferenceInput = {
+  type?: TransactionType | string | null;
+  description?: string | null;
+  merchant?: string | null;
+  city?: string | null;
+  categorySlug?: string | null;
+  paymentMethod?: string | null;
+  merchantRules?: MerchantRule[];
+};
+
+export type ScopeInference = {
+  scope: TransactionScope;
+  isReimbursable: boolean;
+  reason: ScopeReason;
 };
 
 /** Cidades fora da RMSP que disparam reembolso corporativo. */
@@ -259,6 +279,90 @@ const SERVICE_HINTS = [
   "lavanderia",
 ];
 
+const RIDESHARE_PATTERN = /(^|\s)(uber|99|99app|taxi|cabify|indriver)(\s|$)/;
+const CORPORATE_CREDIT_PATTERN =
+  /\b(reembolso|reembols|ressarcimento|corporativ|corporate|empresa|empresarial)\b/;
+const SALARY_INCOME_PATTERN = /\b(salario|proventos?|folha|adiantamento|decimo|ferias)\b/;
+
+/**
+ * Regra única de inferência de escopo Pessoal x Profissional.
+ *
+ * Precedência determinística:
+ * 1. `MerchantRule` do usuário (respeita tanto `reimbursable: true` quanto o
+ *    override explícito `reimbursable: false`, impedindo que um estabelecimento
+ *    marcado como Pessoal volte a virar Profissional pela heurística);
+ * 2. Regras de mobilidade/viagem: Uber/99/táxi -> PROFESSIONAL
+ *    (`rideshare_policy`); hospedagem, combustível, pedágio, refeição e
+ *    serviços de viagem fora da RMSP -> PROFESSIONAL (`travel_outside_rmsp`);
+ * 3. Para INCOME: categoria `reembolsos` ou crédito empresarial compatível
+ *    (não PAYROLL) -> sugestão PROFESSIONAL (`category_default`), sempre com
+ *    `isReimbursable: false` (receita não é despesa pendente de reembolso);
+ * 4. Fallback: PERSONAL.
+ *
+ * TRANSFER é neutro/N/A: sempre PERSONAL, `isReimbursable: false`.
+ * Para REFUND o escopo pode ser PROFESSIONAL (estorno de compra corporativa),
+ * mas `isReimbursable` permanece false (não entra em pendências).
+ */
+export function inferScopeWithReason(input: ScopeInferenceInput): ScopeInference {
+  const type = (input.type ?? "EXPENSE") as TransactionType;
+  if (type === "TRANSFER") {
+    return { scope: "PERSONAL", isReimbursable: false, reason: "category_default" };
+  }
+
+  const merchantKey = normalizeMerchantKey(input.merchant || input.description || "");
+  if (merchantKey && input.merchantRules?.length) {
+    const learned = input.merchantRules.find((rule) => rule.merchantKey === merchantKey);
+    if (learned) {
+      const scope: TransactionScope = learned.isReimbursable ? "PROFESSIONAL" : "PERSONAL";
+      return {
+        scope,
+        isReimbursable: type === "EXPENSE" && scope === "PROFESSIONAL",
+        reason: "merchant_rule",
+      };
+    }
+  }
+
+  const text = normalizeText(
+    `${input.description ?? ""} ${input.merchant ?? ""} ${input.city ?? ""}`,
+  );
+  const slug = input.categorySlug ?? null;
+  const paymentMethod = normalizeText(input.paymentMethod ?? "");
+
+  if (type === "INCOME") {
+    const isPayroll = paymentMethod === "payroll" || paymentMethod === "folha";
+    const isSalaryLike =
+      slug === "salario" || (slug !== "reembolsos" && SALARY_INCOME_PATTERN.test(text));
+    const isCorporateCredit =
+      slug === "reembolsos" || (!isSalaryLike && CORPORATE_CREDIT_PATTERN.test(text));
+    if (!isPayroll && isCorporateCredit) {
+      return { scope: "PROFESSIONAL", isReimbursable: false, reason: "category_default" };
+    }
+    return { scope: "PERSONAL", isReimbursable: false, reason: "category_default" };
+  }
+
+  const isRideshare = slug === "deslocamento-uber" || RIDESHARE_PATTERN.test(text);
+  if (isRideshare) {
+    return {
+      scope: "PROFESSIONAL",
+      isReimbursable: type === "EXPENSE",
+      reason: "rideshare_policy",
+    };
+  }
+
+  const outsideCity = detectOutsideRmsp(text);
+  const isEligibleCategory = Boolean(slug && REIMBURSABLE_SLUGS.has(slug));
+  const isService = SERVICE_HINTS.some((hint) => text.includes(normalizeText(hint)));
+  if (outsideCity && (isEligibleCategory || isService)) {
+    return {
+      scope: "PROFESSIONAL",
+      isReimbursable: type === "EXPENSE",
+      reason: "travel_outside_rmsp",
+    };
+  }
+
+  return { scope: "PERSONAL", isReimbursable: false, reason: "category_default" };
+}
+
 type Candidate = {
   category: PoolCategory;
   score: number;
@@ -281,10 +385,20 @@ export function categorize(input: CategorizationInput): CategorizationResult {
   if (learned) {
     const category = allowed.find((item) => item.slug === learned.categorySlug);
     if (category) {
+      const scopeInference = inferScopeWithReason({
+        type: input.type ?? "EXPENSE",
+        description: input.description,
+        merchant: input.merchant,
+        categorySlug: category.slug,
+        merchantRules: [learned],
+      });
+      const isReimbursable = incomeFlow ? false : learned.isReimbursable;
       return {
         categorySlug: category.slug,
         categoryName: category.name,
-        isReimbursable: incomeFlow ? false : learned.isReimbursable,
+        isReimbursable,
+        scope: scopeInference.scope,
+        scopeReason: scopeInference.reason,
         confidence: 0.98,
         matchedBy: "rule",
         reasons: [`Regra aprendida para "${merchantKey}" (${learned.hits} uso(s)).`],
@@ -362,17 +476,31 @@ export function categorize(input: CategorizationInput): CategorizationResult {
     );
   }
 
-  // 4) Regra de reembolso corporativo (apenas despesas): Uber sempre;
-  // refeições, hospedagem, combustível/pedágio e serviços fora da RMSP.
+  // 4) Escopo unificado (Pessoal x Profissional) via `inferScopeWithReason`:
+  // MerchantRule compatível com o fluxo > Uber/mobilidade > viagem fora da
+  // RMSP > padrão de categoria > fallback Pessoal.
+  const compatibleRules = input.merchantRules?.filter((rule) => {
+    const ruleCategory = pool.find((item) => item.slug === rule.categorySlug);
+    if (!ruleCategory) return false;
+    return incomeFlow ? ruleCategory.kind === "INCOME" : ruleCategory.kind !== "INCOME";
+  });
+  const scopeInference = inferScopeWithReason({
+    type: input.type ?? "EXPENSE",
+    description: input.description,
+    merchant: input.merchant,
+    categorySlug: category.slug,
+    merchantRules: compatibleRules,
+  });
+  const isReimbursable = incomeFlow ? false : scopeInference.isReimbursable;
+
   const isUber = !incomeFlow && category.slug === "deslocamento-uber";
   const outsideCity = incomeFlow ? null : detectOutsideRmsp(text);
   const isEligibleCategory = !incomeFlow && REIMBURSABLE_SLUGS.has(category.slug);
   const isService = !incomeFlow && SERVICE_HINTS.some((hint) => text.includes(hint));
-  const isReimbursable = incomeFlow
-    ? false
-    : isUber || Boolean(outsideCity && (isEligibleCategory || isService));
 
-  if (isUber) reasons.push("Deslocamento Uber é elegível a reembolso corporativo.");
+  if (isUber || scopeInference.reason === "rideshare_policy") {
+    reasons.push("Deslocamento Uber é elegível a reembolso corporativo.");
+  }
   if (outsideCity && isEligibleCategory) {
     reasons.push(`Gasto de viagem/refeição em "${outsideCity}" (fora da RMSP) é reembolsável.`);
   } else if (outsideCity && isService) {
@@ -385,6 +513,8 @@ export function categorize(input: CategorizationInput): CategorizationResult {
     categorySlug: category.slug,
     categoryName: category.name,
     isReimbursable,
+    scope: scopeInference.scope,
+    scopeReason: scopeInference.reason,
     confidence,
     matchedBy: matchSource === "keyword" && isReimbursable ? "reimbursement" : matchSource,
     reasons,

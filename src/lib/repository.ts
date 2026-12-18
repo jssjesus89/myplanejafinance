@@ -23,6 +23,11 @@ import { getLaborLawForRubric, payslipDeductionCategorySlug } from "@/lib/financ
 import { isAdvanceRubric, summarizePayslipItems } from "@/lib/finance/payslip";
 import { normalizePaymentMethod } from "@/lib/finance/payment-method";
 import {
+  effectiveTransactionScope,
+  needsPocketReversal,
+  resolveScopeFields,
+} from "@/lib/finance/scope";
+import {
   isCardPaymentCandidate,
   isCardPaymentDescription,
   matchCardPaymentToStatement,
@@ -64,6 +69,7 @@ import type {
   RecurringExpense,
   ReimbursementStatus,
   Transaction,
+  TransactionScope,
   TransactionType,
 } from "@/lib/types";
 import type { PayslipLoanItem, PayslipMetadata, PayslipRubricItem } from "@/lib/import/types";
@@ -138,6 +144,16 @@ function mapCategory(category: any): Category {
 }
 
 function mapTransaction(tx: any): Transaction {
+  const paymentMethod = normalizePaymentMethod(tx.paymentMethod);
+  const isReimbursable = Boolean(tx.isReimbursable);
+  const category = tx.category ? mapCategory(tx.category) : null;
+  const scope = effectiveTransactionScope({
+    type: tx.type,
+    scope: tx.scope ?? null,
+    isReimbursable,
+    categorySlug: category?.slug ?? null,
+    paymentMethod,
+  });
   return {
     id: tx.id,
     type: tx.type,
@@ -146,13 +162,14 @@ function mapTransaction(tx: any): Transaction {
     amount: n(tx.amount),
     occurredAt: iso(tx.occurredAt) ?? new Date().toISOString(),
     categoryId: tx.categoryId ?? null,
-    category: tx.category ? mapCategory(tx.category) : null,
-    isReimbursable: Boolean(tx.isReimbursable),
+    category,
+    isReimbursable,
     reimbursementStatus: tx.reimbursementStatus ?? "NONE",
+    scope,
     installmentCurrent: tx.installmentCurrent ?? null,
     installmentTotal: tx.installmentTotal ?? null,
     source: tx.source ?? "MANUAL",
-    paymentMethod: normalizePaymentMethod(tx.paymentMethod),
+    paymentMethod,
     statementId: tx.statementId ?? null,
     payslipId: tx.payslipId ?? null,
     city: tx.city ?? null,
@@ -932,6 +949,7 @@ export async function provisionUserData(userId: string) {
           amount: item.amount,
           occurredAt: atDay(item.day),
           categoryId: categoryIds.get(item.slug),
+          scope: item.reimbursable ? ("PROFESSIONAL" as any) : ("PERSONAL" as any),
           isReimbursable: Boolean(item.reimbursable),
           reimbursementStatus: item.reimbursable ? ("PENDING" as any) : ("NONE" as any),
           source: "MANUAL" as any,
@@ -1356,7 +1374,8 @@ export async function getTransactions(userId: string, options?: { limit?: number
     return state.transactions
       .slice()
       .sort((a, b) => b.occurredAt.localeCompare(a.occurredAt))
-      .slice(0, options?.limit ?? 500);
+      .slice(0, options?.limit ?? 500)
+      .map((tx) => ({ ...tx, scope: effectiveTransactionScope(tx) }));
   }
   const rows = await db().transaction.findMany({
     where: { userId },
@@ -1367,6 +1386,20 @@ export async function getTransactions(userId: string, options?: { limit?: number
   return rows.map(mapTransaction);
 }
 
+export async function getTransactionById(userId: string, id: string): Promise<Transaction | null> {
+  if (isDemoMode()) {
+    const state = await getDemoState();
+    const tx = state.transactions.find((item) => item.id === id);
+    if (!tx) return null;
+    return { ...tx, scope: effectiveTransactionScope(tx) };
+  }
+  const row = await db().transaction.findFirst({
+    where: { id, userId },
+    include: { category: true },
+  });
+  return row ? mapTransaction(row) : null;
+}
+
 export type TransactionInput = {
   type?: TransactionType;
   description: string;
@@ -1374,6 +1407,7 @@ export type TransactionInput = {
   amount: number;
   occurredAt?: string | Date;
   categoryId?: string | null;
+  scope?: TransactionScope;
   isReimbursable?: boolean;
   reimbursementStatus?: ReimbursementStatus;
   installmentCurrent?: number | null;
@@ -1388,20 +1422,29 @@ export type TransactionInput = {
 
 export async function createTransaction(userId: string, input: TransactionInput): Promise<Transaction> {
   const occurredAt = input.occurredAt ? new Date(input.occurredAt) : new Date();
+  const type = (input.type ?? "EXPENSE") as TransactionType;
+  const resolved = resolveScopeFields({
+    type,
+    scope: input.scope ?? null,
+    isReimbursable: input.isReimbursable ?? null,
+    reimbursementStatus: input.reimbursementStatus ?? null,
+    existingType: type,
+  });
   if (isDemoMode()) {
     const state = await getDemoState();
     const category = state.categories.find((c) => c.id === input.categoryId) ?? null;
     const tx: Transaction = {
       id: `txn-${randomUUID()}`,
-      type: input.type ?? "EXPENSE",
+      type,
       description: input.description,
       merchant: input.merchant ?? null,
       amount: Number(input.amount.toFixed(2)),
       occurredAt: occurredAt.toISOString(),
       categoryId: input.categoryId ?? null,
       category,
-      isReimbursable: Boolean(input.isReimbursable),
-      reimbursementStatus: input.reimbursementStatus ?? "NONE",
+      isReimbursable: resolved.isReimbursable,
+      reimbursementStatus: resolved.reimbursementStatus,
+      scope: resolved.scope,
       installmentCurrent: input.installmentCurrent ?? null,
       installmentTotal: input.installmentTotal ?? null,
       source: input.source ?? "MANUAL",
@@ -1418,14 +1461,15 @@ export async function createTransaction(userId: string, input: TransactionInput)
   const row = await db().transaction.create({
     data: {
       userId,
-      type: (input.type ?? "EXPENSE") as any,
+      type: type as any,
       description: input.description,
       merchant: input.merchant ?? null,
       amount: input.amount,
       occurredAt,
       categoryId: input.categoryId ?? null,
-      isReimbursable: Boolean(input.isReimbursable),
-      reimbursementStatus: (input.reimbursementStatus ?? "NONE") as any,
+      scope: resolved.scope as any,
+      isReimbursable: resolved.isReimbursable,
+      reimbursementStatus: resolved.reimbursementStatus as any,
       installmentCurrent: input.installmentCurrent ?? null,
       installmentTotal: input.installmentTotal ?? null,
       source: (input.source ?? "MANUAL") as any,
@@ -1440,15 +1484,62 @@ export async function createTransaction(userId: string, input: TransactionInput)
   return mapTransaction(row);
 }
 
+type TransactionScopeResolutionInput = {
+  existing: Transaction;
+  input: Partial<TransactionInput>;
+};
+
+function resolveTransactionUpdate({ existing, input }: TransactionScopeResolutionInput) {
+  const existingScope = effectiveTransactionScope(existing);
+  const existingStatus = (existing.reimbursementStatus ?? "NONE") as ReimbursementStatus;
+  const nextType = (input.type ?? existing.type) as TransactionType;
+  const resolved = resolveScopeFields({
+    type: nextType,
+    scope: input.scope ?? null,
+    isReimbursable: input.isReimbursable ?? null,
+    existingScope,
+    existingIsReimbursable: existing.isReimbursable ?? false,
+    existingStatus,
+    existingType: existing.type,
+    reimbursementStatus: input.reimbursementStatus ?? null,
+  });
+  const reversalNeeded = needsPocketReversal(
+    { ...existing, scope: existingScope },
+    {
+      type: nextType,
+      scope: input.scope ?? null,
+      isReimbursable: input.isReimbursable ?? null,
+    },
+  );
+  return { nextType, resolved, reversalNeeded };
+}
+
+/**
+ * Atualiza um lançamento com normalização determinística de escopo.
+ * Se uma despesa PROFISSIONAL já recebida sair do escopo profissional, exige
+ * `options.reversePocket: true` e estorna atomicamente o RefundPocket
+ * (`max(0, saldo - valor)`).
+ */
 export async function updateTransaction(
   userId: string,
   id: string,
   input: Partial<TransactionInput>,
+  options?: { reversePocket?: boolean },
 ): Promise<Transaction | null> {
   if (isDemoMode()) {
     const state = await getDemoState();
     const tx = state.transactions.find((t) => t.id === id);
     if (!tx) return null;
+    const existing: Transaction = { ...tx, scope: effectiveTransactionScope(tx) };
+    const { nextType, resolved, reversalNeeded } = resolveTransactionUpdate({ existing, input });
+    if (reversalNeeded) {
+      if (!options?.reversePocket) {
+        throw new Error("CONFIRM_REVERSE_POCKET_REQUIRED");
+      }
+      const currentBalance = state.refundPockets.get(userId) ?? 0;
+      const nextBalance = Number(Math.max(0, currentBalance - existing.amount).toFixed(2));
+      state.refundPockets.set(userId, nextBalance);
+    }
     if (input.description !== undefined) tx.description = input.description;
     if (input.merchant !== undefined) tx.merchant = input.merchant;
     if (input.amount !== undefined) tx.amount = Number(input.amount.toFixed(2));
@@ -1457,36 +1548,228 @@ export async function updateTransaction(
       tx.categoryId = input.categoryId;
       tx.category = state.categories.find((c) => c.id === input.categoryId) ?? null;
     }
-    if (input.type !== undefined) tx.type = input.type;
-    if (input.isReimbursable !== undefined) tx.isReimbursable = input.isReimbursable;
-    if (input.reimbursementStatus !== undefined) tx.reimbursementStatus = input.reimbursementStatus;
+    tx.type = nextType;
+    tx.scope = resolved.scope;
+    tx.isReimbursable = resolved.isReimbursable;
+    tx.reimbursementStatus = resolved.reimbursementStatus;
     if (input.paymentMethod !== undefined) tx.paymentMethod = normalizePaymentMethod(input.paymentMethod);
     if (input.statementId !== undefined) tx.statementId = input.statementId;
     if (input.payslipId !== undefined) tx.payslipId = input.payslipId;
     if (input.notes !== undefined) tx.notes = input.notes;
     return { ...tx };
   }
-  const data: any = {};
-  if (input.description !== undefined) data.description = input.description;
-  if (input.merchant !== undefined) data.merchant = input.merchant;
-  if (input.amount !== undefined) data.amount = input.amount;
-  if (input.occurredAt !== undefined) data.occurredAt = new Date(input.occurredAt);
-  if (input.categoryId !== undefined) data.categoryId = input.categoryId;
-  if (input.isReimbursable !== undefined) data.isReimbursable = input.isReimbursable;
-  if (input.reimbursementStatus !== undefined) data.reimbursementStatus = input.reimbursementStatus as any;
-  if (input.type !== undefined) data.type = input.type as any;
-  if (input.paymentMethod !== undefined) {
-    data.paymentMethod = normalizePaymentMethod(input.paymentMethod) as any;
-  }
-  if (input.statementId !== undefined) data.statementId = input.statementId;
-  if (input.payslipId !== undefined) data.payslipId = input.payslipId;
-  if (input.notes !== undefined) data.notesEncrypted = input.notes ? encryptSensitive(input.notes) : null;
-  const row = await db().transaction.update({
-    where: { id, userId },
-    data,
-    include: { category: true },
+  const client = db();
+  const result = await client.$transaction(async (tx) => {
+    const currentRow = await tx.transaction.findFirst({
+      where: { id, userId },
+      include: { category: true },
+    });
+    if (!currentRow) return null;
+    const existing = mapTransaction(currentRow);
+    const { nextType, resolved, reversalNeeded } = resolveTransactionUpdate({ existing, input });
+    if (reversalNeeded) {
+      if (!options?.reversePocket) {
+        throw new Error("CONFIRM_REVERSE_POCKET_REQUIRED");
+      }
+      const pocket = await tx.refundPocket.findUnique({ where: { userId } });
+      const currentBalance = pocket ? n(pocket.balance) : 0;
+      const nextBalance = Number(Math.max(0, currentBalance - existing.amount).toFixed(2));
+      await tx.refundPocket.upsert({
+        where: { userId },
+        create: { userId, balance: nextBalance },
+        update: { balance: nextBalance },
+      });
+    }
+    const data: any = {
+      type: nextType as any,
+      scope: resolved.scope as any,
+      isReimbursable: resolved.isReimbursable,
+      reimbursementStatus: resolved.reimbursementStatus as any,
+    };
+    if (input.description !== undefined) data.description = input.description;
+    if (input.merchant !== undefined) data.merchant = input.merchant;
+    if (input.amount !== undefined) data.amount = input.amount;
+    if (input.occurredAt !== undefined) data.occurredAt = new Date(input.occurredAt);
+    if (input.categoryId !== undefined) data.categoryId = input.categoryId;
+    if (input.paymentMethod !== undefined) {
+      data.paymentMethod = normalizePaymentMethod(input.paymentMethod) as any;
+    }
+    if (input.statementId !== undefined) data.statementId = input.statementId;
+    if (input.payslipId !== undefined) data.payslipId = input.payslipId;
+    if (input.notes !== undefined) {
+      data.notesEncrypted = input.notes ? encryptSensitive(input.notes) : null;
+    }
+    const row = await tx.transaction.update({
+      where: { id, userId },
+      data,
+      include: { category: true },
+    });
+    return mapTransaction(row);
   });
-  return mapTransaction(row);
+  return result;
+}
+
+export type BulkScopeUpdateResult =
+  | {
+      ok: true;
+      updated: number;
+      transactions: Transaction[];
+      reversedCount: number;
+      reversedTotal: number;
+      pocketBalance: number;
+    }
+  | { ok: false; code: "NOT_FOUND" | "CONFIRM_REVERSE_POCKET_REQUIRED" };
+
+/**
+ * Atualização em lote de escopo Pessoal x Profissional.
+ * - Valida que todos os IDs existem (sem atualização parcial).
+ * - Ignora TRANSFER (neutro/N/A).
+ * - Se alguma despesa PROFISSIONAL RECEIVED virar PERSONAL, exige
+ *   `confirmReversePocket: true` e estorna o cofre atomicamente
+ *   (`max(0, saldo - totalEstornado)`).
+ */
+export async function bulkUpdateTransactionScope(
+  userId: string,
+  input: {
+    transactionIds: string[];
+    scope: TransactionScope;
+    confirmReversePocket?: boolean;
+  },
+): Promise<BulkScopeUpdateResult> {
+  const ids = Array.from(new Set(input.transactionIds));
+  if (ids.length === 0) {
+    return {
+      ok: true,
+      updated: 0,
+      transactions: [],
+      reversedCount: 0,
+      reversedTotal: 0,
+      pocketBalance: 0,
+    };
+  }
+
+  const computePlan = (rows: Transaction[]) => {
+    return rows.map((existing) => {
+      const normalized: Transaction = {
+        ...existing,
+        scope: effectiveTransactionScope(existing),
+      };
+      if (normalized.type === "TRANSFER") {
+        return { existing: normalized, skip: true as const };
+      }
+      const resolved = resolveScopeFields({
+        type: normalized.type,
+        scope: input.scope,
+        existingScope: normalized.scope,
+        existingIsReimbursable: normalized.isReimbursable ?? false,
+        existingStatus: (normalized.reimbursementStatus ?? "NONE") as ReimbursementStatus,
+        existingType: normalized.type,
+      });
+      const reversalNeeded = needsPocketReversal(normalized, {
+        type: normalized.type,
+        scope: input.scope,
+      });
+      return { existing: normalized, skip: false as const, resolved, reversalNeeded };
+    });
+  };
+
+  if (isDemoMode()) {
+    const state = await getDemoState();
+    const affected = state.transactions.filter((transaction) => ids.includes(transaction.id));
+    if (affected.length !== ids.length) return { ok: false, code: "NOT_FOUND" };
+    const plan = computePlan(
+      affected.map((tx) => ({ ...tx, scope: effectiveTransactionScope(tx) })),
+    );
+    const reversals = plan.filter(
+      (item) => !item.skip && item.reversalNeeded,
+    ) as Array<Extract<(typeof plan)[number], { skip: false }>>;
+    const reversedTotal = Number(
+      reversals.reduce((acc, item) => acc + item.existing.amount, 0).toFixed(2),
+    );
+    if (reversals.length > 0 && !input.confirmReversePocket) {
+      return { ok: false, code: "CONFIRM_REVERSE_POCKET_REQUIRED" };
+    }
+    const currentBalance = state.refundPockets.get(userId) ?? 0;
+    const nextBalance =
+      reversals.length > 0
+        ? Number(Math.max(0, currentBalance - reversedTotal).toFixed(2))
+        : currentBalance;
+    if (reversals.length > 0) state.refundPockets.set(userId, nextBalance);
+
+    const updatedTransactions: Transaction[] = [];
+    for (const item of plan) {
+      if (item.skip) continue;
+      const tx = state.transactions.find((row) => row.id === item.existing.id);
+      if (!tx) continue;
+      tx.scope = item.resolved.scope;
+      tx.isReimbursable = item.resolved.isReimbursable;
+      tx.reimbursementStatus = item.resolved.reimbursementStatus;
+      updatedTransactions.push({ ...tx, category: tx.category ? { ...tx.category } : tx.category });
+    }
+    return {
+      ok: true,
+      updated: updatedTransactions.length,
+      transactions: updatedTransactions,
+      reversedCount: reversals.length,
+      reversedTotal,
+      pocketBalance: nextBalance,
+    };
+  }
+
+  const client = db();
+  return client.$transaction(async (tx) => {
+    const rows = await tx.transaction.findMany({
+      where: { userId, id: { in: ids } },
+      include: { category: true },
+    });
+    if (rows.length !== ids.length) return { ok: false, code: "NOT_FOUND" };
+    const mapped = rows.map((row: any) => mapTransaction(row));
+    const plan = computePlan(mapped);
+    const reversals = plan.filter(
+      (item) => !item.skip && item.reversalNeeded,
+    ) as Array<Extract<(typeof plan)[number], { skip: false }>>;
+    const reversedTotal = Number(
+      reversals.reduce((acc, item) => acc + item.existing.amount, 0).toFixed(2),
+    );
+    if (reversals.length > 0 && !input.confirmReversePocket) {
+      return { ok: false, code: "CONFIRM_REVERSE_POCKET_REQUIRED" };
+    }
+    const pocket = await tx.refundPocket.findUnique({ where: { userId } });
+    const currentBalance = pocket ? n(pocket.balance) : 0;
+    const nextBalance =
+      reversals.length > 0
+        ? Number(Math.max(0, currentBalance - reversedTotal).toFixed(2))
+        : currentBalance;
+    if (reversals.length > 0) {
+      await tx.refundPocket.upsert({
+        where: { userId },
+        create: { userId, balance: nextBalance },
+        update: { balance: nextBalance },
+      });
+    }
+    const updatedTransactions: Transaction[] = [];
+    for (const item of plan) {
+      if (item.skip) continue;
+      const row = await tx.transaction.update({
+        where: { id: item.existing.id, userId },
+        data: {
+          scope: item.resolved.scope as any,
+          isReimbursable: item.resolved.isReimbursable,
+          reimbursementStatus: item.resolved.reimbursementStatus as any,
+        },
+        include: { category: true },
+      });
+      updatedTransactions.push(mapTransaction(row));
+    }
+    return {
+      ok: true,
+      updated: updatedTransactions.length,
+      transactions: updatedTransactions,
+      reversedCount: reversals.length,
+      reversedTotal,
+      pocketBalance: nextBalance,
+    };
+  });
 }
 
 export type InvestmentInput = {
@@ -2120,6 +2403,7 @@ export async function importPayslip(
         occurredAt: `${plan.payDate}T12:00:00.000Z`,
         categoryId: category?.id ?? null,
         category,
+        scope: "PERSONAL",
         isReimbursable: false,
         reimbursementStatus: "NONE",
         installmentCurrent: null,
@@ -2289,6 +2573,7 @@ export async function importPayslip(
           amount: row.amount,
           occurredAt: new Date(`${plan.payDate}T12:00:00`),
           categoryId,
+          scope: "PERSONAL" as any,
           isReimbursable: false,
           reimbursementStatus: "NONE",
           installmentCurrent: null,
@@ -2447,6 +2732,7 @@ export async function reconcilePayslipBankTransactions(userId: string): Promise<
         };
         if (!isSalaryTEDCandidate(normalizedTx, targets, payslip.payDate)) continue;
         transaction.type = "TRANSFER";
+        transaction.scope = "PERSONAL";
         transaction.isReimbursable = false;
         transaction.reimbursementStatus = "NONE";
         transaction.notes = SALARY_RECONCILED_NOTE;
@@ -2488,6 +2774,7 @@ export async function reconcilePayslipBankTransactions(userId: string): Promise<
       where: { id: { in: ids }, userId },
       data: {
         type: "TRANSFER",
+        scope: "PERSONAL",
         isReimbursable: false,
         reimbursementStatus: "NONE",
         notesEncrypted: encryptSensitive(SALARY_RECONCILED_NOTE),
@@ -2959,6 +3246,7 @@ function reconcileCardPaymentsInDemo(state: any): number {
     transaction.statementId = match.statementId;
     if (isExpense) {
       transaction.type = "TRANSFER";
+      transaction.scope = "PERSONAL";
       transaction.isReimbursable = false;
       transaction.reimbursementStatus = "NONE";
     }
@@ -3010,7 +3298,7 @@ async function reconcileCardPaymentsPrisma(client: any, userId: string): Promise
       where: { id: row.id },
       data: {
         ...(isExpense
-          ? { type: "TRANSFER", isReimbursable: false, reimbursementStatus: "NONE" }
+          ? { type: "TRANSFER", scope: "PERSONAL", isReimbursable: false, reimbursementStatus: "NONE" }
           : {}),
         statementId: match.statementId,
       },
@@ -3375,7 +3663,7 @@ async function applySyncPlanPrisma(client: any, userId: string, plan: SyncPlan):
     if (ids.length > 0) {
       await client.transaction.updateMany({
         where: { id: { in: ids } },
-        data: { type: "TRANSFER", isReimbursable: false, reimbursementStatus: "NONE" },
+        data: { type: "TRANSFER", scope: "PERSONAL", isReimbursable: false, reimbursementStatus: "NONE" },
       });
       cardPaymentsReconciled += ids.length;
     }
@@ -3540,6 +3828,7 @@ export async function syncEntitiesFromImport(
           matchesInvoicePayment(transaction.amount, plan.reconcileCardPayment)
         ) {
           transaction.type = "TRANSFER";
+          transaction.scope = "PERSONAL";
           transaction.isReimbursable = false;
           transaction.reimbursementStatus = "NONE";
           cardPaymentsReconciled += 1;

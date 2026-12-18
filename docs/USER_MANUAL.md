@@ -276,7 +276,12 @@ holerite importado.
    imediatamente ao lançamento.
 4. Escolha a **Forma de pagamento** (Pix, Crédito, Débito, Débito Automático, Boleto, TED/DOC, Folha,
    Saque ou Outro) — opcional; importações preenchem automaticamente.
-5. Marque **Reembolsável** quando a despesa for corporativa (escopo **Profissional**).
+5. Escolha o **Escopo** no componente segmentado **Pessoal | Profissional** (visível para Receita, Despesa
+   e Estorno; em Transferência fica desabilitado com **N/A**). Os tooltips explicam o efeito conforme o
+   tipo: em **Despesa**, Pessoal entra no orçamento e Profissional vira reembolsável em *Despesas de
+   trabalho* como **Pendente**; em **Receita**, Pessoal é salário/renda própria e Profissional é
+   reembolso corporativo/receita de trabalho (o app sugere a categoria **Reembolsos Corporativos** para
+   vinculá-la a despesas pendentes); em **Estorno**, o escopo é herdado da compra.
 6. Se for parcelado, informe parcela atual e total.
 7. Salve.
 
@@ -285,6 +290,10 @@ holerite importado.
 - Clique no lançamento para editar.
 - Use o ícone de lixeira para excluir; a ação pede confirmação.
 - Lançamentos importados também podem ser corrigidos manualmente.
+- Se você mudar uma despesa **Profissional** já **Recebida** para **Pessoal** (ou alterar o tipo), o app
+  abre a confirmação **“Estornar do cofre de reembolsos?”** antes de salvar. Ao confirmar, o valor é
+  estornado atomicamente do cofre blindado (`max(0, saldo - valor)`, nunca negativo) e o status de
+  reembolso é limpo, com registro em auditoria.
 
 ### 5.3 Categorias
 
@@ -380,6 +389,42 @@ Você pode trocar a categoria de qualquer lançamento sem abrir o formulário de
 Ao corrigir a categoria de um lançamento com **Memorizar para este estabelecimento** (ou em lote com
 **Memorizar regras**), o sistema aprende a associação pelo nome comercial normalizado. Nas próximas
 importações, a regra é aplicada automaticamente. Ajuste ou remova regras em **Lançamentos → Regras**.
+A regra também memoriza o **escopo** (`reimbursable: true` para Profissional e override explícito
+`reimbursable: false` para Pessoal): um estabelecimento marcado como Pessoal não volta a virar
+Profissional pela heurística automática.
+
+### 5.7 Escopo Pessoal x Profissional (receitas, despesas, estornos e transferências)
+
+O escopo é unificado para **receitas (`INCOME`)** e **despesas (`EXPENSE`/`REFUND`)**, mantendo
+compatibilidade com o fluxo de reembolsos e com o cofre blindado:
+
+| Tipo | Pessoal | Profissional |
+| --- | --- | --- |
+| **Despesa (`EXPENSE`)** | Entra no orçamento pessoal; não é reembolsável; status `NONE`. | Reembolsável; status **Pendente** (ou preserva Recebido/Rejeitado); entra em *Despesas de trabalho* (`/dashboard?view=work`) e nos relatórios CSV/PDF de reembolso. |
+| **Receita (`INCOME`)** | Salário/renda própria; não reembolsável. | Receita profissional / reembolso corporativo; **nunca** é despesa pendente de reembolso; é priorizada como candidata em *Vincular Reembolso Recebido* (exceto `PAYROLL`). |
+| **Estorno (`REFUND`)** | Herda o escopo pessoal, sem pendência. | Herda o escopo profissional, sem poluir o orçamento pessoal. |
+| **Transferência (`TRANSFER`)** | Escopo neutro travado (**N/A**, desabilitado). | Escopo neutro travado (**N/A**, desabilitado) — não distorce totais pessoais nem corporativos. |
+
+- **Na tela Lançamentos (`/transacoes`):** a coluna **Escopo** traz o alternador inline
+  **Pessoal | Profissional** com atualização otimista (`PATCH /api/transactions/[id]`). Após alternar,
+  o toast rápido oferece **Memorizar para este estabelecimento** (`memorizeScopeRule: true`) e
+  **Aplicar aos demais iguais (N)** (`PATCH /api/transactions/bulk-scope`). Os filtros rápidos
+  **Todas | Pessoal | Profissional** combinam com tipo, categoria, período e busca, e um resumo compacto
+  da listagem filtrada mostra, com `AmountValue`: **Receitas Pessoais**, **Receitas Profissionais /
+  Reembolsos**, **Despesas Pessoais** e **Despesas Profissionais / Reembolsáveis** (com pendente
+  profissional).
+- **Seleção múltipla em lote:** a barra flutuante mantém *Alterar categoria* e adiciona **Marcar como:
+  Pessoal | Profissional** com o checkbox **Memorizar regras para os estabelecimentos**. Transferências
+  selecionadas são ignoradas; se houver despesa profissional já recebida, o app pede confirmação e
+  estorna o cofre atomicamente (`max(0, saldo - totalEstornado)`) antes de aplicar o escopo Pessoal.
+- **Regra automática unificada:** a mesma função `inferScopeWithReason(...)` é usada no cadastro, nas
+  APIs e no wizard, com esta prioridade determinística:
+  1. `MerchantRule` do usuário — respeita `reimbursable: true` e o override explícito `reimbursable: false` (estabelecimento marcado como Pessoal não volta a virar Profissional), com isolamento de tipo (regra de saída ignorada em `INCOME` e vice-versa); motivo `merchant_rule`.
+  2. Mobilidade/apps — Uber, 99, 99app, táxi, Cabify e InDrive (`deslocamento-uber` ou descrição) → `PROFESSIONAL` com motivo `rideshare_policy`, inclusive dentro da RMSP.
+  3. Viagem fora da RMSP — hospedagem, combustível, pedágio, refeição e serviços de viagem (hotel, pousada, posto, restaurante, passagem, aéreo, estacionamento etc.) fora da Região Metropolitana de São Paulo → `PROFESSIONAL` com motivo `travel_outside_rmsp`.
+  4. Categoria (`INCOME`) — categoria `reembolsos` ou crédito empresarial compatível (não `PAYROLL`) → sugestão `PROFESSIONAL` com motivo `category_default` e `isReimbursable: false`.
+  5. Fallback → `PERSONAL` (`category_default`).
+  `TRANSFER` é sempre neutro (`PERSONAL`, `isReimbursable: false`); `REFUND` herda o escopo sem pendência.
 
 ---
 
@@ -437,12 +482,23 @@ OCR (padrão 12) pode ser ajustado na tela de importação.
 3. **Processar localmente** — o parser (ou o OCR) é executado e os metadados numéricos são calculados.
    Se a heurística reconhecer outro tipo, o app sugere a troca com um clique.
 4. **Revisar e sanitizar** — confira receitas, despesas, lançamentos futuros e contratos; edite
-   categorias e reembolsos em lote (o seletor em lote agrupa **Entradas** e **Saídas**, e o seletor de
-   cada linha mostra apenas categorias compatíveis com o tipo; categorias personalizadas com
-   palavras-chave são reconhecidas automaticamente); ao trocar a categoria de uma linha, use o aviso
-   para **Aplicar aos demais iguais** ou **Memorizar para este estabelecimento**; o selo de privacidade
-   mostra o que foi removido.
-5. **Confirmar** — somente o payload sanitizado é enviado.
+   categorias e escopo em lote (o seletor em lote agrupa **Entradas** e **Saídas**, e o seletor de cada
+   linha mostra apenas categorias compatíveis com o tipo; categorias personalizadas com palavras-chave
+   são reconhecidas automaticamente). A coluna **Escopo** exibe o `<ScopeToggle />` (Pessoal |
+   Profissional) acompanhado do `<ScopeReasonBadge />` (*Regra memorizada*, *Fora da RMSP*, *Mobilidade /
+   apps*, *Categoria* ou *Manual*), com `TRANSFER` travado em **N/A**; ao alterar o escopo de uma linha,
+   o aviso local permite **Aplicar aos demais iguais (N)** e **Memorizar regra para este estabelecimento**
+   (`POST /api/merchant-rules`), e o aviso de categoria mantém **Aplicar aos demais iguais** e
+   **Memorizar para este estabelecimento**. Acima da tabela, os chips **Todas | Pessoal | Profissional |
+   A revisar** filtram a pré-visualização — *A revisar* destaca itens ambíguos (mobilidade/apps,
+   combustível, refeição, viagem/hotel ou créditos Pix/TED não `PAYROLL` sem regra memorizada) — e o
+   seletor **Definir escopo das linhas filtradas: Pessoal | Profissional** aplica o escopo em lote às
+   linhas visíveis. A barra de **Resumo ao vivo** atualiza a cada clique com `AmountValue` (Receitas
+   Pessoais/Profissionais e Despesas Pessoais/Profissionais) e o selo de privacidade mostra o que foi
+   removido.
+5. **Confirmar** — somente o payload sanitizado (com `scope` por linha; sem nome de arquivo, PII ou
+   texto livre) é enviado. Se houver créditos `INCOME` `PROFESSIONAL` (não `PAYROLL`) e despesas
+   pendentes, o resumo final exibe o botão **Vincular Reembolsos Recebidos** → `/dashboard?view=work`.
 
 ### 6.6 O que é removido
 
@@ -461,8 +517,10 @@ OCR (padrão 12) pode ser ajustado na tela de importação.
 
 Além dos lançamentos, o app calcula metadados **apenas numéricos** por documento (por exemplo: saldo
 atual, limite de cheque especial, limite do cartão, CET mensal/anual, saldo a prazo e economia na
-quitação). Esses metadados são exibidos na pré-visualização e enviados em formato estrito, sem texto
-livre nem PII.
+quitação). O lote também guarda `scopeSummary` apenas com contadores/valores numéricos
+(`personalCount`, `professionalCount`, `personalExpenseTotal`, `professionalExpenseTotal`,
+`professionalIncomeTotal`), recalculados no servidor. Esses metadados são exibidos na pré-visualização e
+enviados em formato estrito, sem texto livre nem PII.
 
 ### 6.8 Contratos e dívidas
 
@@ -507,9 +565,17 @@ documento não duplica lançamentos.
 ### 6.11 Categorização e reembolso automáticos
 
 - O dicionário de palavras-chave classifica a descrição limpa.
-- Corridas de Uber são sempre reembolsáveis.
-- Refeições, hospedagem, combustível, pedágio e serviços de viagem **fora da RMSP** são reembolsáveis.
-- Regras de comerciante têm prioridade sobre o dicionário.
+- A regra única de escopo/reembolso automático (`inferScopeWithReason`) segue esta prioridade determinística:
+  1. `MerchantRule` do usuário — respeita `reimbursable: true` e o override explícito `reimbursable: false` (estabelecimento marcado como Pessoal não volta a virar Profissional), com isolamento de tipo (regra de saída ignorada em `INCOME` e vice-versa); motivo `merchant_rule`.
+  2. Mobilidade/apps — Uber, 99, 99app, táxi, Cabify e InDrive (`deslocamento-uber` ou descrição) → `PROFESSIONAL` com motivo `rideshare_policy`, inclusive dentro da RMSP.
+  3. Viagem fora da RMSP — hospedagem, combustível, pedágio, refeição e serviços de viagem (hotel, pousada, posto, restaurante, passagem, aéreo, estacionamento etc.) fora da Região Metropolitana de São Paulo → `PROFESSIONAL` com motivo `travel_outside_rmsp`.
+  4. Categoria (`INCOME`) — categoria `reembolsos` ou crédito empresarial compatível (não `PAYROLL`) → sugestão `PROFESSIONAL` com motivo `category_default` e `isReimbursable: false`.
+  5. Fallback → `PERSONAL` (`category_default`).
+  `TRANSFER` é sempre neutro (`PERSONAL`, `isReimbursable: false`); `REFUND` herda o escopo sem pendência.
+- No wizard `/importar`, a pré-visualização mostra o motivo da pré-classificação no `<ScopeReasonBadge />`
+  e permite revisar itens ambíguos no filtro **A revisar** antes de confirmar; o servidor reaplica as
+  mesmas regras por tipo (`INCOME`, `EXPENSE`, `REFUND`, `TRANSFER`) e persiste apenas contadores
+  numéricos agregados em `ImportBatch.metadata.scopeSummary`.
 
 ### 6.12 Reconhecimento multi-instituição
 
@@ -595,20 +661,30 @@ O campo `paymentMethod` é inferido por tipo de documento e descrição:
 ### 7.1 Conceito
 
 Despesas de trabalho saem do seu bolso e depois são ressarcidas pela empresa. O módulo separa esse
-dinheiro do seu patrimônio pessoal.
+dinheiro do seu patrimônio pessoal usando o escopo unificado **Pessoal x Profissional**: somente
+`EXPENSE` `PROFESSIONAL` entra em *Despesas de trabalho*; `INCOME` `PROFESSIONAL` representa receita
+profissional/reembolso corporativo (nunca despesa pendente) e é priorizada como candidata a vínculo.
 
 ### 7.2 Cofre blindado
 
 O **cofre** é um saldo separado que só recebe valores de reembolso confirmados. Ele não entra no fluxo
-de caixa pessoal até você decidir usá-lo.
+de caixa pessoal até você decidir usá-lo. O crédito é revertido atomicamente quando uma despesa
+profissional já recebida é reclassificada como pessoal: `max(0, saldo - valor)`, sem permitir saldo
+negativo inconsistente.
 
 ### 7.3 Fluxo
 
-1. Marque a despesa como reembolsável (manual ou automaticamente).
-2. O lançamento entra como **Pendente**.
-3. Ao receber o valor, clique em **Confirmar recebimento**.
-4. O valor é creditado no cofre e o status muda para **Recebido**.
-5. Se a empresa recusar, marque como **Rejeitado**.
+1. Marque a despesa como **Profissional** (manual ou automaticamente) — ela entra como **Pendente**.
+2. Ao receber o valor, clique em **Confirmar recebimento** (ou vincule um crédito do empregador em
+   **Vincular Reembolso Recebido**; créditos `INCOME` `PROFESSIONAL` não `PAYROLL` aparecem primeiro e
+   com o selo *Candidata a reembolso corporativo*).
+3. O valor é creditado no cofre e o status muda para **Recebido**.
+4. Se a empresa recusar, marque como **Rejeitado**.
+5. Para reclassificar uma despesa **Recebida** como **Pessoal**, confirme **“Estornar do cofre de
+   reembolsos?”**: o PATCH exige `confirmReversePocket: true`, estorna o valor do cofre dentro de uma
+   transação atômica, limpa `isReimbursable`/status de reembolso, registra auditoria e revalida os
+   painéis. O mesmo vale para a ação em lote **Marcar como: Pessoal** na barra flutuante de
+   `/transacoes` (`PATCH /api/transactions/bulk-scope`, com estorno somado `max(0, saldo - total)`).
 
 ### 7.4 Ajuste manual do cofre
 
@@ -1003,11 +1079,15 @@ filtros de período superiores.
 ### 19.2 Tabela e ações
 
 - A tabela lista data, estabelecimento, categoria, forma de pagamento, flag **Profissional** (clique
-  para reclassificar como **Pessoal**), status do reembolso com botão **Confirmar recebimento** e
-  valor.
+  para reclassificar como **Pessoal**; se a despesa já estiver **Recebida**, o app pede confirmação e
+  estorna o valor do cofre atomicamente — `max(0, saldo - valor)` — sem duplo estorno), status do
+  reembolso com botão **Confirmar recebimento** e valor. Somente `EXPENSE` `PROFESSIONAL` aparece nesta
+  tabela; uma receita `INCOME` `PROFESSIONAL` não entra em *Despesas de trabalho*, mas aparece como
+  candidata a vínculo.
 - **Confirmar recebimento** marca a despesa como recebida e credita o valor no cofre blindado.
 - **Vincular Reembolso Recebido** abre um diálogo para escolher um crédito do empregador identificado
-  no extrato (Pix/TED que não seja folha de pagamento) e uma ou mais despesas pendentes cujo total não
+  no extrato (Pix/TED que não seja folha de pagamento; créditos `INCOME` `PROFESSIONAL` são priorizados
+  e exibem o selo *Candidata a reembolso corporativo*) e uma ou mais despesas pendentes cujo total não
   exceda o crédito disponível; ao confirmar, as despesas recebem baixa e o valor é creditado no cofre.
 - **Exportar Relatório de Reembolso (CSV/PDF)** gera um relatório **anonimizado** (sem nome, e-mail,
   CPF, conta ou identificadores pessoais) para prestação de contas na empresa: baixe o CSV ou gere a

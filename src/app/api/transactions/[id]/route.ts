@@ -1,12 +1,14 @@
 import { apiError, clientIpHash, guardRequest, json, readJson, requireApiUser } from "@/lib/api";
 import { normalizeMerchantKey } from "@/lib/categorizer";
+import { needsPocketReversal } from "@/lib/finance/scope";
 import { rebuildMonthlySnapshots } from "@/lib/monthly-snapshots";
 import {
   addAuditLog,
   deleteTransaction,
   findCardStatementMatchForTransaction,
   getCategories,
-  getTransactions,
+  getRefundPocket,
+  getTransactionById,
   updateTransaction,
   upsertMerchantRule,
 } from "@/lib/repository";
@@ -29,9 +31,16 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
   const parsed = transactionUpdateSchema.safeParse(body);
   if (!parsed.success) return apiError(firstError(parsed.error), 422, "VALIDATION_ERROR");
 
-  const { memorizeRule, ...updates } = parsed.data;
+  const {
+    memorizeRule,
+    memorizeScopeRule,
+    confirmReversePocket,
+    ...updates
+  } = parsed.data;
   const categories =
-    updates.categoryId || memorizeRule ? await getCategories(auth.user.id) : [];
+    updates.categoryId || memorizeRule || memorizeScopeRule
+      ? await getCategories(auth.user.id)
+      : [];
 
   if (updates.categoryId) {
     if (!categories.some((c) => c.id === updates.categoryId)) {
@@ -39,10 +48,24 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
     }
   }
 
-  const existing = await getTransactions(auth.user.id, { limit: 1000 });
-  const existingTx = existing.find((t) => t.id === id);
+  const existingTx = await getTransactionById(auth.user.id, id);
   if (!existingTx) {
     return apiError("Lançamento não encontrado.", 404, "NOT_FOUND");
+  }
+
+  // Estorno atômico do cofre: sair de Profissional RECEIVED exige confirmação
+  // explícita no payload (`confirmReversePocket: true`).
+  const reversalNeeded = needsPocketReversal(existingTx, {
+    type: updates.type,
+    scope: updates.scope,
+    isReimbursable: updates.isReimbursable,
+  });
+  if (reversalNeeded && confirmReversePocket !== true) {
+    return apiError(
+      "Confirme a reversão do valor no cofre de reembolsos antes de alterar o escopo.",
+      409,
+      "CONFIRM_REVERSE_POCKET_REQUIRED",
+    );
   }
 
   // Ação manual "Conciliar como pagamento de fatura" (PATCH { type: "TRANSFER" }):
@@ -53,33 +76,43 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
     if (match) matchedStatementId = match.statementId;
   }
 
-  const transaction = await updateTransaction(auth.user.id, id, {
-    ...updates,
-    ...(matchedStatementId ? { statementId: matchedStatementId } : {}),
-    ...(updates.type === "TRANSFER"
-      ? { isReimbursable: false, reimbursementStatus: "NONE" as const }
-      : {}),
-  });
+  const transaction = await updateTransaction(
+    auth.user.id,
+    id,
+    {
+      ...updates,
+      ...(matchedStatementId ? { statementId: matchedStatementId } : {}),
+      ...(updates.type === "TRANSFER"
+        ? { isReimbursable: false, reimbursementStatus: "NONE" as const }
+        : {}),
+    },
+    { reversePocket: confirmReversePocket === true },
+  );
 
   let ruleSaved = false;
-  if (transaction && memorizeRule) {
+  if (transaction && (memorizeRule || memorizeScopeRule)) {
     const category = categories.find((c) => c.id === transaction.categoryId);
     const merchantKey = normalizeMerchantKey(transaction.merchant || transaction.description);
     if (category && merchantKey.length >= 2) {
+      const reimbursable = memorizeScopeRule
+        ? transaction.scope === "PROFESSIONAL"
+        : Boolean(transaction.isReimbursable);
       await upsertMerchantRule(auth.user.id, {
         merchantKey,
         categorySlug: category.slug,
-        reimbursable: transaction.isReimbursable,
+        reimbursable,
       });
       ruleSaved = true;
     }
   }
 
-  if (updates.type !== undefined) {
+  if (updates.type !== undefined || reversalNeeded) {
     await rebuildMonthlySnapshots(auth.user.id).catch((error) => {
       console.warn("[transactions] snapshots", error);
     });
   }
+
+  const pocketBalance = await getRefundPocket(auth.user.id);
 
   await addAuditLog({
     userId: auth.user.id,
@@ -88,15 +121,26 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
     metadata: {
       id,
       categoryId: updates.categoryId ?? null,
+      scope: transaction?.scope ?? null,
+      isReimbursable: transaction?.isReimbursable ?? null,
+      reimbursementStatus: transaction?.reimbursementStatus ?? null,
       memorizeRule: Boolean(memorizeRule),
+      memorizeScopeRule: Boolean(memorizeScopeRule),
       ruleSaved,
       type: updates.type ?? null,
+      pocketReversed: reversalNeeded,
       statementId: matchedStatementId,
     },
   });
   revalidateFinancialPaths();
 
-  return json({ ok: true, transaction, ruleSaved });
+  return json({
+    ok: true,
+    transaction,
+    ruleSaved,
+    pocketReversed: reversalNeeded,
+    pocketBalance,
+  });
 }
 
 export async function DELETE(request: Request, context: { params: Promise<{ id: string }> }) {
@@ -107,8 +151,8 @@ export async function DELETE(request: Request, context: { params: Promise<{ id: 
   if (auth.response) return auth.response;
 
   const { id } = await context.params;
-  const existing = await getTransactions(auth.user.id, { limit: 1000 });
-  if (!existing.some((t) => t.id === id)) {
+  const existing = await getTransactionById(auth.user.id, id);
+  if (!existing) {
     return apiError("Lançamento não encontrado.", 404, "NOT_FOUND");
   }
 

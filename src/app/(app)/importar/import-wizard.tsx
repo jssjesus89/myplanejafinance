@@ -7,6 +7,7 @@ import { useSWRConfig } from "swr";
 import {
   ArrowRight,
   Banknote,
+  Briefcase,
   CalendarClock,
   CheckCircle2,
   CreditCard,
@@ -25,6 +26,7 @@ import {
   Sparkles,
   Trash2,
   UploadCloud,
+  User,
   Wallet,
   Wand2,
 } from "lucide-react";
@@ -33,20 +35,24 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input, Select } from "@/components/ui/input";
-import { Switch } from "@/components/ui/switch";
 import { ApiError, postJson } from "@/lib/client";
 import { detectHolderName, mergeFindings, sanitizeDescription, type RedactionFinding } from "@/lib/sanitizer";
-import { categorize, normalizeMerchantKey } from "@/lib/categorizer";
+import { categorize, inferScopeWithReason, normalizeMerchantKey } from "@/lib/categorizer";
 import { parseDocument } from "@/lib/import/document";
 import { detectReconciliation } from "@/lib/import/reconcile";
 import { extractInstallment } from "@/lib/import/parse";
 import { countPayslipPII } from "@/lib/import/payslip";
-import { inferPaymentMethod } from "@/lib/finance/payment-method";
+import { inferPaymentMethod, normalizePaymentMethod } from "@/lib/finance/payment-method";
 import { summarizePayslipItems } from "@/lib/finance/payslip";
 import type { DocumentMetadata } from "@/lib/import/types";
 import { useI18n } from "@/lib/i18n/provider";
 import type { MessageKey } from "@/lib/i18n";
 import { AmountValue, MoneyColorLegend } from "@/components/ui/amount-value";
+import {
+  ScopeReasonBadge,
+  ScopeToggle,
+  scopeLabelKey,
+} from "@/components/transaction-scope";
 import type {
   Category,
   Debt,
@@ -56,9 +62,11 @@ import type {
   PaymentMethod,
   ReconciliationKind,
   SanitizedRow,
+  ScopeReason,
+  TransactionScope,
   TransactionType,
 } from "@/lib/types";
-import { cn } from "@/lib/utils";
+import { cn, normalizeText } from "@/lib/utils";
 import { PayslipPreview } from "./payslip-preview";
 
 type Rule = { merchantKey: string; categorySlug: string; isReimbursable: boolean; hits: number };
@@ -71,6 +79,13 @@ type ImportResult = {
   reconciled: number;
   contractsSaved?: number;
   rulesLearned: number;
+  scopeSummary?: {
+    personalCount?: number;
+    professionalCount?: number;
+    personalExpenseTotal?: number;
+    professionalExpenseTotal?: number;
+    professionalIncomeTotal?: number;
+  };
   message: string;
   errors?: string[];
   sync?: {
@@ -142,6 +157,52 @@ function metadataPayload(metadata: DocumentMetadata) {
   return rest;
 }
 
+const AMBIGUOUS_SCOPE_EXPENSE_SLUGS = new Set([
+  "deslocamento-uber",
+  "combustivel",
+  "refeicao",
+  "viagens-hospedagem",
+]);
+const AMBIGUOUS_SCOPE_EXPENSE_PATTERN =
+  /\b(uber|99|99app|taxi|cabify|indriver|posto|combustivel|gasolina|etanol|diesel|restaurante|refeicao|delivery|hotel|pousada|viagem|passagem|aereo|voo|pedagio|estacionamento)\b/;
+
+function rowScope(row: SanitizedRow): TransactionScope {
+  if (row.type === "TRANSFER") return "PERSONAL";
+  if (row.scope) return row.scope;
+  if (row.type === "EXPENSE" && row.isReimbursable) return "PROFESSIONAL";
+  return "PERSONAL";
+}
+
+function withRowScope(
+  row: SanitizedRow,
+  scope: TransactionScope,
+  reason: ScopeReason,
+): SanitizedRow {
+  return {
+    ...row,
+    scope: row.type === "TRANSFER" ? "PERSONAL" : scope,
+    scopeReason: reason,
+    isReimbursable: row.type === "EXPENSE" && scope === "PROFESSIONAL",
+  };
+}
+
+/**
+ * Itens potencialmente ambíguos para o filtro "A revisar": mobilidade/apps,
+ * combustível, refeição, viagem/hotel (sem regra memorizada/manual) ou
+ * créditos Pix/TED não PAYROLL sem regra memorizada.
+ */
+function needsScopeReview(row: SanitizedRow): boolean {
+  if (row.type === "TRANSFER") return false;
+  if (row.scopeReason === "merchant_rule" || row.scopeReason === "manual") return false;
+  if (row.type === "INCOME") {
+    const method = normalizePaymentMethod(row.paymentMethod);
+    if (method === "PAYROLL") return false;
+    return method === "PIX" || method === "TED_DOC";
+  }
+  if (AMBIGUOUS_SCOPE_EXPENSE_SLUGS.has(row.categorySlug ?? "")) return true;
+  return AMBIGUOUS_SCOPE_EXPENSE_PATTERN.test(normalizeText(row.description ?? ""));
+}
+
 export function ImportWizard({
   categories,
   merchantRules,
@@ -198,6 +259,20 @@ export function ImportWizard({
     "idle",
   );
   const [ruleSaveError, setRuleSaveError] = React.useState<string | null>(null);
+  const [rowFilter, setRowFilter] = React.useState<"ALL" | "PERSONAL" | "PROFESSIONAL" | "REVIEW">(
+    "ALL",
+  );
+  const [scopeEditNotice, setScopeEditNotice] = React.useState<{
+    index: number;
+    description: string;
+    merchantKey: string;
+    scope: TransactionScope;
+  } | null>(null);
+  const [scopeRuleSaveState, setScopeRuleSaveState] = React.useState<
+    "idle" | "saving" | "saved" | "error"
+  >("idle");
+  const [scopeRuleSaveError, setScopeRuleSaveError] = React.useState<string | null>(null);
+  const [linkableOpportunity, setLinkableOpportunity] = React.useState(false);
 
   const reset = () => {
     setFileInfo(null);
@@ -219,12 +294,25 @@ export function ImportWizard({
     setCategoryEditNotice(null);
     setRuleSaveState("idle");
     setRuleSaveError(null);
+    setRowFilter("ALL");
+    setScopeEditNotice(null);
+    setScopeRuleSaveState("idle");
+    setScopeRuleSaveError(null);
+    setLinkableOpportunity(false);
     if (inputRef.current) inputRef.current.value = "";
   };
 
   const processFile = async (file: File, sheetSelection?: string[]) => {
     setError(null);
     setResult(null);
+    setLinkableOpportunity(false);
+    setRowFilter("ALL");
+    setScopeEditNotice(null);
+    setScopeRuleSaveState("idle");
+    setScopeRuleSaveError(null);
+    setCategoryEditNotice(null);
+    setRuleSaveState("idle");
+    setRuleSaveError(null);
     setParsing(true);
     setFileInfo({ name: file.name, size: file.size });
     setPendingFile(file);
@@ -333,6 +421,29 @@ export function ImportWizard({
                   source: parsed.source,
                 }));
 
+          // Escopo unificado no navegador: mesma inferência determinística do
+          // servidor (MerchantRule > viagem/mobilidade > categoria > pessoal).
+          const merchantKey = normalizeMerchantKey(redaction.text);
+          const compatibleRules = merchantRules.filter((rule) => {
+            const ruleCategory = categories.find((item) => item.slug === rule.categorySlug);
+            if (!ruleCategory) return false;
+            return type === "INCOME"
+              ? ruleCategory.kind === "INCOME"
+              : ruleCategory.kind !== "INCOME";
+          });
+          const scopeInference = inferScopeWithReason({
+            type,
+            description: redaction.text,
+            merchant: merchantKey,
+            categorySlug,
+            paymentMethod,
+            merchantRules: compatibleRules,
+          });
+          const scope: TransactionScope =
+            type === "TRANSFER" || isPayslipDoc ? "PERSONAL" : scopeInference.scope;
+          const scopeReason: ScopeReason =
+            type === "TRANSFER" || isPayslipDoc ? "category_default" : scopeInference.reason;
+
           output.push({
             date: raw.date,
             description: redaction.text,
@@ -342,8 +453,9 @@ export function ImportWizard({
             installmentTotal: installment.total,
             categorySlug,
             categoryName,
-            isReimbursable:
-              type === "EXPENSE" && !isPayslipDoc ? categorization.isReimbursable : false,
+            isReimbursable: type === "EXPENSE" && scope === "PROFESSIONAL",
+            scope,
+            scopeReason,
             source: parsed.source,
             paymentMethod,
             reconciliationKind: (reconciliation?.kind ?? null) as ReconciliationKind | null,
@@ -449,12 +561,74 @@ export function ImportWizard({
       await postJson("/api/merchant-rules", {
         merchantKey: categoryEditNotice.merchantKey,
         categorySlug: row.categorySlug,
-        reimbursable: Boolean(row.isReimbursable),
+        reimbursable: rowScope(row) === "PROFESSIONAL",
       });
       setRuleSaveState("saved");
     } catch (err) {
       setRuleSaveState("error");
       setRuleSaveError(
+        err instanceof ApiError ? err.message : t("toast.memorizeError"),
+      );
+    }
+  };
+
+  const changeRowScope = (index: number, nextScope: TransactionScope) => {
+    const row = rows[index];
+    if (!row || row.type === "TRANSFER") return;
+    if (rowScope(row) === nextScope) return;
+    const updated = withRowScope(row, nextScope, "manual");
+    updateRow(index, {
+      scope: updated.scope,
+      scopeReason: updated.scopeReason,
+      isReimbursable: updated.isReimbursable,
+    });
+    setScopeEditNotice({
+      index,
+      description: row.description,
+      merchantKey: normalizeMerchantKey(row.description),
+      scope: nextScope,
+    });
+    setScopeRuleSaveState("idle");
+    setScopeRuleSaveError(null);
+  };
+
+  const applyScopeToSame = () => {
+    if (!scopeEditNotice) return;
+    const row = rows[scopeEditNotice.index];
+    if (!row || row.type === "TRANSFER") return;
+    const targetScope = scopeEditNotice.scope;
+    const targetType = row.type;
+    setRows((list) =>
+      list.map((item, index) =>
+        index !== scopeEditNotice.index &&
+        item.type === targetType &&
+        normalizeMerchantKey(item.description) === scopeEditNotice.merchantKey
+          ? withRowScope(item, targetScope, "manual")
+          : item,
+      ),
+    );
+  };
+
+  const memorizeScopeFromImport = async () => {
+    if (!scopeEditNotice) return;
+    const row = rows[scopeEditNotice.index];
+    if (!row?.categorySlug || scopeEditNotice.merchantKey.length < 2) {
+      setScopeRuleSaveState("error");
+      setScopeRuleSaveError(t("import.errRuleMerchant"));
+      return;
+    }
+    setScopeRuleSaveState("saving");
+    setScopeRuleSaveError(null);
+    try {
+      await postJson("/api/merchant-rules", {
+        merchantKey: scopeEditNotice.merchantKey,
+        categorySlug: row.categorySlug,
+        reimbursable: scopeEditNotice.scope === "PROFESSIONAL",
+      });
+      setScopeRuleSaveState("saved");
+    } catch (err) {
+      setScopeRuleSaveState("error");
+      setScopeRuleSaveError(
         err instanceof ApiError ? err.message : t("toast.memorizeError"),
       );
     }
@@ -478,10 +652,27 @@ export function ImportWizard({
     );
   };
 
-  const applyBatchReimbursable = (value: boolean) => {
-    setRows((list) =>
-      list.map((row) => (row.type === "EXPENSE" ? { ...row, isReimbursable: value } : row)),
+  const applyBatchScope = (scope: TransactionScope) => {
+    const visibleIndices = new Set(
+      rows
+        .map((row, index) => ({ row, index }))
+        .filter(({ row }) => {
+          if (rowFilter === "ALL") return true;
+          if (rowFilter === "REVIEW") return needsScopeReview(row);
+          if (row.type === "TRANSFER") return false;
+          return rowScope(row) === rowFilter;
+        })
+        .map((item) => item.index),
     );
+    setRows((list) =>
+      list.map((row, index) =>
+        visibleIndices.has(index) && row.type !== "TRANSFER"
+          ? withRowScope(row, scope, "manual")
+          : row,
+      ),
+    );
+    setScopeRuleSaveState("idle");
+    setScopeRuleSaveError(null);
   };
 
   const submit = async () => {
@@ -503,19 +694,23 @@ export function ImportWizard({
       source,
       documentType,
       metadata: metadata ? metadataPayload(metadata) : undefined,
-      rows: rows.map((row) => ({
-        date: row.date,
-        description: row.description,
-        amount: row.amount,
-        type: row.type ?? "EXPENSE",
-        installmentCurrent: row.installmentCurrent ?? null,
-        installmentTotal: row.installmentTotal ?? null,
-        categorySlug: row.categorySlug,
-        isReimbursable: row.isReimbursable,
-        paymentMethod: row.paymentMethod ?? undefined,
-        reconciliationKind: row.reconciliationKind ?? null,
-        source,
-      })),
+      rows: rows.map((row) => {
+        const scope = row.type === "TRANSFER" ? "PERSONAL" : rowScope(row);
+        return {
+          date: row.date,
+          description: row.description,
+          amount: row.amount,
+          type: row.type ?? "EXPENSE",
+          installmentCurrent: row.installmentCurrent ?? null,
+          installmentTotal: row.installmentTotal ?? null,
+          categorySlug: row.categorySlug,
+          scope,
+          isReimbursable: row.type === "EXPENSE" && scope === "PROFESSIONAL",
+          paymentMethod: row.paymentMethod ?? undefined,
+          reconciliationKind: row.reconciliationKind ?? null,
+          source,
+        };
+      }),
     };
 
     if (contract.mode !== "NONE" && financing) {
@@ -539,12 +734,29 @@ export function ImportWizard({
       ];
     }
 
+    // Atalho pós-importação: créditos INCOME PROFISSIONAL não PAYROLL +
+    // despesas PROFISSIONAL (criadas como PENDING) => vincular em view=work.
+    const hasProfessionalCredit = rows.some(
+      (row) =>
+        row.type === "INCOME" &&
+        rowScope(row) === "PROFESSIONAL" &&
+        normalizePaymentMethod(row.paymentMethod) !== "PAYROLL",
+    );
+    const hasProfessionalExpense = rows.some(
+      (row) => row.type === "EXPENSE" && rowScope(row) === "PROFESSIONAL",
+    );
+
     try {
       const data = await postJson<ImportResult>("/api/import", payload);
       setResult(data);
+      setLinkableOpportunity(
+        data.imported > 0 && hasProfessionalCredit && hasProfessionalExpense,
+      );
       setRows([]);
       setFutureRows([]);
       setMetadata(null);
+      setScopeEditNotice(null);
+      setCategoryEditNotice(null);
       // Limpa o cache SWR e o cache de RSC para o Dashboard refletir na hora.
       await mutateSWR(() => true, undefined, { revalidate: false });
       router.prefetch("/dashboard");
@@ -558,9 +770,57 @@ export function ImportWizard({
 
   const DocumentIcon = DOCUMENT_ICONS[documentType];
   const piiTotal = findings.reduce((acc, finding) => acc + finding.count, 0);
-  const reimbursableCount = rows.filter((row) => row.isReimbursable).length;
+  const reimbursableCount = rows.filter(
+    (row) => row.type === "EXPENSE" && rowScope(row) === "PROFESSIONAL",
+  ).length;
   const reconciledCount = rows.filter((row) => row.reconciliationKind).length;
   const total = rows.reduce((acc, row) => acc + row.amount, 0);
+
+  const visibleRows = React.useMemo(
+    () =>
+      rows
+        .map((row, index) => ({ row, index }))
+        .filter(({ row }) => {
+          if (rowFilter === "ALL") return true;
+          if (rowFilter === "REVIEW") return needsScopeReview(row);
+          if (row.type === "TRANSFER") return false;
+          return rowScope(row) === rowFilter;
+        }),
+    [rows, rowFilter],
+  );
+
+  const batchScopeEligible = visibleRows.some(({ row }) => row.type !== "TRANSFER");
+
+  const liveScopeSummary = React.useMemo(() => {
+    let incomePersonal = 0;
+    let incomeProfessional = 0;
+    let expensePersonal = 0;
+    let expenseProfessional = 0;
+    for (const row of rows) {
+      if (row.type === "TRANSFER") continue;
+      const scope = rowScope(row);
+      if (row.type === "INCOME") {
+        if (scope === "PROFESSIONAL") incomeProfessional += row.amount;
+        else incomePersonal += row.amount;
+      } else if (row.type === "EXPENSE") {
+        if (scope === "PROFESSIONAL") expenseProfessional += row.amount;
+        else expensePersonal += row.amount;
+      }
+    }
+    return { incomePersonal, incomeProfessional, expensePersonal, expenseProfessional };
+  }, [rows]);
+
+  const sameScopeCount = React.useMemo(() => {
+    if (!scopeEditNotice) return 0;
+    const base = rows[scopeEditNotice.index];
+    if (!base || base.type === "TRANSFER") return 0;
+    return rows.filter(
+      (item, index) =>
+        index !== scopeEditNotice.index &&
+        item.type === base.type &&
+        normalizeMerchantKey(item.description) === scopeEditNotice.merchantKey,
+    ).length;
+  }, [rows, scopeEditNotice]);
 
   return (
     <div className="space-y-6">
@@ -764,6 +1024,24 @@ export function ImportWizard({
                     {t("import.contractsSaved", { count: result.contractsSaved ?? 0 })}
                   </li>
                 </ul>
+                {linkableOpportunity ? (
+                  <div
+                    className="mt-3 rounded-xl border border-indigo-500/30 bg-indigo-500/5 p-3"
+                    data-testid="import-link-reimbursements-card"
+                  >
+                    <p className="text-[11px] font-semibold text-indigo-800 dark:text-indigo-200">
+                      {t("scope.import.postImportTitle")}
+                    </p>
+                    <p className="mt-0.5 text-[10px] text-muted-foreground">
+                      {t("scope.import.linkReceivedHint")}
+                    </p>
+                    <Button asChild size="sm" className="mt-2">
+                      <Link href="/dashboard?view=work" data-testid="import-link-reimbursements">
+                        {t("scope.import.linkReceived")}
+                      </Link>
+                    </Button>
+                  </div>
+                ) : null}
               </div>
             </div>
             <div className="flex flex-wrap gap-2">
@@ -910,6 +1188,69 @@ export function ImportWizard({
             </Card>
           </div>
 
+          <Card data-testid="import-scope-summary">
+            <CardHeader className="pb-2">
+              <CardTitle className="flex items-center gap-2 text-base">
+                <Briefcase className="size-4 text-primary" /> {t("scope.summary.liveTitle")}
+              </CardTitle>
+              <CardDescription>{t("scope.summary.liveHint")}</CardDescription>
+            </CardHeader>
+            <CardContent className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+              <div
+                className="rounded-xl border bg-muted/20 p-3"
+                data-testid="import-summary-income-personal"
+              >
+                <p className="text-[10px] uppercase tracking-wider text-muted-foreground">
+                  {t("scope.summary.incomePersonal")}
+                </p>
+                <AmountValue
+                  value={liveScopeSummary.incomePersonal}
+                  transactionType="INCOME"
+                  className="mt-1 text-lg"
+                />
+              </div>
+              <div
+                className="rounded-xl border bg-muted/20 p-3"
+                data-testid="import-summary-income-professional"
+              >
+                <p className="text-[10px] uppercase tracking-wider text-muted-foreground">
+                  {t("scope.summary.incomeProfessional")}
+                </p>
+                <AmountValue
+                  value={liveScopeSummary.incomeProfessional}
+                  transactionType="INCOME"
+                  className="mt-1 text-lg"
+                />
+              </div>
+              <div
+                className="rounded-xl border bg-muted/20 p-3"
+                data-testid="import-summary-expense-personal"
+              >
+                <p className="text-[10px] uppercase tracking-wider text-muted-foreground">
+                  {t("scope.summary.expensePersonal")}
+                </p>
+                <AmountValue
+                  value={liveScopeSummary.expensePersonal}
+                  transactionType="EXPENSE"
+                  className="mt-1 text-lg"
+                />
+              </div>
+              <div
+                className="rounded-xl border bg-muted/20 p-3"
+                data-testid="import-summary-expense-professional"
+              >
+                <p className="text-[10px] uppercase tracking-wider text-muted-foreground">
+                  {t("scope.summary.expenseProfessional")}
+                </p>
+                <AmountValue
+                  value={liveScopeSummary.expenseProfessional}
+                  transactionType="EXPENSE"
+                  className="mt-1 text-lg"
+                />
+              </div>
+            </CardContent>
+          </Card>
+
           <div className="flex items-start gap-3 rounded-2xl border border-emerald-500/30 bg-emerald-500/5 p-4">
             <ShieldCheck className="mt-0.5 size-5 shrink-0 text-emerald-600 dark:text-emerald-400" />
             <div>
@@ -978,12 +1319,37 @@ export function ImportWizard({
               <Button variant="outline" onClick={applyBatchCategory} disabled={!batchCategory}>
                 {t("import.batchApplyCategory")}
               </Button>
-              <Button variant="outline" onClick={() => applyBatchReimbursable(true)}>
-                {t("import.batchMarkReimbursable")}
-              </Button>
-              <Button variant="ghost" onClick={() => applyBatchReimbursable(false)}>
-                {t("import.batchUnmark")}
-              </Button>
+              <div className="flex w-full flex-wrap items-center gap-2 border-t border-border/60 pt-2">
+                <span className="text-[11px] font-medium">{t("scope.import.batchScopeLabel")}:</span>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="h-8 gap-1 text-[11px] text-slate-700 dark:text-slate-200"
+                  onClick={() => applyBatchScope("PERSONAL")}
+                  disabled={!batchScopeEligible}
+                  data-testid="import-batch-scope-personal"
+                >
+                  <User className="size-3.5" /> {t("scope.personal")}
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="h-8 gap-1 text-[11px] text-indigo-700 dark:text-indigo-200"
+                  onClick={() => applyBatchScope("PROFESSIONAL")}
+                  disabled={!batchScopeEligible}
+                  data-testid="import-batch-scope-professional"
+                >
+                  <Briefcase className="size-3.5" /> {t("scope.professional")}
+                </Button>
+                <span
+                  className="text-[10px] text-muted-foreground"
+                  data-testid="import-batch-filtered-count"
+                >
+                  {t("scope.import.filteredCount", { count: visibleRows.length })}
+                </span>
+              </div>
             </CardContent>
           </Card>
 
@@ -1070,9 +1436,64 @@ export function ImportWizard({
               </Badge>
             </CardHeader>
             <CardContent>
+              <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                <div
+                  role="group"
+                  aria-label={t("scope.filter.groupAria")}
+                  data-testid="import-scope-filter"
+                  className="inline-flex flex-wrap items-center gap-0.5 rounded-full border bg-muted/30 p-0.5"
+                >
+                  {(["ALL", "PERSONAL", "PROFESSIONAL", "REVIEW"] as const).map((option) => {
+                    const active = rowFilter === option;
+                    const label =
+                      option === "ALL"
+                        ? t("scope.filter.all")
+                        : option === "PERSONAL"
+                          ? t("scope.filter.personal")
+                          : option === "PROFESSIONAL"
+                            ? t("scope.filter.professional")
+                            : t("scope.filter.review");
+                    return (
+                      <button
+                        key={option}
+                        type="button"
+                        data-testid={`import-filter-${option.toLowerCase()}`}
+                        aria-pressed={active}
+                        onClick={() => setRowFilter(option)}
+                        className={cn(
+                          "rounded-full px-2.5 py-1 text-[11px] font-medium transition",
+                          active
+                            ? option === "PROFESSIONAL"
+                              ? "bg-indigo-50 text-indigo-700 shadow-sm dark:bg-indigo-950/60 dark:text-indigo-200"
+                              : option === "REVIEW"
+                                ? "bg-amber-500/15 text-amber-700 shadow-sm dark:text-amber-300"
+                                : "bg-slate-100 text-slate-700 shadow-sm dark:bg-slate-800 dark:text-slate-100"
+                            : "text-muted-foreground hover:text-foreground",
+                        )}
+                      >
+                        {label}
+                      </button>
+                    );
+                  })}
+                </div>
+                <span
+                  className="text-[10px] text-muted-foreground"
+                  data-testid="import-filtered-count"
+                >
+                  {t("scope.import.filteredCount", { count: visibleRows.length })}
+                </span>
+              </div>
+              {rowFilter === "REVIEW" ? (
+                <p
+                  className="mb-2 text-[10px] text-muted-foreground"
+                  data-testid="import-review-hint"
+                >
+                  {t("scope.filter.reviewHint")}
+                </p>
+              ) : null}
               <MoneyColorLegend className="mb-2" testId="import-money-legend" />
               <div className="scroll-thin max-h-[460px] overflow-auto rounded-xl border">
-                <table className="w-full min-w-[900px] text-left text-xs">
+                <table className="w-full min-w-[980px] text-left text-xs">
                   <thead className="sticky top-0 bg-muted/90 backdrop-blur">
                     <tr className="text-[10px] uppercase tracking-wider text-muted-foreground">
                       <th className="px-3 py-2.5 font-medium">{t("common.date")}</th>
@@ -1080,18 +1501,19 @@ export function ImportWizard({
                       <th className="px-3 py-2.5 font-medium">{t("common.type")}</th>
                       <th className="px-3 py-2.5 font-medium">{t("common.category")}</th>
                       <th className="px-3 py-2.5 text-right font-medium">{t("common.value")}</th>
-                      <th className="px-3 py-2.5 font-medium">{t("import.reimbShort")}</th>
+                      <th className="px-3 py-2.5 font-medium">{t("scope.label")}</th>
                     </tr>
                   </thead>
                   <tbody>
-                    {rows.map((row, index) => {
+                    {visibleRows.map(({ row, index }) => {
                       const rowCategories = categories.filter((category) =>
                         row.type === "INCOME"
                           ? category.kind === "INCOME"
                           : category.kind !== "INCOME",
                       );
+                      const scope = rowScope(row);
                       return (
-                      <tr key={`${row.date}-${index}`} className="border-t">
+                      <tr key={`${row.date}-${index}`} className="border-t" data-testid={`import-row-${index}`}>
                         <td className="whitespace-nowrap px-3 py-2.5 text-muted-foreground">{row.date}</td>
                         <td className="max-w-[300px] px-3 py-2.5">
                           <p className="truncate font-medium">{row.description}</p>
@@ -1154,19 +1576,107 @@ export function ImportWizard({
                           />
                         </td>
                         <td className="px-3 py-2.5">
-                          <Switch
-                            checked={row.isReimbursable}
-                            onCheckedChange={(checked) => updateRow(index, { isReimbursable: checked })}
-                            label={t("transactions.field.reimbursable")}
-                            disabled={row.type !== "EXPENSE"}
-                          />
+                          {row.type === "TRANSFER" ? (
+                            <ScopeToggle
+                              value="PERSONAL"
+                              type="TRANSFER"
+                              onChange={() => {}}
+                              disabled
+                              size="sm"
+                              description={row.description}
+                              testId={`import-scope-${index}`}
+                            />
+                          ) : (
+                            <div className="flex flex-col items-start gap-1">
+                              <ScopeToggle
+                                value={scope}
+                                type={row.type}
+                                onChange={(next) => changeRowScope(index, next)}
+                                size="sm"
+                                description={row.description}
+                                testId={`import-scope-${index}`}
+                              />
+                              <ScopeReasonBadge
+                                reason={row.scopeReason ?? "category_default"}
+                                testId={`import-scope-reason-${index}`}
+                              />
+                            </div>
+                          )}
                         </td>
                       </tr>
                       );
                     })}
+                    {visibleRows.length === 0 ? (
+                      <tr>
+                        <td
+                          colSpan={6}
+                          className="px-3 py-8 text-center text-xs text-muted-foreground"
+                          data-testid="import-empty-filtered"
+                        >
+                          {t("scope.import.emptyFiltered")}
+                        </td>
+                      </tr>
+                    ) : null}
                   </tbody>
                 </table>
               </div>
+
+              {scopeEditNotice && rows[scopeEditNotice.index] ? (
+                <div
+                  className="mt-3 flex flex-col gap-2 rounded-xl border border-indigo-500/30 bg-indigo-500/5 p-3 sm:flex-row sm:items-center sm:justify-between"
+                  data-testid="import-scope-notice"
+                >
+                  <div>
+                    <p className="text-[11px] font-medium">
+                      {t("scope.import.scopeChanged", {
+                        description: scopeEditNotice.description,
+                        scope: t(scopeLabelKey(scopeEditNotice.scope)),
+                      })}
+                    </p>
+                    <p className="text-[10px] text-muted-foreground">
+                      {t("scope.import.scopeChangedHint")}
+                    </p>
+                    {scopeRuleSaveError ? (
+                      <p className="mt-1 text-[10px] text-red-600 dark:text-red-400">
+                        {scopeRuleSaveError}
+                      </p>
+                    ) : null}
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      className="h-7 text-[10px]"
+                      onClick={applyScopeToSame}
+                      disabled={sameScopeCount === 0}
+                      data-testid="import-scope-apply-same"
+                    >
+                      {t("scope.toast.applySame", { count: sameScopeCount })}
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      className="h-7 gap-1 text-[10px]"
+                      onClick={() => void memorizeScopeFromImport()}
+                      disabled={
+                        scopeRuleSaveState === "saving" || scopeRuleSaveState === "saved"
+                      }
+                      data-testid="import-scope-memorize-rule"
+                    >
+                      {scopeRuleSaveState === "saving" ? (
+                        <Loader2 className="size-3 animate-spin" />
+                      ) : scopeRuleSaveState === "saved" ? (
+                        <CheckCircle2 className="size-3" />
+                      ) : null}
+                      {scopeRuleSaveState === "saved"
+                        ? t("toast.memorized")
+                        : t("scope.toast.memorize")}
+                    </Button>
+                  </div>
+                </div>
+              ) : null}
 
               {categoryEditNotice ? (
                 <div

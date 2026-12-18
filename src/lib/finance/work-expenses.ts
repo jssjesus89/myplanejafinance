@@ -8,6 +8,7 @@ import {
   inferPaymentMethod,
   normalizePaymentMethod,
 } from "@/lib/finance/payment-method";
+import { effectiveTransactionScope } from "@/lib/finance/scope";
 import type { PaymentMethod, Transaction } from "@/lib/types";
 import type { Locale } from "@/lib/i18n/config";
 import { categoryDisplayName, paymentMethodDisplayName } from "@/lib/i18n";
@@ -200,6 +201,8 @@ export function buildWorkExpensesSummary(
  * folha de pagamento (nem rubricas do holerite).
  */
 export function reimbursementCreditCandidates(transactions: Transaction[]): Transaction[] {
+  const isProfessional = (transaction: Transaction) =>
+    effectiveTransactionScope(transaction) === "PROFESSIONAL";
   return transactions
     .filter(
       (transaction) =>
@@ -207,7 +210,11 @@ export function reimbursementCreditCandidates(transactions: Transaction[]): Tran
         !transaction.payslipId &&
         normalizePaymentMethod(transaction.paymentMethod) !== "PAYROLL",
     )
-    .sort((a, b) => b.occurredAt.localeCompare(a.occurredAt));
+    .sort((a, b) => {
+      const scopeOrder = Number(isProfessional(b)) - Number(isProfessional(a));
+      if (scopeOrder !== 0) return scopeOrder;
+      return b.occurredAt.localeCompare(a.occurredAt);
+    });
 }
 
 /**

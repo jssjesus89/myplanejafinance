@@ -219,15 +219,24 @@ bulk actions.
 2. Choose the type: **Expense (Outflow)**, **Income (Inflow)**, **Refund / reimbursement received** or
    **Transfer**.
 3. Enter date, description, amount, optional merchant, category, payment method, installment (for
-   expenses), reimbursable flag and optional encrypted notes.
+   expenses), **Scope** (**Personal | Work** segmented control) and optional encrypted notes.
 4. The category list is filtered to match the type (income categories for inflows, expense categories
    for outflows/refunds/transfers). You can create a new category directly from the dialog.
-5. Amounts are validated as greater than zero. Nothing is shared with banks.
+5. **Scope behavior:** visible for Income, Expense and Refund; disabled with **N/A** for Transfer.
+   Contextual tooltips explain that for **Expense**, Personal goes into your budget while Work is
+   marked as reimbursable under Work expenses as Pending; for **Income**, Personal is salary/own income
+   while Work is a corporate refund/work income (the dialog suggests the **Corporate Refunds**
+   `reembolsos` category to link it to pending expenses); Refunds inherit the scope of the purchase.
+6. Amounts are validated as greater than zero. Nothing is shared with banks.
 
 ### 5.2 Editing and deleting
 
 Use the pencil or trash icons on each row. Deleting asks for confirmation and cannot be undone.
-The reimbursement badge can be confirmed as received directly from the table.
+The reimbursement badge can be confirmed as received directly from the table. If an edit changes a
+received **Work** expense to **Personal** (or changes its type), the app opens the **“Reverse from
+Refund Pocket?”** confirmation before saving: confirming reverses the amount atomically from the
+protected pocket (`max(0, balance - amount)`, never negative), clears `isReimbursable`/reimbursement
+status and records an audit log entry.
 
 ### 5.3 Categories
 
@@ -244,6 +253,37 @@ The **Categories** tab manages income and expense categories:
 
 Select multiple transactions with the checkboxes. The floating bar allows changing the category of
 all selected transactions at once and optionally memorizing merchant rules.
+
+### 5.5 Personal vs. Work scope (income and expenses)
+
+Scope is unified for **income (`INCOME`)** and **expenses (`EXPENSE`/`REFUND`)**, preserving the
+reimbursement flow (`view=work`), the protected `RefundPocket` and the `MerchantRule` override:
+
+| Type | Personal | Work |
+| --- | --- | --- |
+| **Expense (`EXPENSE`)** | Goes into the personal budget; not reimbursable; status `NONE`. | Reimbursable; status **Pending** (or preserves Received/Rejected); enters **Work expenses** (`/dashboard?view=work`) and reimbursement CSV/PDF reports. |
+| **Income (`INCOME`)** | Salary/own income; not reimbursable. | Work income / corporate refund; **never** a pending expense; prioritized as a candidate in **Link Received Reimbursement** (except `PAYROLL`). |
+| **Refund (`REFUND`)** | Inherits the personal scope without pending status. | Inherits the work scope without polluting the personal budget. |
+| **Transfer (`TRANSFER`)** | Locked neutral scope (**N/A**, disabled). | Locked neutral scope (**N/A**, disabled) — never distorts personal or corporate totals. |
+
+- **Transactions (`/transacoes`):** the **Scope** column provides the inline **Personal | Work** toggle
+  with optimistic update (`PATCH /api/transactions/[id]`). After toggling, the quick toast offers
+  **Memorize rule for this merchant** (`memorizeScopeRule: true`) and **Apply to matching entries (N)**
+  (`PATCH /api/transactions/bulk-scope`). Quick filters **All | Personal | Work** combine with type,
+  category, period and search, and a compact summary of the filtered list shows, with `AmountValue`:
+  **Personal Income**, **Work Income / Refunds**, **Personal Expenses** and **Work Expenses /
+  Reimbursable** (including pending work amounts).
+- **Bulk selection:** the floating bar keeps *Change category* and adds **Mark as: Personal | Work**
+  with the **Memorize rules for the merchants** checkbox. Selected Transfers are ignored; when a batch
+  contains a received work expense, the app asks for confirmation and reverses the pocket atomically
+  (`max(0, balance - totalReversed)`) before applying Personal scope. The same atomic reversal applies
+  to a single `PATCH /api/transactions/[id]`, which requires `confirmReversePocket: true` and returns
+  `409 CONFIRM_REVERSE_POCKET_REQUIRED` without it; all mutations record non-sensitive `AuditLog`
+  metadata and call `revalidateFinancialPaths()`.
+- **MerchantRule override:** memorizing scope writes `reimbursable: true` for Work and an explicit
+  `reimbursable: false` override for Personal, so a merchant marked Personal never turns Work again
+  through the automatic heuristic.
+- **Automatic rule:** see the single deterministic priority rule in section 6.11.
 
 ---
 
@@ -284,9 +324,22 @@ redactions were applied.
 
 1. Select the document type and file.
 2. Review the automatic suggestion and sanitized preview.
-3. Adjust categories, reimbursable flags and batch edits.
-4. Optionally save financing contracts identified in the document.
-5. Send only the sanitized payload to the server.
+3. Adjust categories and scope. The **Scope** column shows the `<ScopeToggle />` (Personal | Work)
+   together with the `<ScopeReasonBadge />` (*Memorized rule*, *Outside metro region*, *Rideshare /
+   apps*, *Category* or *Manual*), with `TRANSFER` locked as **N/A**. Changing a row scope opens a local
+   notice with **Apply to matching entries (N)** and **Memorize rule for this merchant**
+   (`POST /api/merchant-rules`); category changes keep **Apply to matching entries** and **Memorize for
+   this merchant**.
+4. Filter and batch-review above the table: chips **All | Personal | Work | Review needed** — *Review
+   needed* highlights ambiguous items (rideshare/apps, fuel, meals, travel/hotel or non-payroll Pix/TED
+   credits without a memorized rule) — and the selector **Set scope for filtered rows: Personal | Work**
+   applies the scope to the visible rows. The **Live summary** bar updates on every click with
+   `AmountValue` (Personal/Work Income and Personal/Work Expenses), and the privacy badge shows what was
+   removed.
+5. Confirm and send only the sanitized payload (with `scope` per row; no file name, PII or free text).
+   When there are non-payroll `INCOME` `PROFESSIONAL` credits and pending expenses, the final summary
+   shows the **Link Received Reimbursements** button → `/dashboard?view=work`.
+6. Optionally save financing contracts identified in the document.
 
 ### 6.6 What is removed
 
@@ -297,7 +350,10 @@ category, flags and aggregated numeric metadata are sent.
 ### 6.7 Aggregated metadata
 
 Bank, payslip, credit card, financing and other-expense metadata are extracted locally and sent
-only as numeric aggregates (balances, limits, totals, rates, CET, installments, FGTS, bases).
+only as numeric aggregates (balances, limits, totals, rates, CET, installments, FGTS, bases). The batch
+also stores `scopeSummary` with numeric counters/values only (`personalCount`, `professionalCount`,
+`personalExpenseTotal`, `professionalExpenseTotal`, `professionalIncomeTotal`), recomputed on the
+server; strict Zod schemas reject extra fields and PII/free text in `ImportBatch.metadata`.
 
 ### 6.8 Contracts and debts
 
@@ -318,8 +374,16 @@ transaction twice. It is independent of the interface language.
 
 ### 6.11 Automatic categorization and reimbursement
 
-Categories and merchant rules are learned from clean descriptions. Corporate reimbursement flags
-are inferred for work-related merchants (for example Uber and trips outside the metropolitan region).
+Categories and merchant rules are learned from clean descriptions. Scope and automatic reimbursement
+use the single deterministic rule `inferScopeWithReason` with this priority order:
+1. User `MerchantRule` — honors `reimbursable: true` and the explicit `reimbursable: false` override (a merchant marked Personal never turns Work again), with type isolation (outflow rules ignored for `INCOME` and vice versa); reason `merchant_rule`.
+2. Mobility/apps — Uber, 99, 99app, taxi, Cabify and InDrive (`deslocamento-uber` or description) → `PROFESSIONAL` with reason `rideshare_policy`, even inside the metropolitan region.
+3. Travel outside the RMSP — lodging, fuel, tolls, meals and travel services (hotel, inn, gas station, restaurant, ticket, airline, parking, etc.) outside the São Paulo Metropolitan Region → `PROFESSIONAL` with reason `travel_outside_rmsp`.
+4. Category (`INCOME`) — `reembolsos` category or compatible corporate credit (not `PAYROLL`) → `PROFESSIONAL` suggestion with reason `category_default` and `isReimbursable: false`.
+5. Fallback → `PERSONAL` (`category_default`).
+`TRANSFER` is always neutral (`PERSONAL`, `isReimbursable: false`); `REFUND` inherits the scope without pending status.
+The import server re-applies these per-type rules (`INCOME`, `EXPENSE`, `REFUND`, `TRANSFER`) row by
+row and stores only aggregated numeric counters in `ImportBatch.metadata.scopeSummary`.
 
 ### 6.12 Multi-institution recognition
 
@@ -349,21 +413,35 @@ auto debit, bank slip/boleto, TED/DOC, payroll, cash or other) and can be adjust
 
 ### 7.1 Concept
 
-Work expenses (`Profissional`) are separated from the personal budget. When receipt is confirmed, the
-amount goes into the protected refund pocket instead of being absorbed by the overdraft.
+Work expenses (`Work` scope / `PROFESSIONAL`) are separated from the personal budget using the unified
+**Personal vs. Work** scope: only `EXPENSE` `PROFESSIONAL` enters **Work expenses**; `INCOME`
+`PROFESSIONAL` represents work income / corporate refund (never a pending expense) and is prioritized
+as a linking candidate. When receipt is confirmed, the amount goes into the protected refund pocket
+instead of being absorbed by the overdraft.
 
 ### 7.2 Protected pocket
 
 The protected pocket balance is shown in **Refunds** (`/reembolsos`), on the Dashboard and in the Work
-expenses panel. It is separate from the checking account.
+expenses panel. It is separate from the checking account. The credit is reversed atomically when a
+received work expense is reclassified as personal: `max(0, balance - amount)`, never allowing an
+inconsistent negative balance.
 
 ### 7.3 Flow
 
-1. Mark transactions as reimbursable (manually, in the import preview or automatically by rules).
-2. Confirm receipt individually or link a received employer credit (Pix/TED) to one or more pending
-   expenses.
+1. Mark the expense as **Work** (manually, in the import preview or automatically by rules) — it enters
+   as **Pending**.
+2. Confirm receipt individually or link an employer credit (Pix/TED) to one or more pending expenses
+   under **Link Received Reimbursement**; non-payroll `INCOME` `PROFESSIONAL` credits are prioritized
+   and labeled *Corporate refund candidate*. Only `EXPENSE` `PROFESSIONAL` appears in the Work expenses
+   list.
 3. The pocket is credited and the transactions are marked as received.
-4. Pending amounts are highlighted in amber status until received.
+4. If the company rejects it, mark it as **Rejected**.
+5. To reclassify a received expense as **Personal**, confirm **“Reverse from Refund Pocket?”**: the
+   `PATCH` requires `confirmReversePocket: true`, reverses the pocket inside an atomic transaction,
+   clears `isReimbursable`/reimbursement status, records an audit log entry and revalidates the panels.
+   The same applies to the bulk **Mark as: Personal** action in the floating bar of `/transacoes`
+   (`PATCH /api/transactions/bulk-scope`, with summed reversal `max(0, balance - total)`); without
+   confirmation the API returns `409 CONFIRM_REVERSE_POCKET_REQUIRED` and performs no partial update.
 
 ### 7.4 Manual pocket adjustment
 
@@ -628,10 +706,14 @@ Open **Dashboard → Work expenses** (`/dashboard?view=work`).
 
 ### 19.2 Table and actions
 
-- The table lists date, merchant, category, payment method, **Professional** flag (click to
-  reclassify as **Personal**), reimbursement status with **Confirm receipt**, and amount.
-- **Link Received Reimbursement** lets you match an employer credit from the statement to pending
-  expenses whose total does not exceed the available credit.
+- The table lists date, merchant, category, payment method, **Work/Professional** flag (click to
+  reclassify as **Personal**; when already **Received**, the app asks for confirmation and reverses the
+  pocket atomically — `max(0, balance - amount)` — without double reversal), reimbursement status with
+  **Confirm receipt**, and amount. Only `EXPENSE` `PROFESSIONAL` appears in this table; an `INCOME`
+  `PROFESSIONAL` entry is not a work expense, but appears as a linking candidate.
+- **Link Received Reimbursement** lets you match an employer credit from the statement (Pix/TED that is
+  not payroll; `INCOME` `PROFESSIONAL` credits are prioritized and show the *Corporate refund candidate*
+  badge) to pending expenses whose total does not exceed the available credit.
 - **Export Reimbursement Report (CSV/PDF)** generates an **anonymized** report (no name, email, CPF,
   account or personal identifiers) in the active language, with localized headers, semantic signs
   and print-safe colors.

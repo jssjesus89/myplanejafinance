@@ -75,6 +75,7 @@ export const deleteAccountSchema = z
   .strict();
 
 export const transactionTypeSchema = z.enum(["INCOME", "EXPENSE", "REFUND", "TRANSFER"]);
+export const transactionScopeSchema = z.enum(["PERSONAL", "PROFESSIONAL"]);
 export const reimbursementStatusSchema = z.enum(["NONE", "PENDING", "RECEIVED", "REJECTED"]);
 export const importSourceSchema = z.enum(["MANUAL", "CSV", "OFX", "PDF", "IMAGE"]);
 
@@ -244,33 +245,71 @@ export const importMetadataSchema = z
       })
       .strict()
       .optional(),
+    // Resumo agregado de escopo (apenas contadores/valores numéricos; sem PII).
+    scopeSummary: z
+      .object({
+        personalCount: z.number().int().min(0).max(100_000).optional(),
+        professionalCount: z.number().int().min(0).max(100_000).optional(),
+        personalExpenseTotal: z.number().min(0).max(1_000_000_000).optional(),
+        professionalExpenseTotal: z.number().min(0).max(1_000_000_000).optional(),
+        professionalIncomeTotal: z.number().min(0).max(1_000_000_000).optional(),
+      })
+      .strict()
+      .optional(),
   })
   .strict();
+
+/**
+ * Campos base de transação (sem defaults) para permitir `.partial()` seguro no
+ * PATCH: campos com `.default()` aplicariam o valor mesmo quando omitidos,
+ * sobrescrevendo o tipo existente em edições parciais.
+ */
+const transactionFields = {
+  type: transactionTypeSchema,
+  description: z.string().trim().min(1).max(120),
+  merchant: z.string().trim().max(80).nullable().optional(),
+  amount: z.coerce.number().positive().max(1_000_000),
+  occurredAt: z.string().datetime().or(z.string().regex(/^\d{4}-\d{2}-\d{2}$/)).optional(),
+  categoryId: z.string().max(64).nullable().optional(),
+  scope: transactionScopeSchema.optional(),
+  isReimbursable: z.boolean().optional(),
+  reimbursementStatus: reimbursementStatusSchema.optional(),
+  installmentCurrent: z.coerce.number().int().min(1).max(999).nullable().optional(),
+  installmentTotal: z.coerce.number().int().min(1).max(999).nullable().optional(),
+  source: importSourceSchema.optional(),
+  paymentMethod: paymentMethodSchema.nullable().optional(),
+  notes: z.string().max(500).nullable().optional(),
+};
 
 export const transactionSchema = z
   .object({
+    ...transactionFields,
     type: transactionTypeSchema.default("EXPENSE"),
-    description: z.string().trim().min(1).max(120),
-    merchant: z.string().trim().max(80).nullable().optional(),
-    amount: z.coerce.number().positive().max(1_000_000),
-    occurredAt: z.string().datetime().or(z.string().regex(/^\d{4}-\d{2}-\d{2}$/)).optional(),
-    categoryId: z.string().max(64).nullable().optional(),
-    isReimbursable: z.boolean().optional(),
-    reimbursementStatus: reimbursementStatusSchema.optional(),
-    installmentCurrent: z.coerce.number().int().min(1).max(999).nullable().optional(),
-    installmentTotal: z.coerce.number().int().min(1).max(999).nullable().optional(),
-    source: importSourceSchema.optional(),
-    paymentMethod: paymentMethodSchema.nullable().optional(),
-    notes: z.string().max(500).nullable().optional(),
   })
   .strict();
 
-export const transactionUpdateSchema = transactionSchema
-  .extend({
+export const transactionCreateSchema = z
+  .object({
+    ...transactionFields,
+    type: transactionTypeSchema.default("EXPENSE"),
+    /** Quando true, memoriza a regra de escopo para o estabelecimento. */
+    memorizeScopeRule: z.boolean().optional(),
+    confirmReversePocket: z.boolean().optional(),
+  })
+  .strict();
+
+export const transactionUpdateSchema = z
+  .object({
+    ...transactionFields,
     /** Quando true, grava/atualiza MerchantRule para o estabelecimento. */
     memorizeRule: z.boolean().optional(),
+    /** Quando true, memoriza a regra de escopo (reimbursable = scope === PROFESSIONAL). */
+    memorizeScopeRule: z.boolean().optional(),
+    /** Confirmação explícita para estornar o RefundPocket ao sair de Profissional recebido. */
+    confirmReversePocket: z.boolean().optional(),
   })
-  .partial();
+  .partial()
+  .strict();
 
 const normalizeKeywordValue = (value: string) =>
   value
@@ -344,6 +383,18 @@ export const bulkCategorySchema = z
   })
   .strict();
 
+export const bulkScopeSchema = z
+  .object({
+    transactionIds: z
+      .array(z.string().trim().min(1).max(64))
+      .min(1, "Selecione ao menos um lançamento.")
+      .max(500, "Máximo de 500 lançamentos por vez."),
+    scope: transactionScopeSchema,
+    memorizeRules: z.boolean().optional(),
+    confirmReversePocket: z.boolean().optional(),
+  })
+  .strict();
+
 export const importRowSchema = z
   .object({
     date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Data inválida."),
@@ -353,6 +404,7 @@ export const importRowSchema = z
     installmentCurrent: z.coerce.number().int().min(1).max(999).nullable().optional(),
     installmentTotal: z.coerce.number().int().min(1).max(999).nullable().optional(),
     categorySlug: z.string().max(60).optional(),
+    scope: transactionScopeSchema.optional(),
     isReimbursable: z.boolean().optional(),
     paymentMethod: paymentMethodSchema.optional(),
     reconciliationKind: z.enum(["CARD_PAYMENT", "LOAN_INSTALLMENT"]).nullable().optional(),

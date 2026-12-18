@@ -13,6 +13,13 @@ export type Category = {
 };
 
 export type TransactionType = "INCOME" | "EXPENSE" | "REFUND" | "TRANSFER";
+export type TransactionScope = "PERSONAL" | "PROFESSIONAL";
+export type ScopeReason =
+  | "merchant_rule"
+  | "travel_outside_rmsp"
+  | "rideshare_policy"
+  | "category_default"
+  | "manual";
 export type ReimbursementStatus = "NONE" | "PENDING" | "RECEIVED" | "REJECTED";
 export type ImportSource = "MANUAL" | "CSV" | "OFX" | "PDF" | "IMAGE";
 
@@ -53,6 +60,8 @@ export type Transaction = {
   category: Category | null;
   isReimbursable: boolean;
   reimbursementStatus: ReimbursementStatus;
+  /** Escopo Pessoal x Profissional (persistido em `Transaction.scope`; TRANSFER é neutro/N/A). */
+  scope?: TransactionScope;
   installmentCurrent: number | null;
   installmentTotal: number | null;
   source: ImportSource;
@@ -406,6 +415,9 @@ export type SanitizedRow = {
   categorySlug?: string;
   categoryName?: string;
   isReimbursable: boolean;
+  /** Escopo sugerido/revisado no wizard (não é enviado como texto livre ao servidor). */
+  scope?: TransactionScope;
+  scopeReason?: ScopeReason;
   source: ImportSource;
   paymentMethod?: PaymentMethod | null;
   reconciliationKind?: ReconciliationKind | null;

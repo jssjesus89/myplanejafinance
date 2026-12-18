@@ -29,6 +29,7 @@ import {
 } from "@/components/category-picker";
 import { ApiError, patchJson } from "@/lib/client";
 import { sanitizeDescription } from "@/lib/sanitizer";
+import { effectiveTransactionScope } from "@/lib/finance/scope";
 import { useI18n } from "@/lib/i18n/provider";
 import {
   buildReimbursementCsv,
@@ -223,16 +224,31 @@ export function WorkExpensesPanel({
   };
 
   const toggleToPersonal = async (transaction: Transaction) => {
+    const alreadyReceived = transaction.reimbursementStatus === "RECEIVED";
+    if (
+      alreadyReceived &&
+      !window.confirm(
+        t("scope.reverse.confirmMessage", { value: formatCurrency(transaction.amount) }),
+      )
+    ) {
+      return;
+    }
     setBusyId(transaction.id);
     setError(null);
     setNotice(null);
     try {
-      await patchJson(`/api/transactions/${transaction.id}`, {
-        isReimbursable: false,
-        reimbursementStatus: "NONE",
+      // Estorno atômico no servidor: o PATCH reverte o RefundPocket dentro da
+      // mesma transação e devolve o saldo atualizado (sem duplo estorno aqui).
+      const data = await patchJson<{
+        transaction?: Transaction;
+        pocketBalance?: number;
+        pocketReversed?: boolean;
+      }>(`/api/transactions/${transaction.id}`, {
+        scope: "PERSONAL",
+        ...(alreadyReceived ? { confirmReversePocket: true } : {}),
       });
-      if (transaction.reimbursementStatus === "RECEIVED") {
-        await adjustPocket(-transaction.amount);
+      if (typeof data.pocketBalance === "number") {
+        setPocket(data.pocketBalance);
       }
       setOverrides((current) => ({
         ...current,
@@ -242,7 +258,7 @@ export function WorkExpensesPanel({
           reimbursementStatus: "NONE",
         },
       }));
-      setNotice(t("work.personalDone"));
+      setNotice(alreadyReceived ? t("scope.reverse.personalDone") : t("work.personalDone"));
       router.refresh();
     } catch (err) {
       setError(err instanceof ApiError ? err.message : t("work.reclassifyError"));
@@ -786,7 +802,7 @@ export function WorkExpensesPanel({
                         onChange={() => setSelectedCreditId(credit.id)}
                         className="accent-primary"
                       />
-                      <span>
+                      <span className="min-w-0">
                         <span className="block font-medium">{credit.description}</span>
                         <span className="text-[10px] text-muted-foreground">
                           {t("work.availableOf", {
@@ -795,6 +811,15 @@ export function WorkExpensesPanel({
                             total: formatCurrency(credit.amount),
                           })}
                         </span>
+                        {effectiveTransactionScope(credit) === "PROFESSIONAL" ? (
+                          <span
+                            className="mt-0.5 inline-flex items-center gap-1 rounded-full border border-indigo-200 bg-indigo-50 px-1.5 py-0.5 text-[9px] font-medium leading-none text-indigo-700 dark:border-indigo-900 dark:bg-indigo-950/60 dark:text-indigo-200"
+                            data-testid={`credit-corporate-badge-${credit.id}`}
+                          >
+                            <BriefcaseBusiness className="size-2.5" />{" "}
+                            {t("scope.corporateCandidate")}
+                          </span>
+                        ) : null}
                       </span>
                     </span>
                     <AmountValue

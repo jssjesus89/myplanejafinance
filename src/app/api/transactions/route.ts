@@ -1,7 +1,14 @@
 import { apiError, clientIpHash, guardRequest, json, readJson, requireApiUser } from "@/lib/api";
-import { addAuditLog, createTransaction, getCategories, getTransactions } from "@/lib/repository";
+import { normalizeMerchantKey } from "@/lib/categorizer";
+import {
+  addAuditLog,
+  createTransaction,
+  getCategories,
+  getTransactions,
+  upsertMerchantRule,
+} from "@/lib/repository";
 import { revalidateFinancialPaths } from "@/lib/revalidate";
-import { firstError, transactionSchema } from "@/lib/validators";
+import { firstError, transactionCreateSchema } from "@/lib/validators";
 
 export const dynamic = "force-dynamic";
 
@@ -30,24 +37,48 @@ export async function POST(request: Request) {
   const body = await readJson(request);
   if (!body) return apiError("Corpo da requisição inválido.", 400);
 
-  const parsed = transactionSchema.safeParse(body);
+  const parsed = transactionCreateSchema.safeParse(body);
   if (!parsed.success) return apiError(firstError(parsed.error), 422, "VALIDATION_ERROR");
 
-  if (parsed.data.categoryId) {
-    const categories = await getCategories(auth.user.id);
-    if (!categories.some((c) => c.id === parsed.data.categoryId)) {
-      return apiError("Categoria inválida.", 422, "INVALID_CATEGORY");
+  const { memorizeScopeRule, confirmReversePocket: _confirmReversePocket, ...input } = parsed.data;
+  void _confirmReversePocket;
+
+  const needsCategories = Boolean(input.categoryId) || Boolean(memorizeScopeRule);
+  const categories = needsCategories ? await getCategories(auth.user.id) : [];
+
+  if (input.categoryId && !categories.some((c) => c.id === input.categoryId)) {
+    return apiError("Categoria inválida.", 422, "INVALID_CATEGORY");
+  }
+
+  const transaction = await createTransaction(auth.user.id, input);
+
+  let ruleSaved = false;
+  if (memorizeScopeRule) {
+    const category = categories.find((c) => c.id === transaction.categoryId);
+    const merchantKey = normalizeMerchantKey(transaction.merchant || transaction.description);
+    if (category && merchantKey.length >= 2) {
+      await upsertMerchantRule(auth.user.id, {
+        merchantKey,
+        categorySlug: category.slug,
+        reimbursable: transaction.scope === "PROFESSIONAL",
+      });
+      ruleSaved = true;
     }
   }
 
-  const transaction = await createTransaction(auth.user.id, parsed.data);
   await addAuditLog({
     userId: auth.user.id,
     action: "transaction.create",
     ipHash: clientIpHash(request),
-    metadata: { type: transaction.type, amount: transaction.amount },
+    metadata: {
+      type: transaction.type,
+      scope: transaction.scope ?? null,
+      isReimbursable: transaction.isReimbursable,
+      memorizeScopeRule: Boolean(memorizeScopeRule),
+      ruleSaved,
+    },
   });
   revalidateFinancialPaths();
 
-  return json({ ok: true, transaction }, { status: 201 });
+  return json({ ok: true, transaction, ruleSaved }, { status: 201 });
 }

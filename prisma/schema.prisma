@@ -37,6 +37,11 @@ enum ReimbursementStatus {
   REJECTED
 }
 
+enum TransactionScope {
+  PERSONAL
+  PROFESSIONAL
+}
+
 enum ImportSource {
   MANUAL
   CSV
@@ -191,6 +196,7 @@ model Transaction {
   amount             Decimal             @db.Decimal(14, 2)
   occurredAt         DateTime            @default(now())
   categoryId         String?
+  scope              TransactionScope    @default(PERSONAL)
   isReimbursable     Boolean             @default(false)
   reimbursementStatus ReimbursementStatus @default(NONE)
   installmentCurrent Int?
@@ -211,6 +217,7 @@ model Transaction {
 
   @@index([userId, occurredAt])
   @@index([userId, categoryId])
+  @@index([userId, scope])
   @@index([userId, cleanFingerprint])
   @@index([userId, statementId])
   @@index([userId, payslipId])

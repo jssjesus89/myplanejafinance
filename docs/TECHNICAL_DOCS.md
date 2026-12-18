@@ -64,7 +64,7 @@
 
 Modelos: `User`, `EmailToken`, `PasswordHistory`, `RecoveryCode`, `Category`, `Transaction`, `Account`, `Debt`, `RecurringExpense`, `RefundPocket`, `MerchantRule`, `ImportBatch`, `Investment`, `MonthlySnapshot`, `CreditCardStatement`, `Payslip`, `PayslipItem`, `PayslipLoan`, `AuditLog`.
 
-Enums: `EmailTokenPurpose`, `CategoryKind`, `TransactionType`, `ReimbursementStatus`, `ImportSource`, `ImportDocumentType`, `DebtKind`, `PaymentMethod`, `PayslipKind`, `PayslipItemKind`, `InvestmentKind`.
+Enums: `EmailTokenPurpose`, `CategoryKind`, `TransactionType`, `ReimbursementStatus`, `TransactionScope`, `ImportSource`, `ImportDocumentType`, `DebtKind`, `PaymentMethod`, `PayslipKind`, `PayslipItemKind`, `InvestmentKind`.
 
 <!-- END GENERATED -->`. Não edite esses blocos manualmente.
 
@@ -163,7 +163,15 @@ scripts/
 - **Transaction** — lançamentos com dedupe por fingerprint e tipo `INCOME | EXPENSE | REFUND | TRANSFER`.
   `paymentMethod` é o enum `PIX | CREDIT_CARD | DEBIT_CARD | AUTO_DEBIT | BOLETO | TED_DOC | PAYROLL | CASH | OTHER`;
   `statementId` e `city` vinculam compras de cartão ao ciclo da fatura; `payslipId` vincula rubricas
-  de holerite; `isReimbursable` representa o escopo `Profissional` (true) vs. `Pessoal` (false).
+  de holerite. O escopo explícito é `scope TransactionScope @default(PERSONAL)` (`PERSONAL | PROFESSIONAL`,
+  índice `@@index([userId, scope])`; migração idempotente `20261221000000_transaction_scope` com backfill
+  `isReimbursable = true` ou categoria `reembolsos` → `PROFESSIONAL`, exceto `TRANSFER` → `PERSONAL`).
+  `isReimbursable` é preservado por compatibilidade e sincronizado com `scope`:
+  `EXPENSE` `PERSONAL` → `isReimbursable=false`/`NONE`; `EXPENSE` `PROFESSIONAL` → `isReimbursable=true`/
+  `PENDING` (preservando `RECEIVED`/`REJECTED`); `INCOME` e `REFUND` → `isReimbursable=false`/`NONE`
+  (receita profissional nunca é despesa pendente; estorno herda o escopo); `TRANSFER` é neutro/N/A
+  (`scope=PERSONAL`, `isReimbursable=false`, `NONE`). A fonte única no código é `src/lib/finance/scope.ts`
+  (`effectiveTransactionScope`, `resolveScopeFields`, `predictScopeUpdate`, `needsPocketReversal`).
 - **Payslip** — holerite por `(userId, referenceMonth, kind)` (`MONTHLY | VACATION`), com
   `referenceLabel`, `isProvisional`, `payDate` (data de caixa), totais de vencimentos/descontos/líquido,
   FGTS do mês e 13º, bases INSS/IR/FGTS e totais de INSS/IRRF/consignado. Um definitivo substitui o
@@ -180,9 +188,15 @@ scripts/
   contrato de consignado) alimentam o classificador N1–N4 e a transição de contratos antigos
   (encerrados/refinanciados) para o contrato ativo.
 - **RecurringExpense** — despesas recorrentes com nível de alerta.
-- **RefundPocket** — cofre blindado de reembolsos.
-- **MerchantRule** — aprendizado de categorização por comerciante.
-- **ImportBatch** — auditoria de importações com `documentType` e `metadata` (JSONB agregado).
+- **RefundPocket** — cofre blindado de reembolsos; o crédito é revertido atomicamente em
+  `prisma.$transaction` (`max(0, saldo - valor)`) quando uma despesa `PROFESSIONAL` `RECEIVED` volta a
+  ser `PERSONAL` (individual ou em lote), sempre com `confirmReversePocket: true`.
+- **MerchantRule** — aprendizado de categoria e escopo por comerciante (`reimbursable: true` para
+  `PROFESSIONAL` e override explícito `reimbursable: false` para `PERSONAL`, impedindo que a heurística
+  volte a marcar como profissional um estabelecimento definido como pessoal).
+- **ImportBatch** — auditoria de importações com `documentType` e `metadata` (JSONB agregado, incluindo
+  `scopeSummary` estrito com apenas contadores/valores numéricos: `personalCount`, `professionalCount`,
+  `personalExpenseTotal`, `professionalExpenseTotal`, `professionalIncomeTotal`).
 - **CreditCardStatement** — ciclo de fatura por `userId`/`referenceMonth`: abertura, fechamento,
   próximo fechamento, vencimento, total da fatura, compras, encargos, limites e parcelas futuras.
   As compras são vinculadas por `Transaction.statementId`.
@@ -199,7 +213,8 @@ scripts/
 - `ImportDocumentType` classifica o lote: `BANK_STATEMENT`, `PAYSLIP`, `CREDIT_CARD`,
   `FINANCING_VEHICLE`, `FINANCING_REAL_ESTATE`, `OTHER_EXPENSE`.
 - `ImportBatch.metadata` guarda somente números, enums e slugs de categoria, validados por
-  `importMetadataSchema` (Zod `strict`). Nunca armazena texto livre ou PII.
+  `importMetadataSchema` (Zod `strict`, incluindo o bloco estrito `scopeSummary` apenas numérico,
+  recalculado no servidor). Nunca armazena texto livre, descrição, estabelecimento ou PII.
 
 ### Regras
 
@@ -453,6 +468,7 @@ receitas, descontos com base legal, indicadores informativos e contratos detecta
       "installmentCurrent": null,
       "installmentTotal": null,
       "categorySlug": "deslocamento-uber",
+      "scope": "PROFESSIONAL",
       "isReimbursable": true,
       "paymentMethod": "PIX",
       "reconciliationKind": null,
@@ -469,8 +485,15 @@ Para holerites, o bloco `metadata.payslip` inclui `referenceMonth`, `referenceLa
 `outstandingReported`). O schema `importMetadataSchema` é `.strict()` e rejeita campos extras.
 
 O endpoint `/api/import` usa Zod `.strict()`: qualquer campo extra (arquivo, CPF, conta, nome) é
-rejeitado. `metadata` é validado por `importMetadataSchema` — apenas números, enums e slugs. O servidor
-re-sanitiza a descrição, recalcula o fingerprint e aplica a reconciliação antes de gravar.
+rejeitado. `metadata` é validado por `importMetadataSchema` — apenas números, enums e slugs, sem PII.
+Cada linha sanitizada aceita `scope` opcional (compatível com `isReimbursable` legado em `EXPENSE`),
+aplicado no servidor com as mesmas regras determinísticas de `INCOME`/`EXPENSE`/`REFUND`/`TRANSFER`
+antes de gravar: `TRANSFER` é sempre neutro; `INCOME PROFESSIONAL` fica com `isReimbursable=false` e
+status `NONE`; `EXPENSE PROFESSIONAL` entra como `PENDING`. O servidor recalcula o resumo agregado e
+persiste em `metadata.scopeSummary` somente `personalCount`, `professionalCount`,
+`personalExpenseTotal`, `professionalExpenseTotal` e `professionalIncomeTotal` (números; nunca texto
+livre, descrição ou estabelecimento). O servidor re-sanitiza a descrição, recalcula o fingerprint e
+aplica a reconciliação antes de gravar.
 
 ### Pipeline de importação (client-side)
 
@@ -554,12 +577,31 @@ arquivo → parseDocument
      (`compras-outros`); lançamentos genéricos/avulsos (saques, `tarifa avulsa`/tarifa bancária,
      Pix/TED/DOC/transferências sem palavra-chave específica e demais descrições não reconhecidas) vão
      para **Outros** (`outros`).
-6. Marca reembolso somente em despesas quando:
-   - a descrição contém Uber/99/táxi **e**
-   - a cidade extraída não pertence à RMSP; ou
-   - a categoria é refeição/alimentação/hospedagem/combustível e a cidade está fora da RMSP; ou
-   - a descrição indica serviço de viagem (hotel, pousada, posto, pedágio, passagem) fora da RMSP; ou
-   - a regra do comerciante define `reimbursable=true`.
+6. Escopo unificado via `inferScopeWithReason(...)` (retorna `{ scope, isReimbursable, reason }`, com `reason` em `merchant_rule | rideshare_policy | travel_outside_rmsp | category_default | manual`), nesta prioridade determinística:
+   1. `MerchantRule` do usuário — respeita `reimbursable: true` e o override explícito `reimbursable: false` (estabelecimento marcado como Pessoal não volta a virar Profissional), com isolamento de tipo (regra de saída ignorada em `INCOME` e vice-versa); motivo `merchant_rule`.
+   2. Mobilidade/apps — Uber, 99, 99app, táxi, Cabify e InDrive (`deslocamento-uber` ou descrição) → `PROFESSIONAL` com motivo `rideshare_policy`, inclusive dentro da RMSP.
+   3. Viagem fora da RMSP — hospedagem, combustível, pedágio, refeição e serviços de viagem (hotel, pousada, posto, restaurante, passagem, aéreo, estacionamento etc.) fora da Região Metropolitana de São Paulo → `PROFESSIONAL` com motivo `travel_outside_rmsp`.
+   4. Categoria (`INCOME`) — categoria `reembolsos` ou crédito empresarial compatível (não `PAYROLL`) → sugestão `PROFESSIONAL` com motivo `category_default` e `isReimbursable: false`.
+   5. Fallback → `PERSONAL` (`category_default`).
+   `TRANSFER` é sempre neutro (`PERSONAL`, `isReimbursable: false`); `REFUND` herda o escopo sem pendência.
+
+### Escopo Pessoal x Profissional (receitas, despesas, estornos e transferências)
+
+O escopo é unificado para `INCOME` e `EXPENSE`/`REFUND` na mesma fonte de verdade (`src/lib/finance/scope.ts` + `inferScopeWithReason` em `src/lib/categorizer.ts`), com `Transaction.scope` persistido e `isReimbursable` sincronizado:
+
+| Tipo | Escopo | `isReimbursable` | `reimbursementStatus` | Efeito |
+| --- | --- | --- | --- | --- |
+| `EXPENSE` | `PERSONAL` | `false` | `NONE` | Orçamento pessoal |
+| `EXPENSE` | `PROFESSIONAL` | `true` | `PENDING` (preserva `RECEIVED`/`REJECTED`) | Entra em *Despesas de trabalho* (`view=work`) e relatórios de reembolso |
+| `INCOME` | `PERSONAL` | `false` | `NONE` | Salário/renda própria |
+| `INCOME` | `PROFESSIONAL` | `false` | `NONE` | Receita profissional / reembolso corporativo; nunca vira pendência e é priorizada em *Vincular Reembolso Recebido* (não `PAYROLL`) |
+| `REFUND` | `PERSONAL` ou `PROFESSIONAL` | `false` | `NONE` | Herda o escopo sem poluir o orçamento pessoal |
+| `TRANSFER` | neutro (`PERSONAL`) | `false` | `NONE` | N/A na UI; nunca distorce totais pessoais/corporativos |
+
+- **Componentes de UI (`src/components/transaction-scope.tsx`):** `ScopeToggle` (radiogroup acessível com teclado, Pessoal `User` em slate-700/slate-100 e Profissional `Briefcase` em indigo-700/indigo-50, sem colidir com `money-*` nem `Category.color`; tooltips contextuais para `EXPENSE`, `INCOME`, `REFUND` e `TRANSFER` desabilitado com badge `N/A`), `ScopeReasonBadge` (Regra memorizada / Fora da RMSP / Mobilidade / Categoria / Manual) e `ScopeEditToast`.
+- **`/transacoes`:** modal substitui o checkbox *Reembolsável* por `ScopeToggle` (com micro-texto de pendência para `EXPENSE` profissional e sugestão da categoria `reembolsos` para `INCOME` profissional); coluna **Escopo** com toggle inline otimista via `PATCH /api/transactions/[id]` e toast *"Memorizar para este estabelecimento"* (`memorizeScopeRule: true`) + *"Aplicar aos demais iguais (N)"* (`PATCH /api/transactions/bulk-scope`); filtros `Todas | Pessoal | Profissional` combináveis; barra flutuante com **Marcar como: Pessoal | Profissional** + checkbox *"Memorizar regras para os estabelecimentos"*; resumo compacto filtrado com `AmountValue` (Receitas/Despesas Pessoais vs. Profissionais/Reembolsáveis e pendente profissional).
+- **`/importar`:** coluna **Escopo** com `ScopeToggle` + `ScopeReasonBadge` em `INCOME`/`EXPENSE`/`REFUND` (TRANSFER N/A), toast local com *Aplicar aos demais iguais (N)* e *Memorizar regra para este estabelecimento* (`POST /api/merchant-rules`), chips `Todas | Pessoal | Profissional | A revisar` (ambíguos: mobilidade/apps, combustível, refeição, viagem/hotel ou créditos Pix/TED não `PAYROLL` sem regra memorizada), seletor **Definir escopo das linhas filtradas: Pessoal | Profissional**, barra de resumo ao vivo com `AmountValue` e, após confirmar, botão **Vincular Reembolsos Recebidos** → `/dashboard?view=work` quando há créditos `INCOME` `PROFESSIONAL` não `PAYROLL` e despesas `PENDING`.
+- **Estorno atômico do cofre:** ao alterar uma despesa `PROFESSIONAL` `RECEIVED` para `PERSONAL` (ou mudar o tipo), `PATCH /api/transactions/[id]` e `PATCH /api/transactions/bulk-scope` exigem `confirmReversePocket: true`; sem confirmação respondem `409 CONFIRM_REVERSE_POCKET_REQUIRED` sem alteração parcial. Com confirmação, dentro de `prisma.$transaction`, debitam o `RefundPocket` com `max(0, saldo - valor)` (ou `max(0, saldo - soma)` no lote), limpam `isReimbursable`/`reimbursementStatus`, registram `AuditLog` (`transaction.update`/`transaction.bulk_scope`, apenas metadados não sensíveis) e chamam `revalidateFinancialPaths()`. A UI de `/dashboard?view=work` e o modal de edição pedem confirmação explícita antes de enviar.
 
 ### Isolamento contábil entre Entradas e Saídas
 
@@ -618,16 +660,33 @@ arquivo → parseDocument
 
   A resposta inclui `fallbackSlug`, `fallbackCategoryId`, `fallbackName`, `movedTransactions` e
   `movedRules`.
-- `PATCH /api/transactions/[id]` aceita `categoryId` e `memorizeRule?: boolean`; com `memorizeRule=true`
-  cria/atualiza `MerchantRule` pelo estabelecimento normalizado (`normalizeMerchantKey`) com o slug da
-  categoria e o escopo de reembolso do lançamento. Sempre valida a categoria pertencente ao usuário e
-  rejeita campos extras (Zod `.strict()`).
+- `POST /api/transactions` e `PATCH /api/transactions/[id]` aceitam `scope?: "PERSONAL" | "PROFESSIONAL"`
+  (mantendo compatibilidade com `isReimbursable?: boolean` legado), `memorizeScopeRule?: boolean` e
+  `confirmReversePocket?: boolean` em schemas Zod `.strict()`. Com `memorizeScopeRule=true`, criam/atualizam
+  `MerchantRule` por `normalizeMerchantKey` preservando a categoria atual e gravando
+  `reimbursable: scope === "PROFESSIONAL"` (tanto `true` quanto `false` para `EXPENSE`). `memorizeRule`
+  continua disponível para o fluxo de categoria.
+- `PATCH /api/transactions/[id]` também aceita `categoryId` e `memorizeRule?: boolean`; com
+  `memorizeRule=true` cria/atualiza `MerchantRule` pelo estabelecimento normalizado
+  (`normalizeMerchantKey`) com o slug da categoria e o escopo do lançamento. Sempre valida a categoria
+  pertencente ao usuário e rejeita campos extras (Zod `.strict()`). Se a edição retirar uma despesa
+  `PROFESSIONAL` `RECEIVED` do escopo profissional, exige `confirmReversePocket: true` e aplica o
+  estorno atômico do `RefundPocket` (senão `409 CONFIRM_REVERSE_POCKET_REQUIRED`).
 - `PATCH /api/transactions/bulk-category` (`bulkCategorySchema` estrito:
   `{ transactionIds: string[], categoryId: string, memorizeRules?: boolean }`) valida a categoria e
   todos os IDs no escopo do usuário (sem atualização parcial se algum ID não pertencer à conta), atualiza
   em lote e, com `memorizeRules=true`, grava uma regra por estabelecimento distinto.
+- `PATCH /api/transactions/bulk-scope` (`bulkScopeSchema` estrito:
+  `{ transactionIds: string[] (min 1, max 500), scope: "PERSONAL" | "PROFESSIONAL", memorizeRules?: boolean,
+  confirmReversePocket?: boolean }`) exige `guardRequest` + `requireApiUser`, valida que **todos** os IDs
+  pertencem ao `userId` (IDOR/inexistente → `404 NOT_FOUND` sem atualização parcial), ignora
+  `TRANSFER` (neutro/N/A), atualiza dentro de `prisma.$transaction`, exige `confirmReversePocket: true`
+  para estornar despesas `PROFESSIONAL` `RECEIVED` em lote (`max(0, saldo - totalEstornado)`), grava
+  regras distintas por estabelecimento quando `memorizeRules=true` (`reimbursable: scope === "PROFESSIONAL"`,
+  preservando a categoria) e registra `AuditLog` `transaction.bulk_scope` com apenas contadores/escopo.
 - Todas as mutações registram `AuditLog` (`category.create`, `category.update`, `category.delete`,
-  `transaction.update`, `transaction.bulk_category`) e chamam `revalidateFinancialPaths()`.
+  `transaction.create`, `transaction.update`, `transaction.bulk_category`, `transaction.bulk_scope`) com
+  metadados não sensíveis (sem descrição, estabelecimento ou PII) e chamam `revalidateFinancialPaths()`.
 
 ## 9. APIs
 
@@ -644,13 +703,14 @@ arquivo → parseDocument
 | GET/POST | `/api/auth/2fa` | Status/contagem e `start`, `enable`, `disable`. |
 | GET/DELETE | `/api/account` | Exportação (LGPD) e exclusão definitiva. |
 | POST | `/api/account/reset-financial` | Zera os dados financeiros do usuário (senha + `ZERAR`) preservando conta, categorias e segurança. |
-| GET/POST | `/api/transactions` | Lista e cria lançamentos. |
-| PATCH/DELETE | `/api/transactions/[id]` | Atualiza (inclui `categoryId`, `memorizeRule?: boolean` e `type: "TRANSFER"` para conciliar pagamento de fatura com vínculo automático à `CreditCardStatement` e reconstrução dos snapshots) e exclui. |
+| GET/POST | `/api/transactions` | Lista e cria lançamentos (`scope?`, `isReimbursable?`, `memorizeScopeRule?`, `confirmReversePocket?`; Zod `.strict()`). |
+| PATCH/DELETE | `/api/transactions/[id]` | Atualiza (inclui `scope?`, `isReimbursable?`, `memorizeScopeRule?`, `confirmReversePocket?`, `categoryId`, `memorizeRule?` e `type: "TRANSFER"` para conciliar pagamento de fatura com vínculo automático à `CreditCardStatement` e reconstrução dos snapshots; `PROFESSIONAL` `RECEIVED` → `PERSONAL` exige `confirmReversePocket: true` para estorno atômico do `RefundPocket`) e exclui. |
 | PATCH | `/api/transactions/bulk-category` | Reclassifica vários lançamentos de uma vez (`transactionIds`, `categoryId`, `memorizeRules?`) com escopo por `userId`. |
+| PATCH | `/api/transactions/bulk-scope` | Atualiza escopo Pessoal/Profissional em lote (`transactionIds`, `scope`, `memorizeRules?`, `confirmReversePocket?`; Zod `.strict()`), ignora `TRANSFER`, valida todos os IDs por `userId` sem atualização parcial, estorna o cofre atomicamente quando confirmado, grava regras distintas e audita `transaction.bulk_scope`. |
 | POST | `/api/transactions/reconcile` | Saneamento retroativo idempotente (`reconcileExistingUserDuplicates`): converte pagamentos de fatura `EXPENSE` que casam com `CreditCardStatement` em `TRANSFER` vinculados e reconstrói os `MonthlySnapshot`; exige `guardRequest` + `requireApiUser`. |
 | GET/POST | `/api/categories` | Lista (com provisionamento idempotente de `outros`/`outras-receitas` e backfill de keywords) e cria categorias (`name`, `kind` obrigatório `INCOME`/`EXPENSE`, `color?`, `keywords?`; 409 `DUPLICATE_CATEGORY` em duplicidade). |
 | PATCH/DELETE | `/api/categories/[id]` | Edita nome/cor/palavras-chave preservando slug e tipo; exclui apenas categorias customizadas migrando transações e regras para `Outras Receitas` (INCOME) ou `Outros` (EXPENSE). |
-| POST | `/api/import` | Recebe lote sanitizado multi-documento (`documentType`, `metadata`, `contracts`, `rows`) com reconciliação e persistência de dívidas. |
+| POST | `/api/import` | Recebe lote sanitizado multi-documento (`documentType`, `metadata` estrito com `scopeSummary` numérico, `contracts`, `rows` com `scope?` por linha) com reconciliação, normalização de escopo no servidor e persistência de dívidas; sem texto livre/PII em `ImportBatch.metadata`. |
 | POST | `/api/import/smart-parse` | Classifica texto/linhas sanitizados (`BANK_STATEMENT`, `PAYSLIP`, `CREDIT_CARD`, financiamentos ou `OTHER_EXPENSE`) via Gemini 2.5 Flash ou heurística. |
 | GET | `/api/refunds` | Cofre de reembolsos. |
 | GET/POST | `/api/merchant-rules` | Regras de categorização. |
@@ -754,8 +814,11 @@ Cada item calcula:
   Profissional batem com o valor da categoria no gráfico.
 - **Despesas de trabalho (`view=work`):** cards de total, pendentes, já reembolsado (cofre) e `%`
   sobre os gastos totais; gráficos por categoria e por forma de pagamento; tabela com alternância
-  rápida para Pessoal, confirmação de recebimento (credita o cofre), exportação CSV/PDF anonimizada e
-  vínculo de créditos do empregador do extrato a despesas pendentes.
+  rápida para Pessoal (quando `RECEIVED`, pede confirmação e estorna o cofre via
+  `confirmReversePocket: true`), confirmação de recebimento (credita o cofre), exportação CSV/PDF
+  anonimizada e vínculo de créditos do empregador do extrato a despesas pendentes (créditos `INCOME`
+  `PROFESSIONAL` priorizados e com selo *Candidata a reembolso corporativo*; apenas `EXPENSE`
+  `PROFESSIONAL` aparece na lista de despesas de trabalho).
 - **Holerite (`view=payslip`):** cards de **Salário Bruto (Vencimentos)**, **Descontos Efetivos**
   (soma real de `EXPENSE`), **Adiantamento Quinzenal** (*Já pago no dia 15 — Transferência neutra*),
   **Líquido Recebido no Fechamento (Data de caixa)**, FGTS depositado (informativo), carga tributária

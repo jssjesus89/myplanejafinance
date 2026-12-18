@@ -1,7 +1,13 @@
 import { apiError, clientIpHash, guardRequest, json, readJson, requireApiUser } from "@/lib/api";
 import { rateLimit } from "@/lib/auth/rate-limit";
-import { categorize, detectCity, normalizeMerchantKey } from "@/lib/categorizer";
+import {
+  categorize,
+  detectCity,
+  inferScopeWithReason,
+  normalizeMerchantKey,
+} from "@/lib/categorizer";
 import { inferPaymentMethod } from "@/lib/finance/payment-method";
+import { resolveScopeFields } from "@/lib/finance/scope";
 import { detectReconciliation } from "@/lib/import/reconcile";
 import { sanitizeDescription } from "@/lib/sanitizer";
 import { fingerprint } from "@/lib/crypto";
@@ -28,7 +34,12 @@ import { firstError, importBatchSchema } from "@/lib/validators";
 import { rebuildMonthlySnapshots } from "@/lib/monthly-snapshots";
 import { revalidateFinancialPaths } from "@/lib/revalidate";
 import type { DocumentMetadata, PayslipMetadata } from "@/lib/import/types";
-import type { Category, SanitizedRow, TransactionType } from "@/lib/types";
+import type {
+  Category,
+  SanitizedRow,
+  TransactionScope,
+  TransactionType,
+} from "@/lib/types";
 
 export const dynamic = "force-dynamic";
 
@@ -73,6 +84,11 @@ export async function POST(request: Request) {
   let skipped = 0;
   let reconciled = 0;
   let contractsSaved = 0;
+  let personalCount = 0;
+  let professionalCount = 0;
+  let personalExpenseTotal = 0;
+  let professionalExpenseTotal = 0;
+  let professionalIncomeTotal = 0;
   const learned = new Map<string, { slug: string; reimbursable: boolean }>();
   const errors: string[] = [];
   const documentType = parsed.data.documentType ?? null;
@@ -234,8 +250,6 @@ export async function POST(request: Request) {
         null;
     }
     const chosenSlug = category?.slug ?? categorization.categorySlug;
-    const reimbursable =
-      type === "EXPENSE" ? row.isReimbursable ?? categorization.isReimbursable : false;
 
     const occurredAt = new Date(`${row.date}T12:00:00`).toISOString();
     const print = fingerprint([row.date, row.amount.toFixed(2), sanitized.text]);
@@ -253,16 +267,47 @@ export async function POST(request: Request) {
           : row.paymentMethod ??
             inferPaymentMethod({ documentType, description: sanitized.text });
 
+    // Escopo aplicado no servidor: `scope` explícito da linha > `isReimbursable`
+    // legado (apenas EXPENSE) > inferência unificada (MerchantRule > viagem/
+    // mobilidade > crédito corporativo > pessoal). TRANSFER é sempre neutro.
+    const merchantKey = normalizeMerchantKey(sanitized.text);
+    const compatibleRules = rules.filter((rule) => {
+      const ruleCategory = bySlug.get(rule.categorySlug);
+      if (!ruleCategory) return false;
+      return type === "INCOME" ? ruleCategory.kind === "INCOME" : ruleCategory.kind !== "INCOME";
+    });
+    const scopeInference = inferScopeWithReason({
+      type,
+      description: sanitized.text,
+      merchant: merchantKey,
+      categorySlug: chosenSlug,
+      paymentMethod: inferredPaymentMethod,
+      merchantRules: compatibleRules,
+    });
+    const explicitScope: TransactionScope | null =
+      row.scope ??
+      (type === "EXPENSE" && typeof row.isReimbursable === "boolean"
+        ? row.isReimbursable
+          ? "PROFESSIONAL"
+          : "PERSONAL"
+        : null);
+    const scopeFields = resolveScopeFields({
+      type,
+      scope: explicitScope ?? scopeInference.scope,
+      existingType: type,
+    });
+
     try {
       await createTransaction(auth.user.id, {
         type,
         description: sanitized.text,
-        merchant: normalizeMerchantKey(sanitized.text) || null,
+        merchant: merchantKey || null,
         amount: row.amount,
         occurredAt,
         categoryId: category?.id ?? null,
-        isReimbursable: type === "EXPENSE" ? reimbursable : false,
-        reimbursementStatus: type === "EXPENSE" && reimbursable ? "PENDING" : "NONE",
+        scope: scopeFields.scope,
+        isReimbursable: scopeFields.isReimbursable,
+        reimbursementStatus: scopeFields.reimbursementStatus,
         installmentCurrent: row.installmentCurrent ?? null,
         installmentTotal: row.installmentTotal ?? null,
         source: row.source,
@@ -276,15 +321,29 @@ export async function POST(request: Request) {
       if (type === "INCOME") incomeImported += 1;
       else if (type === "EXPENSE") expenseImported += 1;
 
-      const key = normalizeMerchantKey(sanitized.text);
+      // Contadores agregados (sem texto livre/PII): apenas escopo e totais.
+      if (type !== "TRANSFER") {
+        if (scopeFields.scope === "PROFESSIONAL") {
+          professionalCount += 1;
+          if (type === "EXPENSE") professionalExpenseTotal += row.amount;
+          else if (type === "INCOME") professionalIncomeTotal += row.amount;
+        } else {
+          personalCount += 1;
+          if (type === "EXPENSE") personalExpenseTotal += row.amount;
+        }
+      }
+
       if (
         type === "EXPENSE" &&
-        key &&
-        key.length >= 3 &&
+        merchantKey &&
+        merchantKey.length >= 3 &&
         categorization.matchedBy !== "fallback" &&
         category
       ) {
-        learned.set(key, { slug: chosenSlug, reimbursable });
+        learned.set(merchantKey, {
+          slug: chosenSlug,
+          reimbursable: scopeFields.scope === "PROFESSIONAL",
+        });
       }
     } catch (error) {
       skipped += 1;
@@ -292,6 +351,14 @@ export async function POST(request: Request) {
       console.error("[import] linha", index, error);
     }
   }
+
+  const scopeSummary = {
+    personalCount,
+    professionalCount,
+    personalExpenseTotal: Number(personalExpenseTotal.toFixed(2)),
+    professionalExpenseTotal: Number(professionalExpenseTotal.toFixed(2)),
+    professionalIncomeTotal: Number(professionalIncomeTotal.toFixed(2)),
+  };
 
   for (const [key, rule] of learned) {
     await upsertMerchantRule(auth.user.id, {
@@ -370,7 +437,12 @@ export async function POST(request: Request) {
       rows: imported,
       source: parsed.data.source,
       documentType,
-      metadata: (parsed.data.metadata as Record<string, unknown> | undefined) ?? null,
+      // Apenas metadados numéricos agregados; o resumo de escopo é sempre
+      // recalculado no servidor (nunca confia em contadores do cliente).
+      metadata: {
+        ...((parsed.data.metadata as Record<string, unknown> | undefined) ?? {}),
+        scopeSummary,
+      },
     });
     await rebuildMonthlySnapshots(auth.user.id).catch((error) => {
       console.warn("[import] snapshots", error);
@@ -403,6 +475,8 @@ export async function POST(request: Request) {
       source: parsed.data.source,
       documentType,
       rulesLearned: learned.size,
+      personalCount: scopeSummary.personalCount,
+      professionalCount: scopeSummary.professionalCount,
     },
   });
 
@@ -441,6 +515,7 @@ export async function POST(request: Request) {
         }
       : undefined,
     rulesLearned: learned.size,
+    scopeSummary,
     documentType,
     errors: errors.slice(0, 10),
     message,

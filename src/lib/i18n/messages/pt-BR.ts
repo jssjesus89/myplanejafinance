@@ -2067,6 +2067,18 @@ export const ptBR = {
   "offline.description": "Não foi possível conectar ao Consultor Financeiro. Verifique sua internet e tente novamente.",
   "offline.retry": "Tentar novamente",
   "offline.privacy": "Por privacidade, nenhum dado financeiro fica disponível offline. Ao reconectar, entre normalmente na sua conta.",
+
+  // Durações dinâmicas, contador regressivo e indisponibilidade temporária (503)
+  "duration.seconds": "{count} segundo(s)",
+  "duration.minutes": "{count} minuto(s)",
+  "duration.hours": "{count} hora(s)",
+  "duration.hoursMinutes": "{hours} hora(s) e {minutes} minuto(s)",
+  "auth.loginLockedDuration": "Conta temporariamente bloqueada. Tente novamente em {duration}.",
+  "auth.loginRateLimitedDuration": "Muitas tentativas. Aguarde {duration}.",
+  "auth.loginCountdown": "Você poderá tentar novamente em {time}.",
+  "auth.serviceUnavailableTitle": "Serviço temporariamente indisponível",
+  "auth.serviceUnavailable": "Serviço de autenticação temporariamente indisponível. Tente novamente em instantes.",
+  "errors.SERVICE_UNAVAILABLE": "Serviço temporariamente indisponível. Tente novamente em instantes.",
 } as const;
 
 export type Messages = { [K in keyof typeof ptBR]: string };

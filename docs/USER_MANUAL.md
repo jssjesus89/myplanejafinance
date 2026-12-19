@@ -1,6 +1,6 @@
 # Manual do Usuário — Consultor Financeiro
 
-> Versão 1.3 · Atualizado em dezembro de 2026
+> Versão 1.4 · Atualizado em dezembro de 2026
 >
 > Este manual é a fonte oficial de uso do produto. A página **Manual do usuário** dentro da aplicação
 > renderiza exatamente este arquivo.
@@ -916,7 +916,7 @@ sessões são encerradas. Exporte seus dados antes, se necessário.
 | Sintoma | Causa provável | Solução |
 | --- | --- | --- |
 | Não tenho os códigos de recuperação | Códigos perdidos ou já utilizados | Se o 2FA estiver ativo, redefina pelo código TOTP; caso contrário, contate o administrador. |
-| Login bloqueado | 5 tentativas inválidas | O bloqueio de 15 min expira automaticamente; a mensagem mostra os minutos restantes. |
+| Login bloqueado | 5 tentativas inválidas do mesmo e-mail + dispositivo/IP | O bloqueio de 15 min expira automaticamente. A tela exibe o tempo real restante (segundos, minutos ou horas) e um contador regressivo; o botão é liberado ao zerar. Em incidente real, o administrador pode limpar o bloqueio com `npm run auth:unlock -- clear --email <e-mail>` (veja as notas técnicas). |
 | “Senha expirou” | 15 dias desde a última troca | Renove a senha na tela indicada. |
 | Importação não encontra transações | Layout de arquivo não reconhecido | Confira o formato e tente CSV exportado pelo banco ou o tipo de documento correto. |
 | Cotação indisponível | API externa fora do ar | O sistema usa fallback e sinaliza a origem. |
@@ -925,8 +925,9 @@ sessões são encerradas. Exporte seus dados antes, se necessário.
 | Pagamento de fatura duplicado | Conciliação não aplicada | Marque o lançamento como pagamento de fatura para virar transferência. |
 | Quero começar do zero | Dados antigos de demonstração ou importações anteriores | Segurança → Privacidade e dados → **Zerar dados financeiros** (senha + `ZERAR`). |
 | Erro de CSRF (`CSRF_BLOCKED`/`CSRF_REJECTED`) | Origem diferente do domínio da aplicação ou `Sec-Fetch-Site` externo | Acesse pelo domínio oficial e recarregue. |
-| `RATE_LIMITED` | Muitas requisições em pouco tempo | Aguarde o tempo indicado em `Retry-After`/minutos restantes antes de tentar novamente. |
-| `ACCOUNT_LOCKED` | 5 falhas do mesmo e-mail + dispositivo/IP (ou freio global) | Aguarde os minutos informados; se estiver em outro dispositivo confiável, entre por ele. O bloqueio expira sozinho. |
+| `RATE_LIMITED` | Muitas requisições em pouco tempo | Aguarde o tempo real indicado em `Retry-After`/`retryAfterSeconds` (segundos, minutos ou horas) e o contador regressivo exibido na tela antes de tentar novamente. |
+| `ACCOUNT_LOCKED` | 5 falhas do mesmo e-mail + dispositivo/IP (ou freio global de 5 min) | Aguarde o tempo real informado (ex.: 15 min, ou segundos quando falta pouco); se estiver em outro dispositivo confiável, entre por ele. O bloqueio expira sozinho e não é estendido por novas tentativas durante o bloqueio. |
+| Serviço temporariamente indisponível (`503` / `SERVICE_UNAVAILABLE`) | Falha momentânea do backend de proteção contra abuso (rate limit distribuído) | Não é senha errada nem bloqueio de conta: a tela mostra um aviso distinto (“Serviço de autenticação temporariamente indisponível. Tente novamente em instantes.”) e não inicia contador. Tente novamente em instantes. |
 | `PAYLOAD_TOO_LARGE` | Importação acima de 2 MB/5.000 linhas ou texto de classificação acima de 32 KB | Divida o arquivo em lotes menores ou reduza o texto. |
 | `CAPTCHA_FAILED` | Verificação anti-bot (Turnstile) ausente, expirada ou inválida | Recarregue a página, conclua a verificação e tente novamente. |
 | `CONFIRM_REVERSE_POCKET_REQUIRED` | Exclusão/alteração de despesa profissional recebida sem confirmação | Confirme o estorno do cofre no modal exibido pelo app. |
@@ -936,8 +937,32 @@ retorna apenas `{ "status": "ok" }`; o diagnóstico detalhado fica em `GET /api/
 (`Authorization: Bearer <HEALTHCHECK_TOKEN>` ou sessão autenticada). A rota `reset-password`
 (`POST /api/auth/reset-password`) usa rate limit duplo (IP + e-mail). A atividade recente consome
 `GET /api/account/security-events`. Em produção, o rate limit distribuído exige Upstash Redis
-(fail-closed). Qualidade: `npm run lint` via `eslint.config.mjs`; CI em `.github/workflows/`
-(`ci.yml`, `codeql.yml`) com Dependabot.
+(fail-closed): se o Redis estiver indisponível ou mal configurado, as rotas de autenticação respondem
+`503 SERVICE_UNAVAILABLE` com mensagem própria (nunca `429` de bloqueio). Bloqueios de login expiram
+automaticamente (15 min por par e-mail + dispositivo/IP; freio global de 5 min) e o hard cap corrige
+registros corrompidos de `lockedUntil`.
+
+**Destravamento operacional de login (sem rota HTTP pública):** em incidente real, o administrador
+pode consultar o status e limpar o bloqueio de um e-mail específico com o CLI:
+
+```bash
+npm run auth:unlock -- status --email usuario@exemplo.com
+npm run auth:unlock -- clear  --email usuario@exemplo.com
+```
+
+O comando exige `DATABASE_URL_UNPOOLED` (ou `DATABASE_URL`) e `UPSTASH_REDIS_REST_URL`/
+`UPSTASH_REDIS_REST_TOKEN` (fallback `KV_REST_API_URL`/`KV_REST_API_TOKEN`); `--env-file <arquivo>`
+carrega um arquivo de variáveis. Ele apaga os registros de `LoginFailureLock` do e-mail, zera o
+lockout legado em `User` e remove as chaves de rate limit do e-mail no Upstash sem imprimir tokens,
+senhas ou IP bruto. Equivalente SQL seguro:
+
+```sql
+DELETE FROM "LoginFailureLock" WHERE email = lower(trim('usuario@exemplo.com'));
+UPDATE "User" SET "failedLoginAttempts" = 0, "lockedUntil" = NULL WHERE email = lower(trim('usuario@exemplo.com'));
+```
+
+Qualidade: `npm run lint` via `eslint.config.mjs`; CI em `.github/workflows/` (`ci.yml`,
+`codeql.yml`) com Dependabot.
 
 ---
 

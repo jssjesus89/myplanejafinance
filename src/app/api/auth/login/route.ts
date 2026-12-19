@@ -1,7 +1,9 @@
 import { cookies } from "next/headers";
 import {
+  AUTH_SERVICE_UNAVAILABLE_MESSAGE,
   apiError,
   clientIpHash,
+  clientRateLimitIdentity,
   getClientIp,
   guardRequest,
   json,
@@ -9,13 +11,23 @@ import {
   readJson,
 } from "@/lib/api";
 import { LOCALE_COOKIE_NAME, isSupportedLocale, normalizeLocale } from "@/lib/i18n/config";
-import { rateLimit } from "@/lib/auth/rate-limit";
+import { rateLimit, type RateLimitResult } from "@/lib/auth/rate-limit";
 import {
+  hashRateLimitEmail,
+  loginEmailRateLimitKey,
+  loginIpRateLimitKey,
+} from "@/lib/auth/rate-limit-keys";
+import {
+  GLOBAL_LOCK_MS,
+  LOGIN_GLOBAL_FAILURE_THRESHOLD,
+  LOGIN_GLOBAL_FAILURE_WINDOW_MS,
+  LOGIN_HARD_CAP_MS,
+  LOGIN_WINDOW_MS,
   MAX_LOGIN_ATTEMPTS,
-  isLockActive,
-  lockMessage,
-  lockRemainingMinutes,
+  evaluateLockDeadline,
+  lockMessageFromSeconds,
 } from "@/lib/auth/login-lock";
+import { formatRetryAfterPtBr, retryAfterSecondsFromMs } from "@/lib/retry-after";
 import { hashPassword, verifyPassword } from "@/lib/auth/password";
 import { setSessionCookie, signSession } from "@/lib/auth/session";
 import { decryptSensitive } from "@/lib/crypto";
@@ -26,18 +38,15 @@ import { passwordAgeDays } from "@/lib/finance";
 import { PASSWORD_MAX_AGE_DAYS } from "@/lib/constants";
 import { recordSecurityAudit } from "@/lib/security/audit";
 import {
-  LOGIN_GLOBAL_BACKOFF_MS,
-  LOGIN_GLOBAL_FAILURE_THRESHOLD,
-  LOGIN_GLOBAL_FAILURE_WINDOW_MS,
   addAuditLog,
   clearLoginFailures,
   clearLoginFailuresForEmail,
   consumeRecoveryCode,
   findUserByEmail,
   getGlobalLoginFailureStats,
-  getLoginPairFailure,
   markLoginPairFailure,
   provisionUserData,
+  resolveLoginPairFailure,
   updateUserLocale,
   type UserRecord,
 } from "@/lib/repository";
@@ -49,29 +58,120 @@ async function getDummyHash() {
   return dummyHash;
 }
 
-function rateLimitedResult(retryAfterSeconds: number, limit: number) {
+type AuthLogEvent =
+  | "auth.rate_limited"
+  | "auth.lockout_active"
+  | "auth.lockout_hard_cap"
+  | "auth.limiter_backend_error";
+
+/** Logs estruturados de autenticação — nunca incluem e-mail/IP bruto/senha. */
+function logAuthEvent(
+  event: AuthLogEvent,
+  fields: Record<string, unknown>,
+  level: "warn" | "error" = "warn",
+) {
+  const payload = JSON.stringify({ level, event, ...fields });
+  if (level === "error") console.error(payload);
+  else console.warn(payload);
+}
+
+function lockoutResult(retryAfterSeconds: number, limit: number): RateLimitResult {
   return {
     success: false,
     remaining: 0,
-    retryAfterSeconds: Math.max(1, retryAfterSeconds),
+    retryAfterSeconds,
     limit,
-    backend: "memory" as const,
+    backend: "memory",
   };
 }
 
-function lockedUntilResponse(lockedUntil: Date, now = Date.now()) {
-  const minutes = lockRemainingMinutes(lockedUntil, now);
-  const retryAfter = Math.max(1, Math.ceil((lockedUntil.getTime() - now) / 1000));
+/**
+ * Resposta 429 de bloqueio com tempo real: `Retry-After` em segundos inteiros,
+ * `retryAfterSeconds` no JSON e mensagem dinâmica coerente (segundos/minutos/horas).
+ */
+function lockoutResponse(input: {
+  now: number;
+  remainingMs: number;
+  limit: number;
+  message: string;
+  extra?: Record<string, unknown>;
+}) {
+  const retryAfterSeconds = retryAfterSecondsFromMs(input.remainingMs);
+  const lockedUntil = new Date(input.now + Math.max(0, input.remainingMs)).toISOString();
   return rateLimitError(
-    rateLimitedResult(retryAfter, MAX_LOGIN_ATTEMPTS),
-    lockMessage(lockedUntil, now),
+    lockoutResult(retryAfterSeconds, input.limit),
+    input.message,
     "ACCOUNT_LOCKED",
     {
-      minutesRemaining: minutes,
-      lockedUntil: lockedUntil.toISOString(),
+      retryAfterSeconds,
+      lockedUntil,
+      minutesRemaining: Math.max(1, Math.ceil(retryAfterSeconds / 60)),
       attemptsRemaining: 0,
+      ...(input.extra ?? {}),
     },
   );
+}
+
+/** Responde 429 RATE_LIMITED ou 503 SERVICE_UNAVAILABLE (falha do backend). */
+function rateLimitFailureResponse(
+  limit: RateLimitResult,
+  scope: "ip" | "email",
+  message: string,
+) {
+  if (limit.backend === "unavailable") {
+    logAuthEvent(
+      "auth.limiter_backend_error",
+      { scope, backend: limit.backend, limit: limit.limit },
+      "error",
+    );
+    return rateLimitError(limit, message, "RATE_LIMITED", undefined, {
+      unavailableMessage: AUTH_SERVICE_UNAVAILABLE_MESSAGE,
+    });
+  }
+  logAuthEvent("auth.rate_limited", {
+    scope,
+    backend: limit.backend,
+    limit: limit.limit,
+    retryAfterSeconds: Math.max(1, Math.ceil(limit.retryAfterSeconds)),
+  });
+  return rateLimitError(limit, message, "RATE_LIMITED", undefined, {
+    unavailableMessage: AUTH_SERVICE_UNAVAILABLE_MESSAGE,
+  });
+}
+
+/** Monta a resposta de bloqueio ativo do par (aplicando hard cap) e audita o evento. */
+function activePairLockoutResponse(
+  failure: { attempts: number; lockedUntil: string | null },
+  now: number,
+  phase: "existing" | "new",
+) {
+  if (!failure.lockedUntil) return null;
+  const evaluation = evaluateLockDeadline(new Date(failure.lockedUntil), now, LOGIN_HARD_CAP_MS);
+  if (!evaluation.active) return null;
+  const retryAfterSeconds = retryAfterSecondsFromMs(evaluation.remainingMs);
+  if (evaluation.hardCapApplied) {
+    logAuthEvent("auth.lockout_hard_cap", {
+      scope: "pair",
+      rawRemainingSeconds: Math.ceil(evaluation.rawRemainingMs / 1000),
+      capSeconds: Math.round(LOGIN_HARD_CAP_MS / 1000),
+    });
+  }
+  logAuthEvent("auth.lockout_active", {
+    scope: "pair",
+    phase,
+    retryAfterSeconds,
+    hardCapApplied: evaluation.hardCapApplied,
+  });
+  return lockoutResponse({
+    now,
+    remainingMs: evaluation.remainingMs,
+    limit: MAX_LOGIN_ATTEMPTS,
+    message: lockMessageFromSeconds(retryAfterSeconds),
+    extra: {
+      lockedUntil: evaluation.effectiveLockedUntil.toISOString(),
+      hardCapApplied: evaluation.hardCapApplied,
+    },
+  });
 }
 
 export async function POST(request: Request) {
@@ -80,13 +180,13 @@ export async function POST(request: Request) {
 
   const ip = getClientIp(request);
   const ipHash = clientIpHash(request);
-  const ipLimit = await rateLimit(`login-ip:${ip}`, 20, 15 * 60 * 1000);
+  const ipIdentity = clientRateLimitIdentity(request);
+  const ipLimit = await rateLimit(loginIpRateLimitKey(ipIdentity), 20, LOGIN_WINDOW_MS);
   if (!ipLimit.success) {
-    const minutes = Math.max(1, Math.ceil(ipLimit.retryAfterSeconds / 60));
-    return rateLimitError(
+    return rateLimitFailureResponse(
       ipLimit,
-      `Muitas tentativas. Aguarde ${minutes} minuto(s).`,
-      "RATE_LIMITED",
+      "ip",
+      `Muitas tentativas. Aguarde ${formatRetryAfterPtBr(ipLimit.retryAfterSeconds)}.`,
     );
   }
 
@@ -97,23 +197,46 @@ export async function POST(request: Request) {
   if (!parsed.success) return apiError(firstError(parsed.error), 422, "VALIDATION_ERROR");
 
   const email = parsed.data.email;
-  const emailLimit = await rateLimit(`login-email:${email}`, 10, 15 * 60 * 1000);
+  const emailLimit = await rateLimit(loginEmailRateLimitKey(email), 10, LOGIN_WINDOW_MS);
   if (!emailLimit.success) {
-    const minutes = Math.max(1, Math.ceil(emailLimit.retryAfterSeconds / 60));
-    return rateLimitError(
+    return rateLimitFailureResponse(
       emailLimit,
-      `Muitas tentativas para este e-mail. Aguarde ${minutes} minuto(s).`,
-      "RATE_LIMITED",
+      "email",
+      `Muitas tentativas para este e-mail. Aguarde ${formatRetryAfterPtBr(emailLimit.retryAfterSeconds)}.`,
     );
   }
 
   const now = Date.now();
 
   // 1) Lockout escopado ao par (email, ipHash): falhas de outro IP não bloqueiam o dono.
-  const pair = await getLoginPairFailure(email, ipHash);
-  const pairLockedUntil = pair?.lockedUntil ? new Date(pair.lockedUntil) : null;
-  if (pair && isLockActive(pairLockedUntil, now)) {
-    return lockedUntilResponse(pairLockedUntil!, now);
+  // `resolveLoginPairFailure` expira bloqueios vencidos, reinicia janelas expiradas
+  // e aplica hard cap em registros corrompidos ANTES de validar a senha.
+  const pair = await resolveLoginPairFailure(email, ipHash, now);
+  if (pair.hardCapApplied) {
+    logAuthEvent("auth.lockout_hard_cap", {
+      scope: "pair",
+      rawRemainingSeconds: Math.ceil((pair.rawRemainingMs ?? 0) / 1000),
+      capSeconds: Math.round(LOGIN_HARD_CAP_MS / 1000),
+    });
+  }
+  if (pair.activeLock) {
+    const retryAfterSeconds = retryAfterSecondsFromMs(pair.remainingMs);
+    logAuthEvent("auth.lockout_active", {
+      scope: "pair",
+      phase: "existing",
+      retryAfterSeconds,
+      hardCapApplied: pair.hardCapApplied,
+    });
+    return lockoutResponse({
+      now,
+      remainingMs: pair.remainingMs,
+      limit: MAX_LOGIN_ATTEMPTS,
+      message: lockMessageFromSeconds(retryAfterSeconds),
+      extra: {
+        lockedUntil: pair.lockedUntil ?? new Date(now + pair.remainingMs).toISOString(),
+        hardCapApplied: pair.hardCapApplied,
+      },
+    });
   }
 
   // 2) Freio secundário distribuído por conta (múltiplos IPs): backoff curto ou Turnstile.
@@ -126,7 +249,7 @@ export async function POST(request: Request) {
   const turnstileEnabled = isTurnstileConfigured();
   const requiresCaptcha =
     turnstileEnabled &&
-    ((pair?.attempts ?? 0) >= 2 || globalStats.count >= LOGIN_GLOBAL_FAILURE_THRESHOLD);
+    (pair.attempts >= 2 || globalStats.count >= LOGIN_GLOBAL_FAILURE_THRESHOLD);
 
   if (requiresCaptcha) {
     const captcha = await verifyTurnstileToken(captchaToken, { remoteIp: ip });
@@ -139,49 +262,69 @@ export async function POST(request: Request) {
       );
     }
   } else if (globalStats.count >= LOGIN_GLOBAL_FAILURE_THRESHOLD) {
-    const latestMs = globalStats.latestFailedAt
+    const parsedLatest = globalStats.latestFailedAt
       ? new Date(globalStats.latestFailedAt).getTime()
       : now;
-    const brakeUntilMs = latestMs + LOGIN_GLOBAL_BACKOFF_MS;
+    const latestMs = Number.isFinite(parsedLatest) ? parsedLatest : now;
+    const brakeUntilMs = latestMs + GLOBAL_LOCK_MS;
     if (brakeUntilMs > now) {
-      const retryAfter = Math.max(1, Math.ceil((brakeUntilMs - now) / 1000));
-      const minutes = Math.max(1, Math.ceil(retryAfter / 60));
+      const rawRemainingMs = brakeUntilMs - now;
+      const remainingMs = Math.min(rawRemainingMs, GLOBAL_LOCK_MS);
+      const hardCapApplied = rawRemainingMs > GLOBAL_LOCK_MS;
+      const retryAfterSeconds = retryAfterSecondsFromMs(remainingMs);
+      if (hardCapApplied) {
+        logAuthEvent("auth.lockout_hard_cap", {
+          scope: "global",
+          rawRemainingSeconds: Math.ceil(rawRemainingMs / 1000),
+          capSeconds: Math.round(GLOBAL_LOCK_MS / 1000),
+        });
+      }
+      logAuthEvent("auth.lockout_active", {
+        scope: "global",
+        phase: "existing",
+        retryAfterSeconds,
+        hardCapApplied,
+      });
       await recordSecurityAudit({
         action: "security.login_global_throttle",
         ipHash,
-        metadata: { minutesRemaining: minutes, threshold: LOGIN_GLOBAL_FAILURE_THRESHOLD },
-        throttleKey: `login-global-throttle:${email}`,
+        metadata: {
+          retryAfterSeconds,
+          minutesRemaining: Math.max(1, Math.ceil(retryAfterSeconds / 60)),
+          threshold: LOGIN_GLOBAL_FAILURE_THRESHOLD,
+          hardCapApplied,
+        },
+        throttleKey: `login-global-throttle:${hashRateLimitEmail(email)}`,
       });
-      return rateLimitError(
-        rateLimitedResult(retryAfter, LOGIN_GLOBAL_FAILURE_THRESHOLD),
-        `Muitas tentativas para esta conta. Aguarde ${minutes} minuto(s).`,
-        "ACCOUNT_LOCKED",
-        { minutesRemaining: minutes, attemptsRemaining: 0, requiresCaptcha: turnstileEnabled },
-      );
+      return lockoutResponse({
+        now,
+        remainingMs,
+        limit: LOGIN_GLOBAL_FAILURE_THRESHOLD,
+        message: `Muitas tentativas para esta conta. Aguarde ${formatRetryAfterPtBr(retryAfterSeconds)}.`,
+        extra: { requiresCaptcha: turnstileEnabled },
+      });
     }
   }
 
   const user = await findUserByEmail(email);
 
   const recordPairFailure = async (targetUser: UserRecord | null) => {
-    const failure = await markLoginPairFailure(email, ipHash, now);
+    const failureNow = Date.now();
+    const failure = await markLoginPairFailure(email, ipHash, failureNow);
     await addAuditLog({
       userId: targetUser?.id ?? null,
       action: "auth.login_failed",
       ipHash,
       metadata: { attempts: failure.attempts, locked: Boolean(failure.lockedUntil) },
     });
-    return failure;
+    return { failure, failureNow };
   };
 
   const failureResponse = async (targetUser: UserRecord | null) => {
-    const failure = await recordPairFailure(targetUser);
-    const failureLock = failure.lockedUntil ? new Date(failure.lockedUntil) : null;
-    if (failureLock && isLockActive(failureLock, now)) {
-      return lockedUntilResponse(failureLock, now);
-    }
-    const captchaRequiredAfterFailure =
-      isTurnstileConfigured() && failure.attempts >= 2;
+    const { failure, failureNow } = await recordPairFailure(targetUser);
+    const lockedResponse = activePairLockoutResponse(failure, failureNow, "new");
+    if (lockedResponse) return lockedResponse;
+    const captchaRequiredAfterFailure = isTurnstileConfigured() && failure.attempts >= 2;
     return apiError("E-mail ou senha inválidos.", 401, "INVALID_CREDENTIALS", {
       attemptsRemaining: Math.max(0, MAX_LOGIN_ATTEMPTS - failure.attempts),
       ...(captchaRequiredAfterFailure ? { requiresCaptcha: true } : {}),
@@ -229,11 +372,9 @@ export async function POST(request: Request) {
             "TOTP_REQUIRED",
           );
         }
-        const failure = await recordPairFailure(user);
-        const failureLock = failure.lockedUntil ? new Date(failure.lockedUntil) : null;
-        if (failureLock && isLockActive(failureLock, now)) {
-          return lockedUntilResponse(failureLock, now);
-        }
+        const { failure, failureNow } = await recordPairFailure(user);
+        const lockedResponse = activePairLockoutResponse(failure, failureNow, "new");
+        if (lockedResponse) return lockedResponse;
         return apiError("Código 2FA inválido.", 401, "TOTP_INVALID", {
           attemptsRemaining: Math.max(0, MAX_LOGIN_ATTEMPTS - failure.attempts),
         });
@@ -241,7 +382,7 @@ export async function POST(request: Request) {
     }
   }
 
-  // Sucesso: limpa falhas do par, do e-mail (freio global) e o lockout legado.
+  // Sucesso: limpa imediatamente as falhas do par/e-mail (freio global) e o lockout legado.
   await clearLoginFailuresForEmail(email);
   await clearLoginFailures(user.id);
   await provisionUserData(user.id);

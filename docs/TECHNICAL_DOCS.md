@@ -1,13 +1,17 @@
 # Documentação Técnica — Consultor Financeiro
 
-> **Versão:** 1.3 · **Atualizado em:** 18/12/2026 · **Escopo desta revisão:** PWA instalável
-> (Android e iOS) com **zero cache de dados financeiros**: `src/app/manifest.ts`, ícones `any` e
-> `maskable` + `apple-icon.png` gerados localmente (`scripts/generate-pwa-icons.mjs`), `public/sw.js`
-> mínimo com pré-cache apenas de `/offline` + `/icons/*`, headers de `sw.js` em `next.config.mjs`,
-> exclusões no `middleware.ts`, CSP com `manifest-src`/`worker-src`/`img-src`, página offline
-> bilíngue, `<InstallAppCard />` discreto em Configurações e limpeza de `CacheStorage` no logout.
-> Inclui também o hardening das Fases 1 e 2 e o **Laboratório Visual** LGPD by design (DTOs estritos
-> `chart-dtos`, `PrivacyShieldBar`, Modo Discreto/anti-shoulder surfing, Modo Índice Base 100
+> **Versão:** 1.4 · **Atualizado em:** 19/12/2026 · **Escopo desta revisão:** correção do incidente
+> crítico de login em produção ("aguarde 1 minuto" eterno após falha): rate limit Upstash Redis passou
+> a usar o comando `EVAL` atômico no endpoint raiz (o formato anterior em `/eval` retornava `400`),
+> falha de backend agora responde **`503 SERVICE_UNAVAILABLE`** (nunca `429`), auto-cura de chave sem
+> TTL (`PTTL=-1`), lockout por `(email, ipHash)` com fonte única de verdade UTC
+> (`LOGIN_WINDOW_MS`/`LOGIN_LOCK_MS`/`GLOBAL_LOCK_MS`), expiração atômica de bloqueio/janela sem
+> extensão, hard cap de `lockedUntil` corrompido, `Retry-After`/`retryAfterSeconds` e mensagem
+> dinâmica (segundos/minutos/horas), extração determinística de IP (`x-vercel-forwarded-for` → 1º IP
+> válido de `x-forwarded-for` → `x-real-ip`), contador regressivo real na tela `/login` (somente em
+> memória) e CLI administrativo `scripts/unlock-login.ts`. Inclui o PWA instalável (Android e iOS)
+> com zero cache de dados financeiros, o hardening das Fases 1 e 2 e o **Laboratório Visual** LGPD by
+> design (DTOs estritos `chart-dtos`, `PrivacyShieldBar`, Modo Discreto, Modo Índice Base 100
 > server-side, Raio-X de Privacidade, 10 visualizações em `src/components/charts/studio/`, endpoints
 > `/api/insights/charts` e `/api/insights/export-audit`, exportações seguras CWE-1236/SVG XSS e
 > limpeza de cache SWR no logout).
@@ -129,7 +133,7 @@ Next.js (Vercel)
 ├── Middleware de sessão + CSP por nonce (sem CDNs de OCR/PDF)
 ├── Route Handlers /api/* (guardRequest async: Origin + Sec-Fetch-Site)
 ├── Validação Zod estrita + readJsonLimited (limites de payload)
-├── Rate limit distribuído fail-closed (Upstash Redis) + Turnstile opcional
+├── Rate limit distribuído fail-closed (Upstash Redis EVAL atômico; falha → 503) + Turnstile opcional
 ├── Repositório (Prisma ou demo em memória) com cofre atômico
 └── Integrações externas (AwesomeAPI, BCB; Turnstile só se configurado)
         │
@@ -145,6 +149,17 @@ Helpers centrais do hardening:
 - `src/lib/auth/cookies.ts` — nome/atributos do cookie (`__Host-cf_session` em HTTPS/produção,
   `cf_session` em HTTP local/E2E), limpeza dupla em logout/logout-all/exclusão de conta.
 - `src/lib/auth/turnstile.ts` — verificação server-side opcional (`siteverify`, timeout 5 s).
+- `src/lib/auth/login-lock.ts` — fonte única de verdade UTC para janelas/bloqueios
+  (`LOGIN_WINDOW_MS`, `LOGIN_LOCK_MS`, `GLOBAL_LOCK_MS`, `LOGIN_GLOBAL_FAILURE_WINDOW_MS`,
+  `LOGIN_HARD_CAP_MS`, `MAX_LOGIN_ATTEMPTS`), `evaluateLockDeadline` (hard cap) e
+  `nextPairFailureState` (expiração/reinício de janela).
+- `src/lib/retry-after.ts` — conversões explícitas ms→segundos, decomposição/decomposição de duração
+  (`< 60 s` segundos, `>= 60 s` minutos, `>= 3600 s` horas e minutos), formatação pt-BR/localizada e
+  relógio regressivo da UI.
+- `src/lib/auth/rate-limit-keys.ts` — chaves lógicas hasheadas (SHA-256 do e-mail normalizado, hash
+  HMAC do IP) usadas por rotas e pelo CLI de destravamento.
+- `scripts/unlock-login.ts` (`npm run auth:unlock`) — runbook CLI de status/limpeza de bloqueios por
+  e-mail em Postgres + Upstash Redis (sem rota HTTP pública).
 - `src/lib/security/audit.ts` e `src/lib/security/events.ts` — auditoria com throttle anti-flood e
   projeção pública dos eventos de segurança (sem IP bruto/PII).
 - `src/lib/markdown.ts` — `safeMarkdownUrl` / `isExternalMarkdownUrl` para o `/manual`.
@@ -214,8 +229,9 @@ src/
     privacy/           PrivacyPreferencesProvider, PrivacyShieldBar e textos mascarados
     pwa/               PwaRegister e InstallAppCard
   lib/
-    auth/              cookies, sessão, senha, TOTP, rate limit, Turnstile, e-mail (legado)
+    auth/              cookies, sessão, senha, TOTP, rate limit, login-lock, rate-limit-keys, Turnstile, e-mail (legado)
     security/          auditoria com throttle e eventos públicos de segurança
+    retry-after.ts     Retry-After em segundos, durações dinâmicas (s/min/h) e relógio regressivo
     finance/           motor financeiro, classificador de dívidas, chart-dtos,
                        normalize-index, scenario-engine, export-safe, insights-query
     import/            parsers client-side, OCR self-hosted e reconciliação
@@ -240,6 +256,7 @@ docs/
   ci/                  cópias de referência dos workflows/Dependabot
 scripts/
   vendor-ocr.mjs       vendoriza/verifica assets OCR (SHA-256)
+  unlock-login.ts      CLI administrativo de status/limpeza de bloqueio de login (Postgres + Upstash)
   generate-pwa-icons.mjs gera ícones PWA locais (Playwright/SVG)
   generate-docs.ts     Apêndice A / REFERENCE.md
   generate-pdf.mjs     PDFs oficiais (Playwright)
@@ -253,7 +270,10 @@ scripts/
   compatibilidade, mas não bloqueia o acesso.
 - **LoginFailureLock** — lockout por par `(email normalizado, ipHash)` com `failedAttempts`,
   `lockedUntil` e `lastFailedAt` (`@@unique([email, ipHash])`, índice `(email, lastFailedAt)`).
-  O IP bruto nunca é persistido — apenas o hash SHA-256 com sal. Migração idempotente
+  A janela de contagem (`LOGIN_WINDOW_MS = 15 min`) e o bloqueio (`LOGIN_LOCK_MS = 15 min`) expiram
+  por UTC epoch; bloqueio/janela vencidos são zerados atomicamente antes de nova falha, bloqueios
+  ativos não são estendidos e `lockedUntil` acima do hard cap (`LOGIN_HARD_CAP_MS`) é corrigido e
+  logado. O IP bruto nunca é persistido — apenas o hash SHA-256 com sal. Migração idempotente
   `20261222000000_login_failure_lock`.
 - **EmailToken** — **DEPRECIADO/INATIVO**: token + OTP legado, mantido apenas por compatibilidade de
   migrations. Nenhuma rota pública de recuperação ou reset de senha depende dele (o fluxo usa
@@ -388,17 +408,31 @@ create policy "own debts" on "Debt"
 
 ### Login
 
-1. Rate limits por IP (**20 / 15 min**) e por e-mail (**10 / 15 min**), com `429 RATE_LIMITED` +
-   `Retry-After`.
+1. Rate limits por IP (**20 / 15 min**, chave com hash HMAC do IP) e por e-mail (**10 / 15 min**,
+   SHA-256 do e-mail normalizado) via Upstash Redis, com `429 RATE_LIMITED` + `Retry-After` em
+   segundos inteiros e `retryAfterSeconds` no JSON.
 2. **Lockout escopado a `(emailNormalizado, ipHash)`** persistido em `LoginFailureLock` (paridade no
-   `demo-store`): após **5 falhas em 15 min** do mesmo par, a API responde `429 ACCOUNT_LOCKED` com
-   `Retry-After` e `minutesRemaining` exatos, **sem** validar bcrypt, **sem** somar novas falhas e
-   **sem** estender a janela. Falhas de outro IP não bloqueiam o dono legítimo (mitiga account lockout
-   DoS). A expiração é automática (`lockedUntil <= now` zera o contador na próxima tentativa).
+   `demo-store`), com constantes canônicas em `src/lib/auth/login-lock.ts` (`LOGIN_WINDOW_MS = 15 min`,
+   `LOGIN_LOCK_MS = 15 min`, `MAX_LOGIN_ATTEMPTS = 5`, `LOGIN_HARD_CAP_MS = LOGIN_LOCK_MS`,
+   `GLOBAL_LOCK_MS = 5 min`). Toda comparação usa UTC epoch (`Date.now()`), sem dependência de fuso.
+   - Antes de validar a senha, `resolveLoginPairFailure` resolve o estado atomicamente: bloqueio
+     vencido (`lockedUntil <= now`) zera `failedAttempts = 0`, limpa `lockedUntil = null` e reinicia a
+     janela; janela vencida sem bloqueio ativo também zera o contador; bloqueio ativo retorna
+     `429 ACCOUNT_LOCKED` **sem** validar bcrypt, **sem** incrementar e **sem** estender `lockedUntil`.
+   - **Hard cap:** se `lockedUntil` estiver no futuro além de `LOGIN_HARD_CAP_MS` (registro
+     corrompido, ex.: ano 2099), o prazo efetivo é limitado a `now + LOGIN_HARD_CAP_MS`, corrigido no
+     banco e registrado em log (`auth.lockout_hard_cap`), nunca travando indefinidamente nem exibindo
+     "1 minuto".
+   - A 5ª falha do par cria `lockedUntil = now + 15 min` e responde `429 ACCOUNT_LOCKED` com
+     `Retry-After` (segundos inteiros), `retryAfterSeconds`, `lockedUntil` e mensagem dinâmica
+     coerente: `< 60 s` → segundos; `>= 60 s` → minutos; `>= 3600 s` → horas e minutos
+     (`src/lib/retry-after.ts`). Uma falha isolada nunca se soma a outra após a janela expirar.
+   - Falhas de outro IP não bloqueiam o dono legítimo (mitiga account lockout DoS).
 3. **Freio secundário distribuído por conta:** após **15 falhas globais em 60 min** (somando pares de
    IPs distintos), se Turnstile estiver configurado o login passa a exigi-lo; caso contrário aplica
-   backoff curto de **5 min** (`429 ACCOUNT_LOCKED`) e audita `security.login_global_throttle`. A janela
-   expira sozinha e nunca é estendida por novas tentativas durante o bloqueio.
+   backoff curto de **5 min** (`GLOBAL_LOCK_MS`, `429 ACCOUNT_LOCKED` com `retryAfterSeconds` real) e
+   audita `security.login_global_throttle`. A janela expira sozinha e nunca é estendida por novas
+   tentativas durante o bloqueio.
 4. **Turnstile opcional:** exigido em `register` e `reset-password` quando configurado, e em `login`
    após 2 falhas do par `(email, ipHash)` ou 15 falhas globais. Ausente/inválido → `403 CAPTCHA_FAILED`.
    Sem as chaves (dev local / E2E) o controle degrada graciosamente sem bloquear.
@@ -408,15 +442,22 @@ create policy "own debts" on "Debt"
 8. Cookie de sessão: em produção HTTPS `__Host-cf_session` (`HttpOnly`, `Secure`, `SameSite=Strict`,
    `Path=/`, **sem `Domain`**, `maxAge` 15 dias); em dev/E2E local HTTP mantém `cf_session` sem
    `Secure`. O cookie legado `cf_session` é ignorado como credencial em produção e limpo no login.
-9. Sucesso limpa todos os pares do e-mail (`LoginFailureLock`), o contador legado do usuário e o freio
-   global; a resposta inclui `attemptsRemaining` nas falhas (4, 3, 2, 1) e `minutesRemaining` no
-   bloqueio, refletidos dinamicamente na UI (`auth.loginAttemptsRemaining`,
-   `auth.loginLockedMinutes`, `auth.loginRateLimited`).
+9. Sucesso limpa imediatamente todos os pares do e-mail (`LoginFailureLock`), o contador legado do
+   usuário e o freio global; a resposta inclui `attemptsRemaining` nas falhas (4, 3, 2, 1) e
+   `minutesRemaining`/`retryAfterSeconds` no bloqueio.
+10. **Tela `/login`:** limpa alertas antigos ao reenviar; em `429` exibe a mensagem real da API
+    (pt-BR) ou a mensagem localizada equivalente (en-US, mesmas chaves de duração) e um contador
+    regressivo `MM:SS`/`HH:MM:SS` derivado de `retryAfterSeconds`, mantido apenas em memória (nunca em
+    `localStorage`/`sessionStorage`), liberando o botão ao zerar; em `503 SERVICE_UNAVAILABLE` exibe
+    aviso distinto de indisponibilidade temporária (`login-service-unavailable`) sem contador nem
+    bloqueio.
 
 O endpoint de login aceita `totp` (6 dígitos), `recoveryCode`, `turnstileToken` (ou alias
 `captchaToken`). Códigos de recuperação são normalizados, comparados por SHA-256 com escopo do usuário
 e consumidos de forma atômica (`usedAt`), impedindo reutilização. A UI de `/login` exibe a mensagem
-dinâmica localizada e limpa alertas antigos ao reenviar o formulário.
+dinâmica localizada (`auth.loginLockedDuration`, `auth.loginRateLimitedDuration`, `auth.loginCountdown`,
+`auth.serviceUnavailableTitle`/`auth.serviceUnavailable`, chaves de duração `duration.*`) e limpa
+alertas antigos ao reenviar o formulário.
 
 ### Recuperação de senha sem e-mail
 
@@ -565,17 +606,68 @@ ambiente:
 
 ### Rate limit distribuído e Turnstile
 
-- `src/lib/auth/rate-limit.ts` usa Upstash Redis REST (`/eval` com script Lua atômico `INCR`+`PEXPIRE`)
-  quando `UPSTASH_REDIS_REST_URL`/`TOKEN` estão configurados.
+- `src/lib/auth/rate-limit.ts` usa Upstash Redis REST quando `UPSTASH_REDIS_REST_URL`/`TOKEN` estão
+  configurados: `POST` no endpoint raiz com o comando atômico `["EVAL", scriptLua, "1", chave, janelaMs]`.
+  O script Lua executa `INCR` + `PEXPIRE` + `PTTL` numa única operação e faz **auto-cura** de chave
+  sem expiração (`PTTL == -1`): aplica `PEXPIRE` com a janela máxima esperada, retorna o flag
+  `healed=1` e registra o log estruturado `rate_limit_ttl_healed` (apenas `keyType`, sem chave/PII).
+  > **Incidente v1.3 (corrigido na v1.4):** a v1.3 chamava `POST /eval` com body
+  > `[script, 1, chave, janela]`, formato que o Upstash rejeita com
+  > `400 ERR wrong number of arguments for 'eval' command`. O `catch` retornava `failClosedResult`
+  > (`retryAfterSeconds: 60`) e as rotas convertiam isso em `429 RATE_LIMITED "Aguarde 1 minuto(s)"`
+  > repetidamente por horas, mesmo com o Redis saudável (PING 200) e sem criar chaves. A correção usa
+  > o comando `EVAL` no endpoint raiz, `Retry-After` real e `503` para falha de backend.
+- Chaves lógicas (`src/lib/auth/rate-limit-keys.ts`) usam SHA-256 do e-mail normalizado
+  (`login-email:*`, `reset-email:*`) e hash HMAC do IP (`login-ip:*`, `reset:*`, `register:*`) — nunca
+  e-mail/IP bruto no Redis. Sem IP confiável (ex.: teste local sem cabeçalhos), o balde por IP usa
+  identidade efêmera (`untrusted-<uuid>` por requisição) para não compartilhar um único balde global
+  entre contas; o lockout por par continua isolado por `(email, ipHash)`.
+- Extração determinística de IP (`src/lib/api.ts`): `x-vercel-forwarded-for` → primeiro IP **válido**
+  de `x-forwarded-for` → `x-real-ip` (ignora valores malformados/`unknown`), aceitando IPv4/IPv6 e
+  removendo porta/colchetes.
 - Em produção (`VERCEL_ENV=production`, ou `NODE_ENV=production` sem bypass local), Redis ausente ou
-  falha de rede/HTTP resulta em **fail-closed** (`success: false`, backend `"unavailable"`,
-  `Retry-After`), com log JSON estruturado. O fallback em memória fica restrito a dev/test/E2E local
+  falha de rede/HTTP/timeout (1,5 s) é **fail-closed** (`success: false`, backend `"unavailable"`),
+  porém a resposta é **HTTP `503 SERVICE_UNAVAILABLE`** com código `SERVICE_UNAVAILABLE`, header
+  `Retry-After`, `retryAfterSeconds` e mensagem própria (`"Serviço de autenticação temporariamente
+  indisponível. Tente novamente em instantes."` nas rotas de autenticação) — nunca `429`/senha errada.
+  Logs JSON estruturados sem PII: `rate_limit_redis_failed`/`rate_limit_unavailable` (backend) e
+  `auth.rate_limited`, `auth.lockout_active`, `auth.lockout_hard_cap`, `auth.limiter_backend_error`
+  (rota de login). O fallback em memória fica restrito a dev/test/E2E local
   (`E2E_DISABLE_RATE_LIMIT=true` é proibido em produção).
 - Cobertura: login (IP/e-mail), register (5/60 min por IP), reset-password (IP 5/15 min + e-mail
   5/60 min), smart-parse (20/15 min por usuário), reconcile (10/15 min por usuário), import
-  (10/5 min), reset-financial (5/h), recovery-codes (5/15 min).
+  (10/5 min), reset-financial (5/h), recovery-codes (5/15 min), insights/charts (60/min).
+- `resetRateLimit` usa `["DEL", chave]` no endpoint raiz do Upstash (mesma correção de protocolo).
 - Turnstile opcional: verificação server-side via `https://challenges.cloudflare.com/turnstile/v0/siteverify`
   (timeout 5 s); sem chaves configuradas degrada graciosamente.
+
+#### Runbook operacional — destravamento de login (sem rota HTTP pública)
+
+Script CLI `scripts/unlock-login.ts` (`npm run auth:unlock -- ...`), para uso administrativo em
+incidente real (não expõe rota HTTP):
+
+```bash
+# Status: contador/prazo por par (sem IP bruto), lockout legado, freio global e TTL das chaves Redis
+npm run auth:unlock -- status --email usuario@exemplo.com
+# (opcional) --env-file .env.production.local
+
+# Limpeza: apaga LoginFailureLock do e-mail, zera User.failedLoginAttempts/lockedUntil e
+# remove as chaves cf:rl:login-email:* e cf:rl:reset-email:* no Upstash Redis
+npm run auth:unlock -- clear --email usuario@exemplo.com
+```
+
+Variáveis necessárias: `DATABASE_URL_UNPOOLED` (ou `DATABASE_URL`) e `UPSTASH_REDIS_REST_URL`/
+`UPSTASH_REDIS_REST_TOKEN` (fallback `KV_REST_API_URL`/`KV_REST_API_TOKEN`). Em emergência, o
+equivalente SQL seguro (idempotente, apenas para o e-mail normalizado) é:
+
+```sql
+DELETE FROM "LoginFailureLock" WHERE email = lower(trim('usuario@exemplo.com'));
+UPDATE "User" SET "failedLoginAttempts" = 0, "lockedUntil" = NULL WHERE email = lower(trim('usuario@exemplo.com'));
+```
+
+e, no Upstash, apagar as chaves de rate limit do e-mail (o `clear` faz isso via `DEL`, sem imprimir
+tokens). Antes de limpar, confirme em `status` que se trata de bloqueio real; o script nunca exibe
+senha, token ou IP bruto.
 
 ### Limites de payload e anti-ReDoS
 
@@ -1054,7 +1146,7 @@ O escopo é unificado para `INCOME` e `EXPENSE`/`REFUND` na mesma fonte de verda
 | Método | Rota | Descrição |
 | --- | --- | --- |
 | POST | `/api/auth/register` | Rate limit 5/60 min por IP, Turnstile opcional, cria conta, provisiona dados, gera 10 códigos de recuperação e inicia sessão (`201`). |
-| POST | `/api/auth/login` | Rate limits IP/e-mail, lockout por `(email, ipHash)` (5/15 min), freio global (15/60 min), Turnstile opcional após 2 falhas; `429 ACCOUNT_LOCKED`/`429 RATE_LIMITED` com `Retry-After`; cookie `__Host-cf_session` em produção. |
+| POST | `/api/auth/login` | Rate limits IP/e-mail (chaves hash), lockout por `(email, ipHash)` (5/15 min, expiração atômica e hard cap), freio global (15/60 min, backoff 5 min), Turnstile opcional após 2 falhas; `429 ACCOUNT_LOCKED`/`429 RATE_LIMITED` com `Retry-After` em segundos + `retryAfterSeconds` no JSON e mensagem dinâmica (s/min/h); `503 SERVICE_UNAVAILABLE` se o backend de rate limit falhar; cookie `__Host-cf_session` em produção. |
 | POST | `/api/auth/logout` | Encerra sessão limpando `__Host-cf_session` e o legado `cf_session` em produção. |
 | POST | `/api/auth/logout-all` | Invalida todas as sessões do usuário e limpa ambos os cookies. |
 | GET | `/api/auth/session` | Estado da sessão e idade da senha. |
@@ -1089,9 +1181,11 @@ O escopo é unificado para `INCOME` e `EXPENSE`/`REFUND` na mesma fonte de verda
 | POST | `/api/insights/export-audit` | `guardRequest` (CSRF `Origin` + `Sec-Fetch-Site`) + `requireApiUser` + Zod `.strict()` `{ chartId: enum(10), format: "CSV"\|"PNG"\|"SVG"\|"PRINT", anonymizedIndex: boolean }`. Grava `AuditLog` `privacy.report_exported` com IP em hash e apenas esses três metadados (sem valores financeiros/descrições/PII). |
 
 Todas as rotas mutantes usam `await guardRequest(request)` (CSRF `Origin` + `Sec-Fetch-Site`) e
-`requireApiUser` (autenticação + escopo). Respostas `429` incluem `Retry-After` e códigos
-`RATE_LIMITED`/`ACCOUNT_LOCKED`; payload acima do limite retorna `413 PAYLOAD_TOO_LARGE`; falha de
-Turnstile retorna `403 CAPTCHA_FAILED`; origem inválida retorna `403 CSRF_BLOCKED`/`CSRF_REJECTED`.
+`requireApiUser` (autenticação + escopo). Respostas `429` incluem `Retry-After` em segundos inteiros,
+`retryAfterSeconds` no JSON e códigos `RATE_LIMITED`/`ACCOUNT_LOCKED`; indisponibilidade do backend de
+rate limit retorna `503 SERVICE_UNAVAILABLE` (nunca `429`); payload acima do limite retorna
+`413 PAYLOAD_TOO_LARGE`; falha de Turnstile retorna `403 CAPTCHA_FAILED`; origem inválida retorna
+`403 CSRF_BLOCKED`/`CSRF_REJECTED`.
 
 ## 10. Motor financeiro
 
@@ -1502,7 +1596,7 @@ na porta 3100 com `DEMO_MODE=true` e `ALLOW_LOCAL_DEMO_MODE=true`, allowlist que
 - `npm run ocr:vendor` — copia/baixa e verifica SHA-256 dos assets OCR em `public/ocr/`.
 - `npm run docs:generate` — regenera `docs/REFERENCE.md` e o Apêndice A de `docs/TECHNICAL_DOCS.md`.
 - `npm run docs:pdf` — regenera `docs/Documentacao-Tecnica.pdf` e `docs/Manual-do-Usuario.pdf`
-  (Playwright `page.pdf()`, versão 1.1).
+  (Playwright `page.pdf()`, versão 1.4).
 
 ### Vitest
 
@@ -1510,7 +1604,14 @@ na porta 3100 com `DEMO_MODE=true` e `ALLOW_LOCAL_DEMO_MODE=true`, allowlist que
 npm test
 ```
 
-A suíte cobre **338 casos em 36 arquivos** em `tests/`, incluindo `pwa.test.ts` (10) — manifest
+A suíte cobre **348 casos em 36 arquivos** em `tests/`, incluindo a regressão do incidente de login
+(`security-core.test.ts` (26) e `security-api.test.ts` (17)): 1 falha não bloqueia / bloqueia no limite /
+não estende durante o bloqueio / desbloqueia ao expirar e zera o contador; falha isolada antiga não
+soma após a janela; `Retry-After`/`retryAfterSeconds`/texto coerentes em 45 s, 15 min e 60 min;
+falha do Upstash retorna `503 SERVICE_UNAVAILABLE` (nunca `429`) com logs `auth.*` sem PII; `EVAL`
+atômico no endpoint raiz + auto-cura `TTL=-1` (`rate_limit_ttl_healed`); hard cap de `lockedUntil`
+corrompido; extração determinística de IP e isolamento por `(email, ipHash)` — além de `pwa.test.ts`
+(10) — manifest
 standalone/ícones `any` e `maskable` separados, verificação física dos PNGs (`180×180`, `192×192`,
 `512×512`, RGB opaco), análise estática do `public/sw.js` (bypass de `/api/`, `?_rsc=`, não-`GET`,
 `Authorization`, ausência de rotas autenticadas, `CLEAR_ALL_CACHES` same-origin), headers de `sw.js`
@@ -1524,7 +1625,7 @@ endpoints `/api/insights/charts` (401, anti-IDOR, `Zod.strict`, headers privados
 rate limit 60/min com `Retry-After`) e `/api/insights/export-audit` (CSRF `CSRF_BLOCKED`/
 `CSRF_REJECTED`, `AuditLog` `privacy.report_exported` sem PII), além de paridade i18n e SSR do
 `<AmountValue />`/`PrivacyShieldBar` em Modo Discreto — e os novos `security-core.test.ts`
-(22), `session-cookie.test.ts` (3), `security-api.test.ts` (11) e `refund-pocket-atomic.test.ts` (5) —
+(26), `session-cookie.test.ts` (3), `security-api.test.ts` (17) e `refund-pocket-atomic.test.ts` (5) —
 `DEMO_MODE` fail-closed, `__Host-cf_session`/fallback/limpeza, `Sec-Fetch-Site`/`CSRF_REJECTED` +
 auditoria, `getAllowedOrigins`, CSV Formula Injection (`CWE-1236`), limites de payload (`bulk-category`
 > 500 IDs, import > 2 MB/5000 linhas, smart-parse > 32 KB), anti-ReDoS (< 200 ms em 50 KB),
@@ -1588,7 +1689,7 @@ npm run test:e2e
 
 A suíte sobe o app em modo demo na porta `3100` (`DEMO_MODE=true`, `ALLOW_LOCAL_DEMO_MODE=true`,
 `E2E_DISABLE_RATE_LIMIT=true`, `NEXT_PUBLIC_APP_URL=http://localhost:3100`). Em CI, o workflow instala o
-Chromium e publica o relatório em caso de falha. São **61 cenários E2E** (42 existentes + 8 de
+Chromium e publica o relatório em caso de falha. São **62 cenários E2E** (42 existentes + 9 de
 `e2e/security-hardening.spec.ts` + 6 de `e2e/insights-studio.spec.ts` + 5 de `e2e/pwa.spec.ts`:
 `/manifest.webmanifest` público 200/standalone sem redirect; headers de `/sw.js` e ícones/apple-touch-icon
 200 `image/png`; `/offline` em desktop/mobile 390×844 pt-BR/en-US sem erros/CSP; Service Worker em
@@ -1600,9 +1701,12 @@ valores em DOM/`aria-label`/`title` + auto-proteção por blur; Modo Índice com
 /api/insights/charts?mode=index` sem valores absolutos + exportação CSV/SVG com auditoria e marca
 d'água; lente de escopo, drawer sanitizado, simulador local com zero rede, Raio-X, tabela acessível
 e CSV sem fórmula; mobile 390px em en-US/dark sem overflow; logout limpando DOM/cache e encerrando
-acesso. Os 8 cenários de `e2e/security-hardening.spec.ts`: exclusão de despesa `PROFESSIONAL RECEIVED` com modal/cancelamento/
+acesso. Os 9 cenários de `e2e/security-hardening.spec.ts`: exclusão de despesa `PROFESSIONAL RECEIVED` com modal/cancelamento/
 estorno no cofre; tentativas inválidas com mensagens dinâmicas + banner do Dashboard + cartão
-**Atividade recente de segurança** em pt-BR/en-US; bloqueio `ACCOUNT_LOCKED` em en-US; `/api/health`
+**Atividade recente de segurança** em pt-BR/en-US; **503 com aviso visual distinto de indisponibilidade
+(`login-service-unavailable`) + 429 com contador regressivo real (2 s) liberando o botão sem persistir
+storage + login com sucesso após o desbloqueio**; bloqueio `ACCOUNT_LOCKED` em en-US com mensagem
+dinâmica, contador `15:00` e botão desabilitado (bloqueio real confirmado via API); `/api/health`
 minimizado e `/api/health/details` 401; `/manual` pt/en sem HTML/links perigosos e sem violação de CSP;
 `/importar` + OCR sem requisições externas (assets `/ocr/`); CSV com `=HYPERLINK(...)` neutralizado por
 `'`; `CSRF_REJECTED` para `Sec-Fetch-Site: cross-site`/`same-site`). Os testes cobrem o cadastro com confirmação dos 10
@@ -1662,8 +1766,14 @@ Efetivos** x **Adiantamento Quinzenal (Transferência neutra)** na aba Holerite.
 - `src/lib/logger.ts` centraliza logs JSON com redação de campos sensíveis; falhas de Redis no rate
   limit e falhas de auditoria geram log JSON estruturado sem PII.
 - `global-error.tsx` registra erros de UI com `digest`, sem dados financeiros.
+- Eventos estruturados de autenticação/limiter (sem e-mail, IP bruto, chave ou token):
+  `auth.rate_limited` (429 de IP/e-mail), `auth.lockout_active` (429 de par ou freio global),
+  `auth.lockout_hard_cap` (registro corrompido limitado ao teto), `auth.limiter_backend_error`
+  (falha do Upstash → 503), `rate_limit_redis_failed`, `rate_limit_unavailable`,
+  `rate_limit_ttl_healed` (auto-cura de `PTTL=-1`) e `security.login_global_throttle`.
 - Alertas sugeridos: `security.csrf_rejected`, `security.login_global_throttle`, `auth.login_failed`,
-  falhas de Redis (`rate_limit_redis_failed`/`rate_limit_unavailable`), erros 5xx e latência de APIs.
+  `auth.limiter_backend_error`, `rate_limit_redis_failed`/`rate_limit_unavailable`,
+  `rate_limit_ttl_healed`, `auth.lockout_hard_cap`, erros 5xx e latência de APIs.
 
 ## 16. Roadmap técnico
 
@@ -1707,10 +1817,17 @@ Próximos passos planejados:
   enviado é sanitizado e limitado a 32 KB / 500 linhas.
 - Cotações e indicadores dependem de APIs públicas.
 - O modo demo não persiste dados e é proibido em `VERCEL_ENV=production`.
-- Rate limit distribuído e lockout dependem de Upstash Redis em produção; indisponibilidade do Redis
-  faz as rotas protegidas falharem fechado (`429 RATE_LIMITED` com `Retry-After`) em vez de degradar.
-- O lockout por `(email, ipHash)` usa o IP do cabeçalho `x-forwarded-for` confiado pela Vercel; proxies
-  mal configurados fora da Vercel podem exigir ajuste de confiança.
+- Rate limit distribuído e lockout dependem de Upstash Redis em produção; indisponibilidade ou
+  misconfiguração do Redis faz as rotas protegidas falharem fechado com **`503 SERVICE_UNAVAILABLE`**
+  (`Retry-After` + mensagem própria "Serviço de autenticação temporariamente indisponível. Tente
+  novamente em instantes." nas rotas de autenticação), nunca mascará-la como `429` de bloqueio.
+- Extração de IP (`src/lib/api.ts`) prioriza `x-vercel-forwarded-for`, depois o primeiro IP válido de
+  `x-forwarded-for` e `x-real-ip`; proxies fora da Vercel devem encaminhar esses cabeçalhos. Sem IP
+  confiável, os baldes por IP usam identidade efêmera por requisição (sem balde global compartilhado)
+  e o lockout por par permanece isolado por `(email, ipHash)`.
+- Bloqueios por par expiram automaticamente em 15 min; o contador na tela `/login` é apenas em
+  memória e reinicia a cada carregamento (a fonte de verdade é o backend). Em incidente real, o
+  administrador pode usar `npm run auth:unlock -- clear --email <e-mail>` (seção 6).
 - Turnstile é opcional; sem as chaves configuradas não há desafio anti-bot (apenas rate limit/lockout).
 - Seed usa dados anonimizados de referência; não representa uma pessoa real.
 - O Laboratório Visual depende de dados agregados (transações até o limite do dashboard, dívidas
@@ -1802,8 +1919,11 @@ Próximos passos planejados:
   esperada no idioma ativo (`confirmWord.delete` / `confirmWord.reset`).
 - **Chaves de segurança (Fases 1 e 2)**: erros `errors.CSRF_REJECTED`, `errors.PAYLOAD_TOO_LARGE`,
   `errors.CAPTCHA_FAILED` (além de `CSRF_BLOCKED`, `RATE_LIMITED`, `ACCOUNT_LOCKED`,
-  `CONFIRM_REVERSE_POCKET_REQUIRED`); login dinâmico (`auth.loginLockedMinutes`,
-  `auth.loginAttemptsRemaining`, `auth.loginRateLimited`); exclusão/estorno (`transactions.deleteTitle`,
+  `CONFIRM_REVERSE_POCKET_REQUIRED`, `SERVICE_UNAVAILABLE`); login dinâmico (`auth.loginLockedMinutes`,
+  `auth.loginAttemptsRemaining`, `auth.loginRateLimited` e as chaves de duração/contador/503:
+  `duration.seconds`/`duration.minutes`/`duration.hours`/`duration.hoursMinutes`,
+  `auth.loginLockedDuration`, `auth.loginRateLimitedDuration`, `auth.loginCountdown`,
+  `auth.serviceUnavailableTitle`, `auth.serviceUnavailable`); exclusão/estorno (`transactions.deleteTitle`,
   `transactions.deleteReverseTitle`, `transactions.deleteReverseWarning`,
   `transactions.deleteConfirmReverse`, `transactions.deleteConfirmAction`, `transactions.deleteDone`,
   `transactions.deleteReverseDone`); cartão de atividade (`settings.securityEvents.*`, incluindo uma
@@ -1878,7 +1998,7 @@ Próximos passos planejados:
 
 <!-- BEGIN GENERATED -->
 
-<!-- Gerado automaticamente por scripts/generate-docs.ts em 2026-12-18. -->
+<!-- Gerado automaticamente por scripts/generate-docs.ts em 2026-12-19. -->
 
 ### Categorias padrão
 

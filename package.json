@@ -21,7 +21,8 @@
     "docs:pdf": "node scripts/generate-pdf.mjs",
     "postinstall": "prisma generate",
     "ocr:vendor": "node scripts/vendor-ocr.mjs",
-    "pwa:icons": "node scripts/generate-pwa-icons.mjs"
+    "pwa:icons": "node scripts/generate-pwa-icons.mjs",
+    "auth:unlock": "tsx scripts/unlock-login.ts"
   },
   "prisma": {
     "seed": "tsx prisma/seed.ts"

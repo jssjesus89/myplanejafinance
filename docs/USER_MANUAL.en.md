@@ -1,6 +1,6 @@
 # User Manual — Consultor Financeiro
 
-> Version 1.3 — Updated December 2026
+> Version 1.4 - Updated December 2026
 >
 > This manual is the official product usage source in English. The **User manual** page inside the
 > application (when the interface language is **English (US)**) renders exactly this file. In
@@ -649,8 +649,12 @@ if needed.
 
 ## 13. Troubleshooting
 
-- **Account locked (`ACCOUNT_LOCKED`):** wait the indicated minutes; the lock is scoped to email +
-  device/IP (5 failures/15 min) and expires automatically. Try another trusted device if needed.
+- **Account locked (`ACCOUNT_LOCKED`):** wait the actual time shown — the screen displays the real
+  remaining time (seconds, minutes or hours) and a countdown clock, releasing the button when it
+  reaches zero. The lock is scoped to email + device/IP (5 failures/15 min) and expires
+  automatically; it is never extended by attempts made during the lock. If you have another trusted
+  device, sign in from it. For real incidents, administrators can clear a specific email with
+  `npm run auth:unlock -- clear --email <email>` (see technical notes).
 - **Password expired:** renew it at `/renovar-senha`.
 - **2FA code rejected:** check the device clock and try a recovery code if needed.
 - **Import found no valid transactions:** check that the document contains date, description and
@@ -659,8 +663,13 @@ if needed.
 - **Quotes unavailable:** the screen shows the latest available values and the fallback indicator.
 - **Language did not change:** reload the page; authenticated users have the preference saved in the
   account.
-- **`RATE_LIMITED`:** too many requests in a short period; wait for the time shown in `Retry-After`
-  (minutes remaining) before trying again.
+- **`RATE_LIMITED`:** too many requests in a short period; wait for the actual time shown in
+  `Retry-After`/`retryAfterSeconds` (seconds, minutes or hours) and the on-screen countdown before
+  trying again.
+- **Service temporarily unavailable (`503` / `SERVICE_UNAVAILABLE`):** a momentary failure of the
+  distributed rate-limit backend. It is neither a wrong password nor an account lock: the screen shows
+  a distinct notice (“Authentication service is temporarily unavailable. Please try again in a
+  moment.”) and starts no countdown. Try again shortly.
 - **`PAYLOAD_TOO_LARGE`:** import above 2 MB/5,000 rows or classifier text above 32 KB; split the file
   into smaller batches or shorten the text.
 - **`CAPTCHA_FAILED`:** the anti-bot (Turnstile) token was missing, expired or invalid; reload the
@@ -675,8 +684,32 @@ if needed.
 (`Authorization: Bearer <HEALTHCHECK_TOKEN>` or an authenticated session). The `reset-password`
 route (`POST /api/auth/reset-password`) uses dual rate limiting (IP + email). Recent activity is served by
 `GET /api/account/security-events`. In production, distributed rate limiting requires Upstash Redis
-(fail-closed). Quality: `npm run lint` via `eslint.config.mjs`; CI lives in `.github/workflows/`
-(`ci.yml`, `codeql.yml`) with Dependabot.
+(fail-closed): when Redis is unavailable or misconfigured, authentication routes respond
+`503 SERVICE_UNAVAILABLE` with a dedicated message (never a lockout `429`). Login locks expire
+automatically (15 min per email + device/IP pair; 5 min global brake) and a hard cap corrects corrupted
+`lockedUntil` records.
+
+**Operational login unlock (no public HTTP route):** in a real incident, administrators can inspect
+status and clear a specific email's lock with the CLI:
+
+```bash
+npm run auth:unlock -- status --email user@example.com
+npm run auth:unlock -- clear  --email user@example.com
+```
+
+Requires `DATABASE_URL_UNPOOLED` (or `DATABASE_URL`) and `UPSTASH_REDIS_REST_URL`/
+`UPSTASH_REDIS_REST_TOKEN` (fallback `KV_REST_API_URL`/`KV_REST_API_TOKEN`); `--env-file <file>`
+loads an env file. It deletes the email's `LoginFailureLock` rows, clears the legacy `User` lockout
+fields and removes the email rate-limit keys in Upstash without printing tokens, passwords or raw IPs.
+Safe SQL equivalent:
+
+```sql
+DELETE FROM "LoginFailureLock" WHERE email = lower(trim('user@example.com'));
+UPDATE "User" SET "failedLoginAttempts" = 0, "lockedUntil" = NULL WHERE email = lower(trim('user@example.com'));
+```
+
+Quality: `npm run lint` via `eslint.config.mjs`; CI lives in `.github/workflows/` (`ci.yml`,
+`codeql.yml`) with Dependabot.
 
 ---
 

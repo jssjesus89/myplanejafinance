@@ -54,30 +54,58 @@ vi.mock("@/lib/api", () => ({
       { ok: false, error: message, code, ...(extra ?? {}) },
       { status, ...(headers ? { headers } : {}) },
     ),
+  AUTH_SERVICE_UNAVAILABLE_MESSAGE:
+    "Serviço de autenticação temporariamente indisponível. Tente novamente em instantes.",
+  SERVICE_UNAVAILABLE_MESSAGE: "Serviço temporariamente indisponível. Tente novamente em instantes.",
   rateLimitError: (
-    result: { retryAfterSeconds: number; limit: number },
+    result: { retryAfterSeconds: number; limit: number; backend?: string },
     message: string,
     code = "RATE_LIMITED",
     extra?: Record<string, unknown>,
-  ) =>
-    Response.json(
+    options?: { unavailableMessage?: string },
+  ) => {
+    if (result.backend === "unavailable") {
+      const retryAfterSeconds = Math.max(1, Math.ceil(result.retryAfterSeconds || 30));
+      return Response.json(
+        {
+          ok: false,
+          error: options?.unavailableMessage ?? "Serviço temporariamente indisponível. Tente novamente em instantes.",
+          code: "SERVICE_UNAVAILABLE",
+          retryAfterSeconds,
+          retryAfter: retryAfterSeconds,
+          unavailable: true,
+        },
+        {
+          status: 503,
+          headers: {
+            "Retry-After": String(retryAfterSeconds),
+            "X-RateLimit-Limit": String(result.limit),
+            "X-RateLimit-Backend": "unavailable",
+          },
+        },
+      );
+    }
+    const retryAfter = Math.max(1, Math.ceil(result.retryAfterSeconds));
+    return Response.json(
       {
         ok: false,
         error: message,
         code,
-        retryAfter: Math.max(1, result.retryAfterSeconds),
-        minutesRemaining: Math.max(1, Math.ceil(result.retryAfterSeconds / 60)),
+        retryAfter,
+        retryAfterSeconds: retryAfter,
+        minutesRemaining: Math.max(1, Math.ceil(retryAfter / 60)),
         ...(extra ?? {}),
       },
       {
         status: 429,
         headers: {
-          "Retry-After": String(Math.max(1, result.retryAfterSeconds)),
+          "Retry-After": String(retryAfter),
           "X-RateLimit-Limit": String(result.limit),
           "X-RateLimit-Remaining": "0",
         },
       },
-    ),
+    );
+  },
   readJson: async (request: Request) => {
     try {
       return await request.json();
@@ -119,6 +147,8 @@ vi.mock("@/lib/api", () => ({
     request.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ?? "unknown",
   clientIpHash: (request: Request) =>
     `ip-${request.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ?? "unknown"}`,
+  clientRateLimitIdentity: (request: Request) =>
+    `ip-${request.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ?? "unknown"}`,
 }));
 
 vi.mock("@/lib/revalidate", () => ({
@@ -149,7 +179,12 @@ import {
   markLoginPairFailure,
   resetFinancialData,
 } from "@/lib/repository";
-import { isLockActive } from "@/lib/auth/login-lock";
+import {
+  LOGIN_HARD_CAP_MS,
+  LOGIN_LOCK_MS,
+  LOGIN_WINDOW_MS,
+  isLockActive,
+} from "@/lib/auth/login-lock";
 
 const ORIGIN = "http://localhost:3000";
 
@@ -714,6 +749,351 @@ describe("segurança de eventos, auditoria e exportação", () => {
       const log = state.auditLogs.find((item) => item.action === action);
       expect(log?.ipHash).toBeTruthy();
       expect(JSON.stringify(log?.metadata ?? {})).not.toContain("padaria audit");
+    }
+  });
+});
+
+describe("regressão de bloqueio de login, falha de Redis e hard cap", () => {
+  it("1 falha não bloqueia; bloqueia no limite; não estende durante o bloqueio; desbloqueia ao expirar e zera contador", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      const start = new Date("2026-02-01T12:00:00.000Z");
+      vi.setSystemTime(start);
+      const user = await createUser({
+        firstName: "Regressao",
+        email: "regressao-login@example.com",
+        passwordHash: await hashPassword("Correta@12345"),
+      });
+      const attempt = (password: string) =>
+        loginRoute(
+          jsonRequest(
+            "/api/auth/login",
+            "POST",
+            { email: user.email, password },
+            { ip: "203.0.113.50" },
+          ),
+        );
+
+      // 1ª falha: NÃO bloqueia.
+      const first = await attempt("Errada@12345");
+      expect(first.status).toBe(401);
+      const firstBody = (await first.json()) as { code?: string; attemptsRemaining?: number };
+      expect(firstBody.code).toBe("INVALID_CREDENTIALS");
+      expect(firstBody.attemptsRemaining).toBe(4);
+
+      for (let failure = 2; failure <= 4; failure += 1) {
+        const response = await attempt("Errada@12345");
+        expect(response.status).toBe(401);
+        const body = (await response.json()) as { attemptsRemaining?: number };
+        expect(body.attemptsRemaining).toBe(5 - failure);
+      }
+
+      // 5ª falha: bloqueia por 15 min (900s), com mensagem dinâmica em minutos.
+      const fifth = await attempt("Errada@12345");
+      expect(fifth.status).toBe(429);
+      expect(fifth.headers.get("retry-after")).toBe("900");
+      const fifthBody = (await fifth.json()) as {
+        code?: string;
+        retryAfterSeconds?: number;
+        minutesRemaining?: number;
+        error?: string;
+        lockedUntil?: string;
+      };
+      expect(fifthBody.code).toBe("ACCOUNT_LOCKED");
+      expect(fifthBody.retryAfterSeconds).toBe(900);
+      expect(fifthBody.minutesRemaining).toBe(15);
+      expect(fifthBody.error).toContain("15 minuto(s)");
+      const originalLockedUntil = fifthBody.lockedUntil!;
+      expect(originalLockedUntil).toBe(new Date(start.getTime() + LOGIN_LOCK_MS).toISOString());
+
+      // 1 minuto depois: retry durante o bloqueio continua 429, com tempo real, sem estender o prazo.
+      vi.setSystemTime(new Date(start.getTime() + 60_000));
+      const during = await attempt("Correta@12345");
+      expect(during.status).toBe(429);
+      const duringBody = (await during.json()) as {
+        retryAfterSeconds?: number;
+        lockedUntil?: string;
+      };
+      expect(duringBody.retryAfterSeconds).toBe(840);
+      expect(duringBody.lockedUntil).toBe(originalLockedUntil);
+      const storedDuring = await getLoginPairFailure(user.email, "ip-203.0.113.50");
+      expect(storedDuring?.attempts).toBe(5);
+      expect(storedDuring?.lockedUntil).toBe(originalLockedUntil);
+
+      // 1 segundo antes de expirar: 429 com 1s reais ("1 segundo(s)", nunca "1 minuto").
+      vi.setSystemTime(new Date(start.getTime() + LOGIN_LOCK_MS - 1000));
+      const almost = await attempt("Errada@12345");
+      expect(almost.status).toBe(429);
+      expect(almost.headers.get("retry-after")).toBe("1");
+      const almostBody = (await almost.json()) as { retryAfterSeconds?: number; error?: string };
+      expect(almostBody.retryAfterSeconds).toBe(1);
+      expect(almostBody.error).toContain("1 segundo(s)");
+      expect(almostBody.error).not.toContain("minuto");
+
+      // 1 segundo após expirar: desbloqueia automaticamente e zera o contador (nova falha = tentativa 1).
+      vi.setSystemTime(new Date(start.getTime() + LOGIN_LOCK_MS + 1000));
+      const after = await attempt("Errada@12345");
+      expect(after.status).toBe(401);
+      const afterBody = (await after.json()) as { code?: string; attemptsRemaining?: number };
+      expect(afterBody.code).toBe("INVALID_CREDENTIALS");
+      expect(afterBody.attemptsRemaining).toBe(4);
+
+      // Sucesso limpa as falhas do par e autentica.
+      const success = await attempt("Correta@12345");
+      expect(success.status).toBe(200);
+      expect(((await success.json()) as { ok?: boolean }).ok).toBe(true);
+      expect(await getLoginPairFailure(user.email, "ip-203.0.113.50")).toBeNull();
+      expect(h.jar.get("cf_session")?.value).toBeTruthy();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("falha isolada antiga + nova falha após a janela expirada não soma nem bloqueia", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      const start = new Date("2026-02-02T12:00:00.000Z");
+      vi.setSystemTime(start);
+      const email = "janela-expirada@example.com";
+      let state = await markLoginPairFailure(email, "hash-janela");
+      expect(state.attempts).toBe(1);
+      expect(state.lockedUntil).toBeNull();
+
+      vi.setSystemTime(new Date(start.getTime() + LOGIN_WINDOW_MS + 1));
+      state = await markLoginPairFailure(email, "hash-janela");
+      expect(state.attempts).toBe(1);
+      expect(state.lockedUntil).toBeNull();
+
+      for (let round = 0; round < 4; round += 1) {
+        vi.setSystemTime(new Date(Date.now() + LOGIN_WINDOW_MS + 1000));
+        state = await markLoginPairFailure(email, "hash-janela");
+        expect(state.attempts).toBe(1);
+        expect(state.lockedUntil).toBeNull();
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("falha do backend Upstash Redis retorna 503 SERVICE_UNAVAILABLE (não 429) e loga sem vazar e-mail/IP/token", async () => {
+    process.env.VERCEL_ENV = "production";
+    process.env.UPSTASH_REDIS_REST_URL = "https://upstash.example.com";
+    process.env.UPSTASH_REDIS_REST_TOKEN = "token-super-secreto";
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockRejectedValue(new Error("network down"));
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const response = await loginRoute(
+        jsonRequest(
+          "/api/auth/login",
+          "POST",
+          { email: "pessoa-503@example.com", password: "Errada@12345" },
+          { ip: "203.0.113.77" },
+        ),
+      );
+      expect(response.status).toBe(503);
+      expect(response.headers.get("retry-after")).toBe("30");
+      expect(response.headers.get("x-ratelimit-backend")).toBe("unavailable");
+      const body = (await response.json()) as {
+        code?: string;
+        error?: string;
+        retryAfterSeconds?: number;
+        unavailable?: boolean;
+      };
+      expect(body.code).toBe("SERVICE_UNAVAILABLE");
+      expect(body.error).toBe(
+        "Serviço de autenticação temporariamente indisponível. Tente novamente em instantes.",
+      );
+      expect(body.retryAfterSeconds).toBe(30);
+      expect(body.unavailable).toBe(true);
+      expect(body.error).not.toMatch(/Muitas tentativas|senha|bloque/i);
+
+      const logged = [...warnSpy.mock.calls, ...errorSpy.mock.calls]
+        .map((args) => args.join(" "))
+        .join("\n");
+      expect(logged).toContain("auth.limiter_backend_error");
+      expect(logged).toContain("rate_limit_redis_failed");
+      expect(logged).not.toContain("pessoa-503@example.com");
+      expect(logged).not.toContain("203.0.113.77");
+      expect(logged).not.toContain("token-super-secreto");
+    } finally {
+      fetchSpy.mockRestore();
+      warnSpy.mockRestore();
+      errorSpy.mockRestore();
+    }
+  });
+
+  it("rateLimit usa EVAL atômico no endpoint raiz do Upstash e auto-cura chave com TTL=-1", async () => {
+    process.env.VERCEL_ENV = "production";
+    process.env.UPSTASH_REDIS_REST_URL = "https://upstash.example.com";
+    process.env.UPSTASH_REDIS_REST_TOKEN = "token-super-secreto";
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+      new Response(JSON.stringify({ result: [1, 59_999, 0] }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      }),
+    );
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const ok = await rateLimit("login-ip:abc123", 5, 60_000);
+      expect(ok).toMatchObject({ success: true, backend: "redis", remaining: 4 });
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
+      const [url, init] = fetchSpy.mock.calls[0]!;
+      // Corrige o bug de produção: endpoint raiz com comando EVAL (não `/eval`).
+      expect(String(url)).toBe("https://upstash.example.com");
+      expect((init as RequestInit).method).toBe("POST");
+      const sent = JSON.parse(String((init as RequestInit).body)) as [
+        string,
+        string,
+        string,
+        string,
+        string,
+      ];
+      expect(sent[0]).toBe("EVAL");
+      expect(sent[2]).toBe("1");
+      expect(sent[3]).toBe("cf:rl:login-ip:abc123");
+      expect(sent[4]).toBe("60000");
+      expect(sent[1]).toContain("PEXPIRE");
+      expect(sent[1]).toContain("PTTL");
+      expect(sent[1]).toContain("ttl == -1");
+
+      // Chave sem expiração (PTTL=-1): script devolve healed=1 e TTL passa a valer.
+      fetchSpy.mockResolvedValueOnce(
+        new Response(JSON.stringify({ result: [6, 60_000, 1] }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        }),
+      );
+      const healed = await rateLimit("login-email:hash-sensivel", 5, 60_000);
+      expect(healed.success).toBe(false);
+      expect(healed.backend).toBe("redis");
+      expect(healed.retryAfterSeconds).toBe(60);
+      const logged = warnSpy.mock.calls.map((args) => args.join(" ")).join("\n");
+      expect(logged).toContain('"event":"rate_limit_ttl_healed"');
+      expect(logged).toContain('"keyType":"login-email"');
+      expect(logged).not.toContain("hash-sensivel");
+      expect(logged).not.toContain("token-super-secreto");
+    } finally {
+      warnSpy.mockRestore();
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it("hard cap: lockedUntil corrompido é limitado/corrigido, logado e nunca exibido como '1 minuto'", async () => {
+    const now = Date.now();
+    const email = "corrompido@example.com";
+    const ip = "203.0.113.88";
+    const state = await getDemoState();
+    state.loginFailureLocks.push({
+      id: "lfl-corrompido",
+      email,
+      ipHash: `ip-${ip}`,
+      failedAttempts: 5,
+      lockedUntil: new Date(now + 365 * 24 * 60 * 60 * 1000).toISOString(),
+      lastFailedAt: new Date(now).toISOString(),
+      createdAt: new Date(now).toISOString(),
+      updatedAt: new Date(now).toISOString(),
+    });
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const response = await loginRoute(
+        jsonRequest(
+          "/api/auth/login",
+          "POST",
+          { email, password: "Qualquer@12345" },
+          { ip },
+        ),
+      );
+      expect(response.status).toBe(429);
+      const body = (await response.json()) as {
+        code?: string;
+        retryAfterSeconds?: number;
+        lockedUntil?: string;
+        error?: string;
+        hardCapApplied?: boolean;
+      };
+      expect(body.code).toBe("ACCOUNT_LOCKED");
+      expect(body.retryAfterSeconds).toBe(LOGIN_HARD_CAP_MS / 1000);
+      expect(body.retryAfterSeconds).toBe(900);
+      expect(body.hardCapApplied).toBe(true);
+      expect(body.lockedUntil).toBeTruthy();
+      const lockedMs = new Date(body.lockedUntil!).getTime();
+      expect(lockedMs).toBeGreaterThanOrEqual(now + LOGIN_HARD_CAP_MS);
+      expect(lockedMs).toBeLessThan(now + LOGIN_HARD_CAP_MS + 5000);
+      expect(body.error).toContain("15 minuto(s)");
+      expect(body.error).not.toMatch(/1 minuto/);
+
+      const logged = warnSpy.mock.calls.map((args) => args.join(" ")).join("\n");
+      expect(logged).toContain("auth.lockout_hard_cap");
+      expect(logged).toContain("auth.lockout_active");
+      expect(logged).not.toContain(email);
+      expect(logged).not.toContain(ip);
+
+      const row = state.loginFailureLocks.find(
+        (item) => item.email === email && item.ipHash === `ip-${ip}`,
+      );
+      expect(row?.lockedUntil).toBeTruthy();
+      const rowMs = new Date(row!.lockedUntil!).getTime();
+      expect(rowMs).toBeGreaterThanOrEqual(now + LOGIN_HARD_CAP_MS);
+      expect(rowMs).toBeLessThan(now + LOGIN_HARD_CAP_MS + 5000);
+    } finally {
+      warnSpy.mockRestore();
+    }
+  });
+
+  it("isola bloqueio por (email, ipHash) e diferencia logs auth.rate_limited / auth.lockout_active sem PII", async () => {
+    const userA = await createUser({
+      firstName: "Isolamento A",
+      email: "isolamento-a@example.com",
+      passwordHash: await hashPassword("Correta@12345"),
+    });
+    const userB = await createUser({
+      firstName: "Isolamento B",
+      email: "isolamento-b@example.com",
+      passwordHash: await hashPassword("Correta@12345"),
+    });
+    const ip = "203.0.113.92";
+    const attempt = (email: string, password: string) =>
+      loginRoute(
+        jsonRequest("/api/auth/login", "POST", { email, password }, { ip }),
+      );
+
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      for (let failure = 1; failure <= 5; failure += 1) {
+        await attempt(userA.email, "Errada@12345");
+      }
+      const lockedA = await attempt(userA.email, "Correta@12345");
+      expect(lockedA.status).toBe(429);
+      expect(((await lockedA.json()) as { code?: string }).code).toBe("ACCOUNT_LOCKED");
+
+      // Mesmo IP, outro e-mail: não herda o bloqueio do par (email, ipHash).
+      const wrongB = await attempt(userB.email, "Errada@12345");
+      expect(wrongB.status).toBe(401);
+      expect(((await wrongB.json()) as { code?: string }).code).toBe("INVALID_CREDENTIALS");
+
+      // Força o rate limit por e-mail (10/15min) do e-mail A: pair lock continua ativo até o limite.
+      let lastStatus = 0;
+      let lastCode: string | undefined;
+      for (let index = 0; index < 6; index += 1) {
+        const response = await attempt(userA.email, "Correta@12345");
+        lastStatus = response.status;
+        lastCode = ((await response.json()) as { code?: string }).code;
+      }
+      expect(lastStatus).toBe(429);
+      expect(lastCode).toBe("RATE_LIMITED");
+
+      const logged = warnSpy.mock.calls.map((args) => args.join(" "));
+      expect(logged.some((line) => line.includes('"event":"auth.lockout_active"'))).toBe(true);
+      expect(logged.some((line) => line.includes('"event":"auth.rate_limited"'))).toBe(true);
+      const joined = logged.join("\n");
+      expect(joined).not.toContain(userA.email);
+      expect(joined).not.toContain(userB.email);
+      expect(joined).not.toContain(ip);
+    } finally {
+      warnSpy.mockRestore();
     }
   });
 });

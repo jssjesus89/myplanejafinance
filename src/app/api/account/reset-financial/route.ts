@@ -8,6 +8,7 @@ import {
   requireApiUser,
 } from "@/lib/api";
 import { rateLimit } from "@/lib/auth/rate-limit";
+import { formatRetryAfterPtBr } from "@/lib/retry-after";
 import { verifyPassword } from "@/lib/auth/password";
 import { syncCurrentSnapshot } from "@/lib/monthly-snapshots";
 import { addAuditLog, findUserById, resetFinancialData } from "@/lib/repository";
@@ -30,7 +31,11 @@ export async function POST(request: Request) {
 
   const limit = await rateLimit(`reset-financial:${auth.user.id}`, 5, 60 * 60 * 1000);
   if (!limit.success) {
-    return rateLimitError(limit, "Limite de resets atingido. Aguarde uma hora.", "RATE_LIMITED");
+    return rateLimitError(
+      limit,
+      `Limite de resets atingido. Aguarde ${formatRetryAfterPtBr(limit.retryAfterSeconds)}.`,
+      "RATE_LIMITED",
+    );
   }
 
   const body = await readJson(request);

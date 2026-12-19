@@ -1,7 +1,9 @@
 import { cookies } from "next/headers";
 import {
+  AUTH_SERVICE_UNAVAILABLE_MESSAGE,
   apiError,
   clientIpHash,
+  clientRateLimitIdentity,
   getClientIp,
   guardRequest,
   json,
@@ -10,6 +12,8 @@ import {
 } from "@/lib/api";
 import { LOCALE_COOKIE_NAME, isSupportedLocale, normalizeLocale } from "@/lib/i18n/config";
 import { rateLimit } from "@/lib/auth/rate-limit";
+import { registerIpRateLimitKey } from "@/lib/auth/rate-limit-keys";
+import { formatRetryAfterPtBr } from "@/lib/retry-after";
 import { evaluatePassword, hashPassword } from "@/lib/auth/password";
 import { setSessionCookie, signSession } from "@/lib/auth/session";
 import { isTurnstileConfigured, verifyTurnstileToken } from "@/lib/auth/turnstile";
@@ -21,12 +25,18 @@ export async function POST(request: Request) {
   if (guard) return guard;
 
   const ip = getClientIp(request);
-  const limit = await rateLimit(`register:${ip}`, 5, 60 * 60 * 1000);
+  const limit = await rateLimit(
+    registerIpRateLimitKey(clientRateLimitIdentity(request)),
+    5,
+    60 * 60 * 1000,
+  );
   if (!limit.success) {
     return rateLimitError(
       limit,
-      "Muitas tentativas de cadastro. Tente novamente mais tarde.",
+      `Muitas tentativas de cadastro. Aguarde ${formatRetryAfterPtBr(limit.retryAfterSeconds)}.`,
       "RATE_LIMITED",
+      undefined,
+      { unavailableMessage: AUTH_SERVICE_UNAVAILABLE_MESSAGE },
     );
   }
 

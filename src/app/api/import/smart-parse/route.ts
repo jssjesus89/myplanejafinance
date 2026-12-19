@@ -8,6 +8,7 @@ import {
   requireApiUser,
 } from "@/lib/api";
 import { rateLimit } from "@/lib/auth/rate-limit";
+import { formatRetryAfterPtBr } from "@/lib/retry-after";
 import {
   SMART_PARSE_MAX_ROWS,
   SMART_PARSE_MAX_TEXT_LENGTH,
@@ -33,10 +34,9 @@ export async function POST(request: Request) {
 
   const limit = await rateLimit(`smart-parse:${auth.user.id}`, 20, 15 * 60 * 1000);
   if (!limit.success) {
-    const minutes = Math.max(1, Math.ceil(limit.retryAfterSeconds / 60));
     return rateLimitError(
       limit,
-      `Limite de classificações atingido. Aguarde ${minutes} minuto(s).`,
+      `Limite de classificações atingido. Aguarde ${formatRetryAfterPtBr(limit.retryAfterSeconds)}.`,
       "RATE_LIMITED",
     );
   }

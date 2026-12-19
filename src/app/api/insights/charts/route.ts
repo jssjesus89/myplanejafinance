@@ -1,5 +1,6 @@
 import { apiError, json, rateLimitError, requireApiUser } from "@/lib/api";
 import { rateLimit } from "@/lib/auth/rate-limit";
+import { formatRetryAfterPtBr } from "@/lib/retry-after";
 import {
   insightsQuerySchema,
   queryRecordFromUrl,
@@ -24,7 +25,7 @@ export async function GET(request: Request) {
   if (!limit.success) {
     return rateLimitError(
       limit,
-      "Limite de consultas do laboratório visual atingido. Aguarde alguns instantes.",
+      `Limite de consultas do laboratório visual atingido. Aguarde ${formatRetryAfterPtBr(limit.retryAfterSeconds)}.`,
       "RATE_LIMITED",
     );
   }

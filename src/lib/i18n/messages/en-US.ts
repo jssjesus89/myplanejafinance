@@ -2046,6 +2046,18 @@ export const enUS = {
   "offline.description": "Could not connect to Consultor Financeiro. Check your internet connection and try again.",
   "offline.retry": "Try again",
   "offline.privacy": "For privacy, no financial data is available offline. When you reconnect, sign in to your account as usual.",
+
+  // Dynamic durations, countdown and temporary unavailability (503)
+  "duration.seconds": "{count} second(s)",
+  "duration.minutes": "{count} minute(s)",
+  "duration.hours": "{count} hour(s)",
+  "duration.hoursMinutes": "{hours} hour(s) and {minutes} minute(s)",
+  "auth.loginLockedDuration": "Account temporarily locked. Try again in {duration}.",
+  "auth.loginRateLimitedDuration": "Too many attempts. Wait {duration}.",
+  "auth.loginCountdown": "You can try again in {time}.",
+  "auth.serviceUnavailableTitle": "Service temporarily unavailable",
+  "auth.serviceUnavailable": "Authentication service is temporarily unavailable. Please try again in a moment.",
+  "errors.SERVICE_UNAVAILABLE": "Service temporarily unavailable. Please try again in a moment.",
 } satisfies Messages;
 
 export default enUS;

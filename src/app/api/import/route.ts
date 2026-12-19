@@ -8,6 +8,7 @@ import {
   requireApiUser,
 } from "@/lib/api";
 import { rateLimit } from "@/lib/auth/rate-limit";
+import { formatRetryAfterPtBr } from "@/lib/retry-after";
 import {
   categorize,
   detectCity,
@@ -65,10 +66,9 @@ export async function POST(request: Request) {
 
   const limit = await rateLimit(`import:${auth.user.id}`, 10, 5 * 60 * 1000);
   if (!limit.success) {
-    const minutes = Math.max(1, Math.ceil(limit.retryAfterSeconds / 60));
     return rateLimitError(
       limit,
-      `Limite de importações atingido. Aguarde ${minutes} minuto(s).`,
+      `Limite de importações atingido. Aguarde ${formatRetryAfterPtBr(limit.retryAfterSeconds)}.`,
       "RATE_LIMITED",
     );
   }

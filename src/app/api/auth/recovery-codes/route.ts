@@ -1,4 +1,5 @@
 import {
+  AUTH_SERVICE_UNAVAILABLE_MESSAGE,
   apiError,
   clientIpHash,
   guardRequest,
@@ -8,6 +9,7 @@ import {
   requireApiUser,
 } from "@/lib/api";
 import { rateLimit } from "@/lib/auth/rate-limit";
+import { formatRetryAfterPtBr } from "@/lib/retry-after";
 import { verifyPassword } from "@/lib/auth/password";
 import { addAuditLog, findUserById, issueRecoveryCodes } from "@/lib/repository";
 import { firstError, recoveryCodesSchema } from "@/lib/validators";
@@ -21,11 +23,12 @@ export async function POST(request: Request) {
 
   const limit = await rateLimit(`recovery-codes:${auth.user.id}`, 5, 15 * 60 * 1000);
   if (!limit.success) {
-    const minutes = Math.max(1, Math.ceil(limit.retryAfterSeconds / 60));
     return rateLimitError(
       limit,
-      `Muitas solicitações. Aguarde ${minutes} minuto(s).`,
+      `Muitas solicitações. Aguarde ${formatRetryAfterPtBr(limit.retryAfterSeconds)}.`,
       "RATE_LIMITED",
+      undefined,
+      { unavailableMessage: AUTH_SERVICE_UNAVAILABLE_MESSAGE },
     );
   }
 

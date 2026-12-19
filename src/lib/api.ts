@@ -1,3 +1,5 @@
+import { randomUUID } from "node:crypto";
+import { isIP } from "node:net";
 import { NextResponse } from "next/server";
 import { headers } from "next/headers";
 import { getAllowedOrigins, normalizeOrigin } from "@/lib/env";
@@ -34,19 +36,51 @@ export function apiError(
   );
 }
 
+export const AUTH_SERVICE_UNAVAILABLE_MESSAGE =
+  "Serviço de autenticação temporariamente indisponível. Tente novamente em instantes.";
+export const SERVICE_UNAVAILABLE_MESSAGE =
+  "Serviço temporariamente indisponível. Tente novamente em instantes.";
+
 export function rateLimitError(
   result: RateLimitResult,
   message: string,
   code: "RATE_LIMITED" | "ACCOUNT_LOCKED" = "RATE_LIMITED",
   extra?: Record<string, unknown>,
+  options?: { unavailableMessage?: string },
 ) {
-  const retryAfter = Math.max(1, result.retryAfterSeconds);
+  // Falha de infraestrutura (Upstash indisponível/mal configurado) nunca é
+  // mascarada como bloqueio do usuário: responde 503 SERVICE_UNAVAILABLE.
+  if (result.backend === "unavailable") {
+    const retryAfterSeconds = Math.max(
+      1,
+      Math.ceil(Number.isFinite(result.retryAfterSeconds) ? result.retryAfterSeconds : 30),
+    );
+    return apiError(
+      options?.unavailableMessage ?? SERVICE_UNAVAILABLE_MESSAGE,
+      503,
+      "SERVICE_UNAVAILABLE",
+      {
+        retryAfterSeconds,
+        retryAfter: retryAfterSeconds,
+        unavailable: true,
+      },
+      {
+        "Retry-After": String(retryAfterSeconds),
+        "X-RateLimit-Limit": String(result.limit),
+        "X-RateLimit-Remaining": "0",
+        "X-RateLimit-Backend": "unavailable",
+      },
+    );
+  }
+
+  const retryAfter = Math.max(1, Math.ceil(result.retryAfterSeconds));
   return apiError(
     message,
     429,
     code,
     {
       retryAfter,
+      retryAfterSeconds: retryAfter,
       minutesRemaining: Math.max(1, Math.ceil(retryAfter / 60)),
       ...(extra ?? {}),
     },
@@ -58,14 +92,68 @@ export function rateLimitError(
   );
 }
 
+function normalizeIpCandidate(raw: string | null | undefined): string | null {
+  if (!raw) return null;
+  let value = raw.trim().replace(/^"|"$/g, "");
+  if (!value) return null;
+  // IPv6 com zona (`fe80::1%eth0`) ou colchetes/porta (`[2001:db8::1]:443`).
+  if (value.includes("%")) value = value.split("%")[0] ?? value;
+  if (value.startsWith("[")) {
+    const end = value.indexOf("]");
+    if (end > 1) value = value.slice(1, end);
+  } else if (/^\d{1,3}(?:\.\d{1,3}){3}:\d+$/.test(value)) {
+    // IPv4 com porta (`203.0.113.10:12345`).
+    value = value.slice(0, value.lastIndexOf(":"));
+  }
+  if (!value) return null;
+  return isIP(value) ? value : null;
+}
+
+function firstValidIp(header: string | null | undefined): string | null {
+  if (!header) return null;
+  for (const part of header.split(",")) {
+    const candidate = normalizeIpCandidate(part);
+    if (candidate) return candidate;
+  }
+  return null;
+}
+
+/**
+ * Extração determinística de IP: prioriza `x-vercel-forwarded-for` (definido
+ * pela Vercel), depois o primeiro IP **válido** de `x-forwarded-for` e por fim
+ * `x-real-ip`. Cabeçalhos ausentes/malformados retornam `null`.
+ */
+export function extractIpFromHeaders(
+  getHeader: (name: string) => string | null | undefined,
+): string | null {
+  for (const name of ["x-vercel-forwarded-for", "x-forwarded-for", "x-real-ip"]) {
+    const ip = firstValidIp(getHeader(name));
+    if (ip) return ip;
+  }
+  return null;
+}
+
+export function extractClientIp(request: Request): string | null {
+  return extractIpFromHeaders((name) => request.headers.get(name));
+}
+
 export function getClientIp(request: Request) {
-  const forwarded = request.headers.get("x-forwarded-for");
-  if (forwarded) return forwarded.split(",")[0]?.trim() ?? "unknown";
-  return request.headers.get("x-real-ip") ?? "unknown";
+  return extractClientIp(request) ?? "unknown";
 }
 
 export function clientIpHash(request: Request) {
-  return hashIp(getClientIp(request));
+  return hashIp(extractClientIp(request) ?? "unknown");
+}
+
+/**
+ * Identidade para baldes de rate limit por IP. Com IP confiável, usa o hash
+ * HMAC (nunca o IP bruto no Redis); sem IP confiável (ex.: testes locais sem
+ * cabeçalhos), usa identidade efêmera por requisição para **não** compartilhar
+ * um único balde global entre contas diferentes.
+ */
+export function clientRateLimitIdentity(request: Request) {
+  const ip = extractClientIp(request);
+  return ip ? hashIp(ip) : `untrusted-${randomUUID()}`;
 }
 
 export type CsrfEvaluation =
@@ -197,8 +285,7 @@ type ApiAuthResult =
 async function requestIpHashFromHeaders(): Promise<string> {
   try {
     const store = await headers();
-    const forwarded = store.get("x-forwarded-for");
-    const ip = forwarded?.split(",")[0]?.trim() || store.get("x-real-ip") || "unknown";
+    const ip = extractIpFromHeaders((name) => store.get(name)) ?? "unknown";
     return hashIp(ip);
   } catch {
     return hashIp("unknown");

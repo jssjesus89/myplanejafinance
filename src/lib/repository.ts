@@ -38,9 +38,18 @@ import { SALARY_RECONCILED_NOTE } from "@/lib/reconciliation-display";
 import { sanitizeDescription } from "@/lib/sanitizer";
 import { env } from "@/lib/env";
 import {
+  GLOBAL_LOCK_MS,
+  LOGIN_GLOBAL_BACKOFF_MS,
+  LOGIN_GLOBAL_FAILURE_THRESHOLD,
+  LOGIN_GLOBAL_FAILURE_WINDOW_MS,
+  LOGIN_HARD_CAP_MS,
+  LOGIN_WINDOW_MS,
   clearExpiredLock,
+  evaluateLockDeadline,
   isLockActive,
+  isLoginWindowExpired,
   nextFailureState,
+  nextPairFailureState,
 } from "@/lib/auth/login-lock";
 import { generateRecoveryCodes, hashRecoveryCode } from "@/lib/auth/recovery";
 import { getPrisma } from "@/lib/prisma";
@@ -459,8 +468,126 @@ export type LoginPairFailureState = {
   lastFailedAt: string | null;
 };
 
+export type ResolvedLoginPairFailure = LoginPairFailureState & {
+  activeLock: boolean;
+  hardCapApplied: boolean;
+  rawRemainingMs: number | null;
+  remainingMs: number;
+  expiredReset: boolean;
+  windowReset: boolean;
+};
+
 function normalizeLoginEmail(email: string) {
   return email.trim().toLowerCase();
+}
+
+function emptyResolvedPairFailure(): ResolvedLoginPairFailure {
+  return {
+    attempts: 0,
+    lockedUntil: null,
+    lastFailedAt: null,
+    activeLock: false,
+    hardCapApplied: false,
+    rawRemainingMs: null,
+    remainingMs: 0,
+    expiredReset: false,
+    windowReset: false,
+  };
+}
+
+type PairRowLike = {
+  failedAttempts: number;
+  lockedUntil: Date | null;
+  lastFailedAt: Date | null;
+};
+
+type PairResolutionPlan = {
+  resolved: Pick<
+    ResolvedLoginPairFailure,
+    | "activeLock"
+    | "hardCapApplied"
+    | "rawRemainingMs"
+    | "remainingMs"
+    | "expiredReset"
+    | "windowReset"
+  >;
+  state: { failedAttempts: number; lockedUntil: Date | null; lastFailedAt: Date };
+  mutated: boolean;
+};
+
+/**
+ * Plano puro de resolução do par antes de validar credenciais:
+ * - bloqueio ativo dentro do teto: mantém (sem estender);
+ * - bloqueio ativo acima do hard cap (registro corrompido): limita a `now + LOGIN_HARD_CAP_MS`;
+ * - bloqueio vencido: zera contador e limpa `lockedUntil` (expiração atômica);
+ * - janela vencida sem bloqueio: zera contador antes da nova tentativa.
+ */
+function planPairResolution(row: PairRowLike, now: number): PairResolutionPlan {
+  const nowDate = new Date(now);
+  const locked = row.lockedUntil;
+  if (locked) {
+    const evaluation = evaluateLockDeadline(locked, now, LOGIN_HARD_CAP_MS);
+    if (evaluation.active) {
+      return {
+        resolved: {
+          activeLock: true,
+          hardCapApplied: evaluation.hardCapApplied,
+          rawRemainingMs: evaluation.rawRemainingMs,
+          remainingMs: evaluation.remainingMs,
+          expiredReset: false,
+          windowReset: false,
+        },
+        state: {
+          failedAttempts: row.failedAttempts,
+          lockedUntil: evaluation.effectiveLockedUntil,
+          lastFailedAt: row.lastFailedAt ?? nowDate,
+        },
+        mutated: evaluation.hardCapApplied,
+      };
+    }
+    return {
+      resolved: {
+        activeLock: false,
+        hardCapApplied: false,
+        rawRemainingMs: evaluation.rawRemainingMs,
+        remainingMs: 0,
+        expiredReset: true,
+        windowReset: true,
+      },
+      state: { failedAttempts: 0, lockedUntil: null, lastFailedAt: nowDate },
+      mutated: true,
+    };
+  }
+  if (row.failedAttempts > 0 && isLoginWindowExpired(row.lastFailedAt, now, LOGIN_WINDOW_MS)) {
+    return {
+      resolved: {
+        activeLock: false,
+        hardCapApplied: false,
+        rawRemainingMs: null,
+        remainingMs: 0,
+        expiredReset: false,
+        windowReset: true,
+      },
+      state: { failedAttempts: 0, lockedUntil: null, lastFailedAt: nowDate },
+      mutated: true,
+    };
+  }
+  return {
+    resolved: {
+      activeLock: false,
+      hardCapApplied: false,
+      rawRemainingMs: null,
+      remainingMs: 0,
+      expiredReset: false,
+      windowReset: false,
+    },
+    state: {
+      failedAttempts: row.failedAttempts,
+      lockedUntil: null,
+      lastFailedAt: row.lastFailedAt ?? nowDate,
+    },
+    mutated: false,
+  };
 }
 
 export async function getLoginPairFailure(
@@ -491,38 +618,121 @@ export async function getLoginPairFailure(
   };
 }
 
-export async function markLoginPairFailure(
+/**
+ * Resolve o estado do par de forma atômica ANTES de validar a senha:
+ * expira bloqueios vencidos, aplica o hard cap em registros corrompidos e
+ * reinicia a janela vencida. Se o bloqueio estiver ativo, retorna o prazo
+ * efetivo sem incrementar nem estender.
+ */
+export async function resolveLoginPairFailure(
   email: string,
   ipHash: string,
   now = Date.now(),
-): Promise<{ attempts: number; lockedUntil: string | null; newlyLocked: boolean }> {
+): Promise<ResolvedLoginPairFailure> {
   const normalizedEmail = normalizeLoginEmail(email);
   if (isDemoMode()) {
     const state = await getDemoState();
     const existing = state.loginFailureLocks.find(
       (item) => item.email === normalizedEmail && item.ipHash === ipHash,
     );
-    const lockedUntil = existing?.lockedUntil ? new Date(existing.lockedUntil) : null;
-    if (existing && isLockActive(lockedUntil, now)) {
-      return {
-        attempts: existing.failedAttempts,
-        lockedUntil: existing.lockedUntil,
-        newlyLocked: false,
-      };
-    }
-    const normalized = clearExpiredLock(
+    if (!existing) return emptyResolvedPairFailure();
+    const plan = planPairResolution(
       {
-        failedLoginAttempts: existing?.failedAttempts ?? 0,
-        lockedUntil,
+        failedAttempts: existing.failedAttempts,
+        lockedUntil: existing.lockedUntil ? new Date(existing.lockedUntil) : null,
+        lastFailedAt: existing.lastFailedAt ? new Date(existing.lastFailedAt) : null,
       },
       now,
-    ).state;
-    const next = nextFailureState(normalized, now);
+    );
+    if (plan.mutated) {
+      const isoNow = new Date(now).toISOString();
+      existing.failedAttempts = plan.state.failedAttempts;
+      existing.lockedUntil = plan.state.lockedUntil ? plan.state.lockedUntil.toISOString() : null;
+      existing.lastFailedAt = plan.state.lastFailedAt.toISOString();
+      existing.updatedAt = isoNow;
+    }
+    return {
+      attempts: plan.state.failedAttempts,
+      lockedUntil: plan.state.lockedUntil ? plan.state.lockedUntil.toISOString() : null,
+      lastFailedAt: plan.state.lastFailedAt.toISOString(),
+      ...plan.resolved,
+    };
+  }
+  return db().$transaction(async (tx) => {
+    const existing = await tx.loginFailureLock.findUnique({
+      where: { email_ipHash: { email: normalizedEmail, ipHash } },
+    });
+    if (!existing) return emptyResolvedPairFailure();
+    const plan = planPairResolution(
+      {
+        failedAttempts: existing.failedAttempts,
+        lockedUntil: existing.lockedUntil,
+        lastFailedAt: existing.lastFailedAt,
+      },
+      now,
+    );
+    if (plan.mutated) {
+      await tx.loginFailureLock.update({
+        where: { id: existing.id },
+        data: {
+          failedAttempts: plan.state.failedAttempts,
+          lockedUntil: plan.state.lockedUntil,
+          lastFailedAt: plan.state.lastFailedAt,
+        },
+      });
+    }
+    return {
+      attempts: plan.state.failedAttempts,
+      lockedUntil: plan.state.lockedUntil ? plan.state.lockedUntil.toISOString() : null,
+      lastFailedAt: plan.state.lastFailedAt.toISOString(),
+      ...plan.resolved,
+    };
+  });
+}
+
+export async function markLoginPairFailure(
+  email: string,
+  ipHash: string,
+  now = Date.now(),
+): Promise<{
+  attempts: number;
+  lockedUntil: string | null;
+  newlyLocked: boolean;
+  hardCapApplied?: boolean;
+}> {
+  const normalizedEmail = normalizeLoginEmail(email);
+  if (isDemoMode()) {
+    const state = await getDemoState();
+    const existing = state.loginFailureLocks.find(
+      (item) => item.email === normalizedEmail && item.ipHash === ipHash,
+    );
+    const transition = nextPairFailureState(
+      {
+        failedAttempts: existing?.failedAttempts ?? 0,
+        lockedUntil: existing?.lockedUntil ? new Date(existing.lockedUntil) : null,
+        lastFailedAt: existing?.lastFailedAt ? new Date(existing.lastFailedAt) : null,
+      },
+      now,
+    );
     const isoNow = new Date(now).toISOString();
-    const nextLockedUntil = next.lockedUntil?.toISOString() ?? null;
+    if (transition.activeLock && transition.lockedUntil) {
+      const evaluation = evaluateLockDeadline(transition.lockedUntil, now, LOGIN_HARD_CAP_MS);
+      const effectiveIso = evaluation.effectiveLockedUntil.toISOString();
+      if (existing && evaluation.hardCapApplied) {
+        existing.lockedUntil = effectiveIso;
+        existing.updatedAt = isoNow;
+      }
+      return {
+        attempts: existing?.failedAttempts ?? transition.attempts,
+        lockedUntil: effectiveIso,
+        newlyLocked: false,
+        hardCapApplied: evaluation.hardCapApplied,
+      };
+    }
+    const nextLockedIso = transition.lockedUntil ? transition.lockedUntil.toISOString() : null;
     if (existing) {
-      existing.failedAttempts = next.failedLoginAttempts;
-      existing.lockedUntil = nextLockedUntil;
+      existing.failedAttempts = transition.attempts;
+      existing.lockedUntil = nextLockedIso;
       existing.lastFailedAt = isoNow;
       existing.updatedAt = isoNow;
     } else {
@@ -530,52 +740,60 @@ export async function markLoginPairFailure(
         id: `lfl-${randomUUID()}`,
         email: normalizedEmail,
         ipHash,
-        failedAttempts: next.failedLoginAttempts,
-        lockedUntil: nextLockedUntil,
+        failedAttempts: transition.attempts,
+        lockedUntil: nextLockedIso,
         lastFailedAt: isoNow,
         createdAt: isoNow,
         updatedAt: isoNow,
       });
     }
     return {
-      attempts: next.failedLoginAttempts,
-      lockedUntil: nextLockedUntil,
-      newlyLocked: Boolean(nextLockedUntil),
+      attempts: transition.attempts,
+      lockedUntil: nextLockedIso,
+      newlyLocked: transition.newlyLocked,
+      hardCapApplied: false,
     };
   }
   return db().$transaction(async (tx) => {
     const existing = await tx.loginFailureLock.findUnique({
       where: { email_ipHash: { email: normalizedEmail, ipHash } },
     });
-    const lockedUntil = existing?.lockedUntil ?? null;
-    if (existing && isLockActive(lockedUntil, now)) {
-      return {
-        attempts: existing.failedAttempts,
-        lockedUntil: iso(existing.lockedUntil),
-        newlyLocked: false,
-      };
-    }
-    const normalized = clearExpiredLock(
+    const transition = nextPairFailureState(
       {
-        failedLoginAttempts: existing?.failedAttempts ?? 0,
-        lockedUntil,
+        failedAttempts: existing?.failedAttempts ?? 0,
+        lockedUntil: existing?.lockedUntil ?? null,
+        lastFailedAt: existing?.lastFailedAt ?? null,
       },
       now,
-    ).state;
-    const next = nextFailureState(normalized, now);
+    );
     const nowDate = new Date(now);
+    if (transition.activeLock && transition.lockedUntil && existing) {
+      const evaluation = evaluateLockDeadline(transition.lockedUntil, now, LOGIN_HARD_CAP_MS);
+      if (evaluation.hardCapApplied) {
+        await tx.loginFailureLock.update({
+          where: { id: existing.id },
+          data: { lockedUntil: evaluation.effectiveLockedUntil },
+        });
+      }
+      return {
+        attempts: existing.failedAttempts,
+        lockedUntil: evaluation.effectiveLockedUntil.toISOString(),
+        newlyLocked: false,
+        hardCapApplied: evaluation.hardCapApplied,
+      };
+    }
     const saved = await tx.loginFailureLock.upsert({
       where: { email_ipHash: { email: normalizedEmail, ipHash } },
       create: {
         email: normalizedEmail,
         ipHash,
-        failedAttempts: next.failedLoginAttempts,
-        lockedUntil: next.lockedUntil,
+        failedAttempts: transition.attempts,
+        lockedUntil: transition.lockedUntil,
         lastFailedAt: nowDate,
       },
       update: {
-        failedAttempts: next.failedLoginAttempts,
-        lockedUntil: next.lockedUntil,
+        failedAttempts: transition.attempts,
+        lockedUntil: transition.lockedUntil,
         lastFailedAt: nowDate,
       },
     });
@@ -583,6 +801,7 @@ export async function markLoginPairFailure(
       attempts: saved.failedAttempts,
       lockedUntil: iso(saved.lockedUntil),
       newlyLocked: Boolean(saved.lockedUntil),
+      hardCapApplied: false,
     };
   });
 }
@@ -616,7 +835,7 @@ export async function clearLoginFailuresForEmail(email: string): Promise<void> {
 export async function getGlobalLoginFailureStats(
   email: string,
   now = Date.now(),
-  windowMs = 60 * 60_000,
+  windowMs = LOGIN_GLOBAL_FAILURE_WINDOW_MS,
 ): Promise<{ count: number; latestFailedAt: string | null }> {
   const normalizedEmail = normalizeLoginEmail(email);
   const cutoff = new Date(now - windowMs);
@@ -624,7 +843,9 @@ export async function getGlobalLoginFailureStats(
     const state = await getDemoState();
     const rows = state.loginFailureLocks.filter(
       (item) =>
-        item.email === normalizedEmail && new Date(item.lastFailedAt).getTime() >= cutoff.getTime(),
+        item.email === normalizedEmail &&
+        item.failedAttempts > 0 &&
+        new Date(item.lastFailedAt).getTime() >= cutoff.getTime(),
     );
     const count = rows.reduce((acc, item) => acc + item.failedAttempts, 0);
     const latest = rows
@@ -633,7 +854,11 @@ export async function getGlobalLoginFailureStats(
     return { count, latestFailedAt: latest };
   }
   const aggregate = await db().loginFailureLock.aggregate({
-    where: { email: normalizedEmail, lastFailedAt: { gte: cutoff } },
+    where: {
+      email: normalizedEmail,
+      lastFailedAt: { gte: cutoff },
+      failedAttempts: { gt: 0 },
+    },
     _sum: { failedAttempts: true },
     _max: { lastFailedAt: true },
   });
@@ -643,9 +868,13 @@ export async function getGlobalLoginFailureStats(
   };
 }
 
-export const LOGIN_GLOBAL_FAILURE_WINDOW_MS = 60 * 60_000;
-export const LOGIN_GLOBAL_FAILURE_THRESHOLD = 15;
-export const LOGIN_GLOBAL_BACKOFF_MS = 5 * 60_000;
+// Compatibilidade: constantes canônicas vivem em `src/lib/auth/login-lock.ts`.
+export {
+  GLOBAL_LOCK_MS,
+  LOGIN_GLOBAL_BACKOFF_MS,
+  LOGIN_GLOBAL_FAILURE_THRESHOLD,
+  LOGIN_GLOBAL_FAILURE_WINDOW_MS,
+};
 
 export async function clearLoginFailures(userId: string) {
   if (isDemoMode()) {

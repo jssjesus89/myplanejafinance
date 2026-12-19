@@ -205,6 +205,90 @@ test.describe("hardening de segurança — Fases 1 e 2", () => {
     await api.dispose();
   });
 
+  test("503 tem aviso distinto de indisponibilidade e 429 com contador regressivo real libera o botão e permite login", async ({
+    page,
+  }) => {
+    test.setTimeout(120_000);
+    await page.goto("/login");
+    await expect(page.getByRole("heading", { name: "Acessar sua conta" })).toBeVisible();
+    await page.getByLabel("E-mail").fill(DEMO.email);
+    await page.getByLabel("Senha", { exact: true }).fill(DEMO.password);
+
+    // 503: indisponibilidade temporária do backend — nunca confundida com bloqueio.
+    await page.route("**/api/auth/login", async (route) => {
+      if (route.request().method() !== "POST") return route.continue();
+      await route.fulfill({
+        status: 503,
+        headers: { "content-type": "application/json", "Retry-After": "30" },
+        body: JSON.stringify({
+          ok: false,
+          error:
+            "Serviço de autenticação temporariamente indisponível. Tente novamente em instantes.",
+          code: "SERVICE_UNAVAILABLE",
+          retryAfterSeconds: 30,
+          unavailable: true,
+        }),
+      });
+    });
+    await page.getByRole("button", { name: "Entrar", exact: true }).click();
+    const unavailable = page.getByTestId("login-service-unavailable");
+    await expect(unavailable).toBeVisible();
+    await expect(unavailable).toContainText("Serviço temporariamente indisponível");
+    await expect(unavailable).toContainText(
+      "Serviço de autenticação temporariamente indisponível. Tente novamente em instantes.",
+    );
+    await expect(page.getByTestId("login-error-alert")).toHaveCount(0);
+    await expect(page.getByTestId("login-countdown")).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Entrar", exact: true })).toBeEnabled();
+    await page.unroute("**/api/auth/login");
+
+    // 429 real: mensagem dinâmica em segundos + contador regressivo derivado de retryAfterSeconds.
+    await page.route("**/api/auth/login", async (route) => {
+      if (route.request().method() !== "POST") return route.continue();
+      await route.fulfill({
+        status: 429,
+        headers: { "content-type": "application/json", "Retry-After": "2" },
+        body: JSON.stringify({
+          ok: false,
+          error: "Conta temporariamente bloqueada. Tente novamente em 2 segundo(s).",
+          code: "ACCOUNT_LOCKED",
+          retryAfterSeconds: 2,
+          minutesRemaining: 1,
+        }),
+      });
+    });
+    await page.getByRole("button", { name: "Entrar", exact: true }).click();
+    const errorAlert = page.getByTestId("login-error-alert");
+    await expect(errorAlert).toBeVisible();
+    await expect(errorAlert).toContainText(
+      "Conta temporariamente bloqueada. Tente novamente em 2 segundo(s).",
+    );
+    const countdown = page.getByTestId("login-countdown");
+    await expect(countdown).toBeVisible();
+    await expect(countdown).toContainText(/Você poderá tentar novamente em 00:0[12]\./);
+    const submit = page.getByRole("button", { name: "Entrar", exact: true });
+    await expect(submit).toBeDisabled();
+    // Contador zera sozinho e libera o botão (sem persistir bloqueio em storage).
+    await expect(submit).toBeEnabled({ timeout: 8_000 });
+    await expect(countdown).toHaveCount(0);
+    const persisted = await page.evaluate(() => ({
+      local: Object.keys(window.localStorage).filter((key) => /lock|cooldown|retry|login/i.test(key)),
+      session: Object.keys(window.sessionStorage).filter((key) => /lock|cooldown|retry|login/i.test(key)),
+    }));
+    expect(persisted).toEqual({ local: [], session: [] });
+    await page.unroute("**/api/auth/login");
+
+    // Sucesso após o desbloqueio (login real no backend, alerta antigo limpo ao reenviar).
+    const realLogin = page.waitForResponse(
+      (response) =>
+        response.url().includes("/api/auth/login") && response.request().method() === "POST",
+    );
+    await page.getByRole("button", { name: "Entrar", exact: true }).click();
+    expect((await realLogin).status()).toBe(200);
+    await expect(page).toHaveURL(/\/dashboard/);
+    await expect(page.getByTestId("privacy-shield-bar")).toBeVisible({ timeout: 30_000 });
+  });
+
   test("bloqueio dinâmico em en-US: tentativas restantes e conta temporariamente bloqueada", async ({
     page,
     playwright,
@@ -239,17 +323,30 @@ test.describe("hardening de segurança — Fases 1 e 2", () => {
     await expect(
       page.getByText(/Account temporarily locked\. Try again in 15 minute\(s\)\./),
     ).toBeVisible();
-
-    // Mesmo com a senha correta, o par (email, IP) bloqueado permanece bloqueado.
-    await page.getByLabel("Password", { exact: true }).fill("Inicial@12345");
-    const lockedResponse = page.waitForResponse(
-      (response) =>
-        response.url().includes("/api/auth/login") && response.request().method() === "POST",
+    // Contador regressivo real (15 min) e botão bloqueado até zerar.
+    await expect(page.getByTestId("login-countdown")).toContainText(
+      /You can try again in (15:00|14:5\d)\./,
     );
-    await page.getByRole("button", { name: "Sign in", exact: true }).click();
-    const response = await lockedResponse;
-    expect(response.status()).toBe(429);
-    expect(((await response.json()) as { code?: string }).code).toBe("ACCOUNT_LOCKED");
+    const submit = page.getByRole("button", { name: "Sign in", exact: true });
+    await expect(submit).toBeDisabled();
+    const persisted = await page.evaluate(() => ({
+      local: Object.keys(window.localStorage).filter((key) => /lock|cooldown|retry|login/i.test(key)),
+      session: Object.keys(window.sessionStorage).filter((key) => /lock|cooldown|retry|login/i.test(key)),
+    }));
+    expect(persisted).toEqual({ local: [], session: [] });
+
+    // Mesmo com a senha correta, o par (email, IP) bloqueado permanece bloqueado (via API).
+    const lockedResponse = await api.post("/api/auth/login", {
+      headers: { Origin: origin },
+      data: { email, password: "Inicial@12345" },
+    });
+    expect(lockedResponse.status()).toBe(429);
+    const lockedBody = (await lockedResponse.json()) as {
+      code?: string;
+      retryAfterSeconds?: number;
+    };
+    expect(lockedBody.code).toBe("ACCOUNT_LOCKED");
+    expect(lockedBody.retryAfterSeconds).toBeGreaterThan(0);
     await expect(
       page.getByText(/Account temporarily locked\. Try again in 15 minute\(s\)\./),
     ).toBeVisible();

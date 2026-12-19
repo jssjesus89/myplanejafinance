@@ -17,7 +17,33 @@ import {
   getSessionCookieOptions,
   isSecureCookieContext,
 } from "@/lib/auth/cookies";
-import { apiError, guardRequest, readJsonLimited, rateLimitError } from "@/lib/api";
+import {
+  apiError,
+  clientIpHash,
+  clientRateLimitIdentity,
+  extractClientIp,
+  getClientIp,
+  guardRequest,
+  readJsonLimited,
+  rateLimitError,
+} from "@/lib/api";
+import {
+  GLOBAL_LOCK_MS,
+  LOGIN_HARD_CAP_MS,
+  LOGIN_LOCK_MS,
+  LOGIN_WINDOW_MS,
+  evaluateLockDeadline,
+  isLoginWindowExpired,
+  lockMessageFromSeconds,
+} from "@/lib/auth/login-lock";
+import {
+  decomposeRetryAfterSeconds,
+  formatCountdownClock,
+  formatRetryAfterLocalized,
+  formatRetryAfterPtBr,
+  retryAfterSecondsFromMs,
+} from "@/lib/retry-after";
+import { translate } from "@/lib/i18n";
 import { getDemoState, resetDemoState } from "@/lib/demo-store";
 import { safeMarkdownUrl } from "@/lib/markdown";
 import { ManualViewer } from "@/app/(app)/manual/manual-viewer";
@@ -554,5 +580,157 @@ describe("hardening pdfjs-dist e OCR self-hosted", () => {
     const vendor = fs.readFileSync(path.join(process.cwd(), "scripts/vendor-ocr.mjs"), "utf8");
     expect(vendor).toContain("sha256");
     expect(vendor).toContain("SHA-256");
+  });
+});
+
+describe("Retry-After, mensagens dinâmicas, hard cap e extração de IP (UTC)", () => {
+  it("mantém header/JSON/texto coerentes em 45s, 15 min e 60 min", async () => {
+    expect(retryAfterSecondsFromMs(44_001)).toBe(45);
+    expect(retryAfterSecondsFromMs(0)).toBe(1);
+    expect(decomposeRetryAfterSeconds(45)).toEqual({ unit: "seconds", seconds: 45 });
+    expect(decomposeRetryAfterSeconds(900)).toEqual({ unit: "minutes", minutes: 15 });
+    expect(decomposeRetryAfterSeconds(3600)).toEqual({ unit: "hours", hours: 1, minutes: 0 });
+    expect(decomposeRetryAfterSeconds(5400)).toEqual({ unit: "hours", hours: 1, minutes: 30 });
+    expect(formatRetryAfterPtBr(45)).toBe("45 segundo(s)");
+    expect(formatRetryAfterPtBr(900)).toBe("15 minuto(s)");
+    expect(formatRetryAfterPtBr(3600)).toBe("1 hora(s)");
+    expect(formatRetryAfterPtBr(3660)).toBe("1 hora(s) e 1 minuto(s)");
+    expect(formatRetryAfterLocalized(45, "pt-BR")).toBe("45 segundo(s)");
+    expect(formatRetryAfterLocalized(900, "pt-BR")).toBe("15 minuto(s)");
+    expect(formatRetryAfterLocalized(3600, "pt-BR")).toBe("1 hora(s)");
+    expect(formatRetryAfterLocalized(45, "en-US")).toBe("45 second(s)");
+    expect(formatRetryAfterLocalized(900, "en-US")).toBe("15 minute(s)");
+    expect(formatRetryAfterLocalized(3600, "en-US")).toBe("1 hour(s)");
+
+    for (const seconds of [45, 900, 3600]) {
+      const durationPt = formatRetryAfterLocalized(seconds, "pt-BR");
+      const durationEn = formatRetryAfterLocalized(seconds, "en-US");
+      // Texto exibido (i18n pt-BR) é idêntico à mensagem dinâmica do backend.
+      expect(lockMessageFromSeconds(seconds)).toBe(
+        translate(MESSAGES["pt-BR"], "auth.loginLockedDuration", { duration: durationPt }),
+      );
+      expect(lockMessageFromSeconds(seconds)).toContain(durationPt);
+      expect(
+        translate(MESSAGES["en-US"], "auth.loginLockedDuration", { duration: durationEn }),
+      ).toBe(`Account temporarily locked. Try again in ${durationEn}.`);
+
+      const response = rateLimitError(
+        { success: false, remaining: 0, retryAfterSeconds: seconds, limit: 5, backend: "memory" },
+        lockMessageFromSeconds(seconds),
+        "ACCOUNT_LOCKED",
+      );
+      expect(response.status).toBe(429);
+      expect(response.headers.get("Retry-After")).toBe(String(seconds));
+      const body = (await response.json()) as {
+        retryAfterSeconds?: number;
+        retryAfter?: number;
+        error?: string;
+        minutesRemaining?: number;
+      };
+      expect(body.retryAfterSeconds).toBe(seconds);
+      expect(body.retryAfter).toBe(seconds);
+      expect(body.error).toBe(lockMessageFromSeconds(seconds));
+      expect(body.error).toContain(durationPt);
+      expect(body.minutesRemaining).toBe(Math.max(1, Math.ceil(seconds / 60)));
+    }
+
+    // Regressão do bug "1 minuto": 45s e 1s nunca exibem "minuto".
+    expect(lockMessageFromSeconds(45)).toContain("45 segundo(s)");
+    expect(lockMessageFromSeconds(45)).not.toContain("minuto");
+    expect(lockMessageFromSeconds(1)).toContain("1 segundo(s)");
+    expect(lockMessageFromSeconds(1)).not.toContain("minuto");
+
+    expect(formatCountdownClock(900)).toBe("15:00");
+    expect(formatCountdownClock(45)).toBe("00:45");
+    expect(formatCountdownClock(3661)).toBe("01:01:01");
+  });
+
+  it("rateLimitError retorna 503 SERVICE_UNAVAILABLE quando o backend está indisponível (nunca 429)", async () => {
+    const response = rateLimitError(
+      { success: false, remaining: 0, retryAfterSeconds: 30, limit: 5, backend: "unavailable" },
+      "Muitas tentativas. Aguarde 1 minuto(s).",
+      "RATE_LIMITED",
+      undefined,
+      {
+        unavailableMessage:
+          "Serviço de autenticação temporariamente indisponível. Tente novamente em instantes.",
+      },
+    );
+    expect(response.status).toBe(503);
+    expect(response.headers.get("Retry-After")).toBe("30");
+    expect(response.headers.get("X-RateLimit-Backend")).toBe("unavailable");
+    const body = (await response.json()) as {
+      code?: string;
+      error?: string;
+      retryAfterSeconds?: number;
+      unavailable?: boolean;
+    };
+    expect(body.code).toBe("SERVICE_UNAVAILABLE");
+    expect(body.error).toBe(
+      "Serviço de autenticação temporariamente indisponível. Tente novamente em instantes.",
+    );
+    expect(body.retryAfterSeconds).toBe(30);
+    expect(body.unavailable).toBe(true);
+    expect(body.error).not.toMatch(/Muitas tentativas|senha|bloque/i);
+  });
+
+  it("hard cap limita lockedUntil corrompido ao teto configurado e expira corretamente", () => {
+    const now = Date.parse("2026-01-01T12:00:00.000Z");
+    const corrupted = new Date("2099-01-01T00:00:00.000Z");
+    const evaluation = evaluateLockDeadline(corrupted, now, LOGIN_HARD_CAP_MS);
+    expect(evaluation.active).toBe(true);
+    expect(evaluation.hardCapApplied).toBe(true);
+    expect(evaluation.remainingMs).toBe(LOGIN_HARD_CAP_MS);
+    expect(evaluation.effectiveLockedUntil.getTime()).toBe(now + LOGIN_HARD_CAP_MS);
+    const cappedSeconds = retryAfterSecondsFromMs(evaluation.remainingMs);
+    expect(cappedSeconds).toBeLessThanOrEqual(LOGIN_LOCK_MS / 1000);
+    expect(lockMessageFromSeconds(cappedSeconds)).toContain("15 minuto(s)");
+    expect(lockMessageFromSeconds(cappedSeconds)).not.toBe("1 minuto(s)");
+
+    const expired = evaluateLockDeadline(new Date(now - 1), now, LOGIN_HARD_CAP_MS);
+    expect(expired.active).toBe(false);
+    expect(expired.remainingMs).toBe(0);
+    expect(isLoginWindowExpired(new Date(now - LOGIN_WINDOW_MS), now)).toBe(true);
+    expect(isLoginWindowExpired(new Date(now - LOGIN_WINDOW_MS + 1), now)).toBe(false);
+    expect(GLOBAL_LOCK_MS).toBeLessThanOrEqual(LOGIN_LOCK_MS);
+  });
+
+  it("extrai IP determinístico (x-vercel-forwarded-for → 1º IP válido → x-real-ip) e evita balde global sem IP", () => {
+    const req = (headers: Record<string, string>) =>
+      new Request("http://localhost:3000/api/auth/login", { headers });
+    expect(
+      extractClientIp(
+        req({
+          "x-vercel-forwarded-for": "invalid, 203.0.113.9",
+          "x-forwarded-for": "198.51.100.1",
+        }),
+      ),
+    ).toBe("203.0.113.9");
+    expect(
+      extractClientIp(
+        req({
+          "x-vercel-forwarded-for": "garbage",
+          "x-forwarded-for": "not-an-ip, 198.51.100.7, 10.0.0.1",
+        }),
+      ),
+    ).toBe("198.51.100.7");
+    expect(extractClientIp(req({ "x-forwarded-for": "unknown", "x-real-ip": "192.0.2.5" }))).toBe(
+      "192.0.2.5",
+    );
+    expect(extractClientIp(req({ "x-forwarded-for": "203.0.113.10:443" }))).toBe("203.0.113.10");
+    expect(extractClientIp(req({ "x-forwarded-for": "2001:db8::1" }))).toBe("2001:db8::1");
+    expect(extractClientIp(req({}))).toBeNull();
+    expect(getClientIp(req({}))).toBe("unknown");
+
+    const sameA = clientRateLimitIdentity(req({ "x-vercel-forwarded-for": "203.0.113.9" }));
+    const sameB = clientRateLimitIdentity(req({ "x-forwarded-for": "203.0.113.9" }));
+    expect(sameA).toBe(sameB);
+    expect(sameA).not.toContain("203.0.113.9");
+    expect(clientIpHash(req({ "x-vercel-forwarded-for": "203.0.113.9" }))).toBe(sameA);
+    // Sem IP confiável: identidades efêmeras e distintas (não compartilham um único balde global).
+    const anonymousA = clientRateLimitIdentity(req({}));
+    const anonymousB = clientRateLimitIdentity(req({}));
+    expect(anonymousA).toMatch(/^untrusted-/);
+    expect(anonymousA).not.toBe(anonymousB);
   });
 });

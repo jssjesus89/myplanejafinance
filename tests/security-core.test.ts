@@ -52,11 +52,13 @@ import { GET as healthDetailsRoute } from "@/app/api/health/details/route";
 import {
   MAX_SANITIZE_INPUT_LENGTH,
   redactDocumentText,
+  redactPII,
   sanitizeDescription,
 } from "@/lib/sanitizer";
 import { buildReimbursementCsv } from "@/lib/finance/work-expenses";
-import { bulkCategorySchema, importMetadataSchema } from "@/lib/validators";
+import { bulkCategorySchema, importBatchSchema, importMetadataSchema } from "@/lib/validators";
 import { SMART_PARSE_MAX_TEXT_LENGTH, smartParseSchema } from "@/lib/import/smart-parse";
+import { parseCaixaBankStatement } from "@/lib/import/caixa-bank-statement";
 import { MESSAGES } from "@/lib/i18n/messages";
 import type { Transaction } from "@/lib/types";
 
@@ -732,5 +734,166 @@ describe("Retry-After, mensagens dinâmicas, hard cap e extração de IP (UTC)",
     const anonymousB = clientRateLimitIdentity(req({}));
     expect(anonymousA).toMatch(/^untrusted-/);
     expect(anonymousA).not.toBe(anonymousB);
+  });
+});
+
+describe("sanitização reforçada de extratos (CAIXA/multibanco) e privacidade do payload", () => {
+  it("remove CPF/CNPJ mascarados, conta CAIXA/multibanco e titular truncado sem corromper códigos internos", () => {
+    for (const value of [
+      "***.123.456***",
+      "***.123.456-**",
+      "###.123.456-##",
+      "XXX.123.456-XX",
+    ]) {
+      const result = sanitizeDescription(`PAGAMENTO ${value}`);
+      expect(result.text, value).toContain("[CPF REMOVIDO]");
+      expect(result.text, value).not.toMatch(/\d|\*/);
+    }
+
+    for (const value of ["**.***.***/0001-**", "XX.XXX.XXX/0001-XX"]) {
+      const result = sanitizeDescription(`PAGAMENTO ${value}`);
+      expect(result.text, value).toContain("[CNPJ REMOVIDO]");
+      expect(result.text, value).not.toMatch(/[Xx*#]/);
+    }
+
+    for (const value of [
+      "Conta 0123/3701.000123456789-0",
+      "c/c 0123.370.000123456-7",
+      "ag/conta 0123/3701.000123456789-0",
+    ]) {
+      const result = sanitizeDescription(value);
+      expect(result.text, value).toContain("[AGENCIA/CONTA REMOVIDA]");
+      expect(result.text, value).not.toMatch(/\d/);
+    }
+
+    const holder = "Fulano de Tal Silva";
+    const truncated = sanitizeDescription("PIX RECEBIDO Fulano De Tal", { holderName: holder });
+    expect(truncated.text).toContain("[TITULAR REMOVIDO]");
+    expect(truncated.text).not.toMatch(/Fulano|Tal/i);
+
+    const partialUpper = sanitizeDescription("TED ENVIADO FULANO TAL", {
+      holderName: "FULANO DE TAL SILVA",
+    });
+    expect(partialUpper.text).toContain("[TITULAR REMOVIDO]");
+    expect(partialUpper.text).not.toMatch(/FULANO|TAL/);
+
+    // Nome diferente do titular não é redigido pela regra dinâmica do titular.
+    const unrelated = sanitizeDescription("COMPRA Fulano Outro", { holderName: holder });
+    expect(unrelated.text).not.toContain("[TITULAR REMOVIDO]");
+    expect(unrelated.text).toContain("Outro");
+
+    // Códigos internos curtos (Nr. Doc) não viram telefone nem são corrompidos.
+    const internal = redactPII("Nr. Doc 000000 171156");
+    expect(internal.text).toBe("Nr. Doc 000000 171156");
+    expect(internal.text).not.toContain("[TELEFONE REMOVIDO]");
+    expect(sanitizeDescription("171156").text).toBe("171156");
+  });
+
+  it("mantém zero PII no payload e metadata fechados do import (CAIXA sintética)", () => {
+    const text = [
+      "CAIXA",
+      "Extrato por período",
+      "Cliente: CLIENTE TESTE DA SILVA",
+      "Conta: 9999/1234.000000000001-9",
+      "Período dos lançamentos 01/12/2026 a 02/12/2026",
+      "SALDO ANTERIOR R$ 1.000,00 C",
+      "Data Mov. Nr. Doc Histórico/Complemento Favorecido CPF/CNPJ Valor Saldo",
+      "01/12/2026 - 09:00:00 171156 PIX RECEBIDO Cliente Teste ***.000.000-** 2.500,00 C 3.500,00 C",
+      "02/12/2026 - 10:00:00 171157 PIX ENVIADO OUTRA PESSOA QUALQUER ***.111.222-** 100,00 D 3.400,00 C",
+      "03/12/2026 - 11:00:00 171158 DEBITO PRESTACAO HAB 1.100,00 D 2.300,00 C",
+      "Alô CAIXA: 4004 0104",
+      "SAC CAIXA: 0800 725 7474",
+    ].join("\n");
+    const output = parseCaixaBankStatement({ rows: [], text, source: "PDF" });
+    const holderName = "CLIENTE TESTE DA SILVA";
+    const rows = output.rows.map((row) => {
+      const sanitized = sanitizeDescription(row.description, {
+        holderName,
+        transactionContext: true,
+      });
+      return {
+        date: row.date,
+        description: sanitized.text,
+        amount: row.amount,
+        type: row.type ?? (row.direction === "credit" ? "INCOME" : "EXPENSE"),
+        isReimbursable: false,
+        source: "PDF",
+        ...(row.paymentMethod ? { paymentMethod: row.paymentMethod } : {}),
+      };
+    });
+    const { documentType: _documentType, totals: _totals, ...metadataRest } = output.metadata;
+    void _documentType;
+    void _totals;
+    const payload = {
+      source: "PDF",
+      documentType: "BANK_STATEMENT",
+      metadata: metadataRest,
+      rows,
+    };
+    const parsed = importBatchSchema.safeParse(payload);
+    expect(parsed.success).toBe(true);
+    const serialized = JSON.stringify(parsed.success ? parsed.data : payload);
+    for (const sensitive of [
+      "CLIENTE TESTE DA SILVA",
+      "Cliente Teste",
+      "9999/1234.000000000001-9",
+      "***.000.000-**",
+      "***.111.222-**",
+      "OUTRA PESSOA QUALQUER",
+      "171156",
+      "4004 0104",
+      "0800 725 7474",
+    ]) {
+      expect(serialized, sensitive).not.toContain(sensitive);
+    }
+    expect(serialized).not.toMatch(/\d{3}\.\d{3}\.\d{3}/);
+    expect(parsed.success && parsed.data.metadata?.bank).toMatchObject({
+      adapterId: "caixa-bank-statement",
+      profileId: "caixa",
+      bankCode: "104",
+      balanceVerified: true,
+      openingBalance: 1000,
+    });
+
+    // Metadata é fechado: campos livres/PII extras são rejeitados pelo Zod .strict().
+    const baseMetadata = metadataRest as Record<string, unknown>;
+    expect(
+      importBatchSchema.safeParse({
+        ...payload,
+        metadata: { ...baseMetadata, holderName: "CLIENTE TESTE" },
+      }).success,
+    ).toBe(false);
+    expect(
+      importBatchSchema.safeParse({
+        ...payload,
+        metadata: {
+          ...baseMetadata,
+          bank: { ...(baseMetadata.bank as Record<string, unknown>), accountNumber: "12345" },
+        },
+      }).success,
+    ).toBe(false);
+    expect(
+      importMetadataSchema.safeParse({
+        bank: { adapterId: "caixa bank; DROP", profileId: "caixa" },
+      }).success,
+    ).toBe(false);
+  });
+
+  it("mantém anti-ReDoS (<200 ms em 50 KB adversariais) nos novos padrões mascarados", () => {
+    const adversarial = [
+      "***.123.456-".repeat(4_500),
+      "**.***.***/0001-".repeat(3_400),
+      "Conta 0123/3701.000123456789-0 ".repeat(1_600),
+      "Fulano De Tal ".repeat(4_000),
+      "X".repeat(50_000),
+      "#".repeat(50_000),
+      "***.***.***-**".repeat(3_500),
+    ];
+    for (const input of adversarial) {
+      const started = performance.now();
+      sanitizeDescription(input, { holderName: "Fulano de Tal Silva" });
+      const elapsed = performance.now() - started;
+      expect(elapsed, input.slice(0, 20)).toBeLessThan(200);
+    }
   });
 });

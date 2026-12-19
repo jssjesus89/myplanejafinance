@@ -81,9 +81,15 @@ function policiesTable() {
     ["Validade da senha", `${PASSWORD_MAX_AGE_DAYS} dias`],
     ["Histórico de senhas", `${PASSWORD_HISTORY_SIZE} últimas`],
     ["Tentativas de login", `${MAX_LOGIN_ATTEMPTS} por (e-mail + dispositivo/IP) antes do bloqueio`],
-    ["Bloqueio temporário", `${LOGIN_LOCK_MINUTES} minutos por (e-mail normalizado + ipHash), sem estender a janela`],
+    [
+      "Bloqueio temporário",
+      `${LOGIN_LOCK_MINUTES} minutos por (e-mail normalizado + ipHash), sem estender a janela; \`lockedUntil\` corrompido limitado ao hard cap UTC (\`LOGIN_HARD_CAP_MS\`)`,
+    ],
     ["Freio secundário global", "15 falhas/60 min por conta → Turnstile (se configurado) ou backoff de 5 min"],
-    ["Rate limit distribuído", "Upstash Redis obrigatório em produção (fail-closed); fallback em memória só em dev/test/E2E local"],
+    [
+      "Rate limit distribuído",
+      "Upstash Redis obrigatório em produção (fail-closed) com `EVAL` atômico no endpoint raiz e auto-cura de chave sem TTL (`PTTL=-1`); indisponibilidade do backend → `503 SERVICE_UNAVAILABLE` (nunca `429`); fallback em memória só em dev/test/E2E local",
+    ],
     ["Reset de senha", "5 tentativas/15 min por IP + 5 tentativas/60 min por e-mail normalizado; sucesso zera contadores"],
     ["Proteção anti-bot", "Cloudflare Turnstile opcional (CAPTCHA_FAILED quando configurado)"],
     ["Códigos de recuperação", "10 de uso único gerados no cadastro"],
@@ -96,7 +102,18 @@ function policiesTable() {
     ],
     ["CSRF", "Origin obrigatório + `Sec-Fetch-Site` (`same-origin`/`none`); `APP_URL`/`NEXT_PUBLIC_APP_URL` unificados"],
     ["Limites de payload", "Importação: 2 MB / 5.000 linhas; smart-parse: 32 KB / 500 linhas; bulk: 500 IDs"],
-    ["Sanitização client-side", "Teto de 500.000 caracteres; CSV de reembolso imune a Formula Injection (CWE-1236)"],
+    [
+      "Sanitização client-side",
+      "Teto de 500.000 caracteres; CPF/CNPJ mascarados, conta CAIXA/multibanco e titular truncado; anti-ReDoS (< 200 ms em 50 KB); CSV de reembolso imune a Formula Injection (CWE-1236)",
+    ],
+    [
+      "Extratos bancários (multi-banco)",
+      "Arquitetura em 4 camadas: adaptadores dedicados (Itaú Uniclass e CAIXA \"Extrato por período\"), catálogo declarativo de 17 perfis (COMPE/ISPB), fallback heurístico universal e smart-parse sanitizado + mapeamento manual; checksum local `Saldo Inicial + Entradas − Saídas ≈ Saldo Final` (tolerância R$ 0,02, warning não bloqueante); arquivo bruto nunca sai do navegador",
+    ],
+    [
+      "Persistência de extrato",
+      "`Account.balance` atualizado pelo saldo final; `Account.overdraftLimit` só é sobrescrito quando o extrato informa limite explícito positivo (ausente preserva o valor existente); pré-visualização exibe aviso de conta única ao importar de outra instituição",
+    ],
     ["Dependências client-side", "SheetJS 0.20.3 (tarball oficial), `pdfjs-dist` com `isEvalSupported: false`, OCR self-hosted em `/ocr/`"],
     ["Modo demonstração", "Fail-closed: `DEMO_MODE=true` proibido em `VERCEL_ENV=production`"],
     [
@@ -178,13 +195,37 @@ async function main() {
   const technical = await readFile(technicalPath, "utf8");
   // Marcadores em linha própria (o texto explicativo no topo pode citar os
   // marcadores entre crases sem ser confundido com o bloco gerado).
+  const beginMatches = technical.match(/^<!-- BEGIN GENERATED -->[ \t]*$/gm) ?? [];
+  const endMatches = technical.match(/^<!-- END GENERATED -->[ \t]*$/gm) ?? [];
   const beginMatch = /^<!-- BEGIN GENERATED -->[ \t]*$/m.exec(technical);
   const endMatch = /^<!-- END GENERATED -->[ \t]*$/m.exec(technical);
   const startIndex = beginMatch?.index ?? -1;
   const endIndex = endMatch?.index ?? -1;
 
-  if (startIndex === -1 || endIndex === -1 || endIndex <= startIndex) {
-    throw new Error("Marcadores de geração não encontrados em docs/TECHNICAL_DOCS.md");
+  if (
+    beginMatches.length !== 1 ||
+    endMatches.length !== 1 ||
+    startIndex === -1 ||
+    endIndex === -1 ||
+    endIndex <= startIndex
+  ) {
+    throw new Error(
+      "docs/TECHNICAL_DOCS.md deve conter exatamente um par válido de marcadores BEGIN/END GENERATED em linhas próprias.",
+    );
+  }
+
+  // Guarda contra regressão: blocos estáticos duplicados/residuais fora dos
+  // marcadores (ex.: cópia antiga de políticas/modelos no topo do documento).
+  const outsideMarkers = technical.slice(0, startIndex) + technical.slice(endIndex);
+  if (/^<!-- Gerado automaticamente por scripts\/generate-docs\.ts\b/m.test(outsideMarkers)) {
+    throw new Error(
+      "Bloco \"Gerado automaticamente\" encontrado fora dos marcadores em docs/TECHNICAL_DOCS.md; remova a cópia estática duplicada.",
+    );
+  }
+  if (/^### Modelos do banco[ \t]*$/m.test(outsideMarkers)) {
+    throw new Error(
+      "Título \"Modelos do banco\" encontrado fora dos marcadores em docs/TECHNICAL_DOCS.md; remova o bloco estático residual.",
+    );
   }
 
   const nextTechnical =

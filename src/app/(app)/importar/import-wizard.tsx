@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useSWRConfig } from "swr";
 import {
+  AlertTriangle,
   ArrowRight,
   Banknote,
   Briefcase,
@@ -23,6 +24,7 @@ import {
   ReceiptText,
   ScanLine,
   ShieldCheck,
+  SlidersHorizontal,
   Sparkles,
   Trash2,
   UploadCloud,
@@ -35,8 +37,15 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input, Select } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
 import { ApiError, postJson } from "@/lib/client";
-import { detectHolderName, mergeFindings, sanitizeDescription, type RedactionFinding } from "@/lib/sanitizer";
+import {
+  detectHolderName,
+  mergeFindings,
+  redactDocumentText,
+  sanitizeDescription,
+  type RedactionFinding,
+} from "@/lib/sanitizer";
 import { categorize, inferScopeWithReason, normalizeMerchantKey } from "@/lib/categorizer";
 import { parseDocument } from "@/lib/import/document";
 import { detectReconciliation } from "@/lib/import/reconcile";
@@ -44,7 +53,14 @@ import { extractInstallment } from "@/lib/import/parse";
 import { countPayslipPII } from "@/lib/import/payslip";
 import { inferPaymentMethod, normalizePaymentMethod } from "@/lib/finance/payment-method";
 import { summarizePayslipItems } from "@/lib/finance/payslip";
-import type { DocumentMetadata } from "@/lib/import/types";
+import { listBankStatementAdapters } from "@/lib/import/statement-engine";
+import type {
+  BankStatementParseInfo,
+  DocumentMetadata,
+  RawRow,
+  StatementManualMapping,
+  StatementManualTableInfo,
+} from "@/lib/import/types";
 import { useI18n } from "@/lib/i18n/provider";
 import type { MessageKey } from "@/lib/i18n";
 import { AmountValue, MoneyColorLegend } from "@/components/ui/amount-value";
@@ -192,6 +208,7 @@ function withRowScope(
  * créditos Pix/TED não PAYROLL sem regra memorizada.
  */
 function needsScopeReview(row: SanitizedRow): boolean {
+  if (row.needsReview) return true;
   if (row.type === "TRANSFER") return false;
   if (row.scopeReason === "merchant_rule" || row.scopeReason === "manual") return false;
   if (row.type === "INCOME") {
@@ -217,6 +234,14 @@ export function ImportWizard({
   const { t, formatCurrency, formatPercent, categoryName } = useI18n();
   const docTypeLabel = (type: ImportDocumentType) => t(`import.docType.${type}` as MessageKey);
   const docTypeHint = (type: ImportDocumentType) => t(`import.docHint.${type}` as MessageKey);
+  const statementAdapterLabel = (info: BankStatementParseInfo | null | undefined) =>
+    info
+      ? info.adapterId === "generic-bank-statement"
+        ? t("import.adapter.genericLabel")
+        : info.adapterId === "manual-mapping"
+          ? t("import.adapter.manualLabel")
+          : info.adapterLabel
+      : "";
   const inputRef = React.useRef<HTMLInputElement>(null);
   const [fileInfo, setFileInfo] = React.useState<{ name: string; size: number } | null>(null);
   const [documentType, setDocumentType] = React.useState<ImportDocumentType>("BANK_STATEMENT");
@@ -224,6 +249,14 @@ export function ImportWizard({
   const [rows, setRows] = React.useState<SanitizedRow[]>([]);
   const [futureRows, setFutureRows] = React.useState<SanitizedRow[]>([]);
   const [metadata, setMetadata] = React.useState<DocumentMetadata | null>(null);
+  const [statementInfo, setStatementInfo] = React.useState<BankStatementParseInfo | null>(null);
+  const [manualTable, setManualTable] = React.useState<StatementManualTableInfo | null>(null);
+  const [adapterOverride, setAdapterOverride] = React.useState<string>("");
+  const [manualMappingDraft, setManualMappingDraft] =
+    React.useState<StatementManualMapping | null>(null);
+  const [smartParseAssist, setSmartParseAssist] = React.useState<"idle" | "used" | "fallback">(
+    "idle",
+  );
   const [detection, setDetection] = React.useState<{
     documentType: ImportDocumentType;
     confidence: number;
@@ -279,6 +312,11 @@ export function ImportWizard({
     setRows([]);
     setFutureRows([]);
     setMetadata(null);
+    setStatementInfo(null);
+    setManualTable(null);
+    setAdapterOverride("");
+    setManualMappingDraft(null);
+    setSmartParseAssist("idle");
     setDetection(null);
     setSheets([]);
     setSelectedSheets([]);
@@ -302,7 +340,14 @@ export function ImportWizard({
     if (inputRef.current) inputRef.current.value = "";
   };
 
-  const processFile = async (file: File, sheetSelection?: string[]) => {
+  const processFile = async (
+    file: File,
+    sheetSelection?: string[],
+    parseOverrides?: {
+      adapterId?: string | null;
+      manualMapping?: StatementManualMapping | null;
+    },
+  ) => {
     setError(null);
     setResult(null);
     setLinkableOpportunity(false);
@@ -313,6 +358,10 @@ export function ImportWizard({
     setCategoryEditNotice(null);
     setRuleSaveState("idle");
     setRuleSaveError(null);
+    setStatementInfo(null);
+    setManualTable(null);
+    setManualMappingDraft(null);
+    setSmartParseAssist("idle");
     setParsing(true);
     setFileInfo({ name: file.name, size: file.size });
     setPendingFile(file);
@@ -322,12 +371,19 @@ export function ImportWizard({
       const parsed = await parseDocument(file, documentType, {
         selectedSheets: sheetSelection,
         ocrPageLimit,
+        adapterId: parseOverrides?.adapterId ?? (adapterOverride || null),
+        manualMapping: parseOverrides?.manualMapping ?? null,
         onProgress: (message, progress) =>
           setOcrProgress({ message, progress: Math.round(progress * 100) }),
       });
       setSource(parsed.source);
       setWarnings(parsed.warnings);
       setMetadata(parsed.metadata);
+      setStatementInfo(parsed.statementInfo ?? null);
+      setManualTable(parsed.manualTable ?? null);
+      setManualMappingDraft(
+        parseOverrides?.manualMapping ?? parsed.manualTable?.suggestedMapping ?? null,
+      );
       setDetection({
         documentType: parsed.detection.documentType,
         confidence: parsed.detection.confidence,
@@ -460,6 +516,7 @@ export function ImportWizard({
             paymentMethod,
             reconciliationKind: (reconciliation?.kind ?? null) as ReconciliationKind | null,
             reconciliationLabel: reconciliation?.label ?? null,
+            ...(raw.needsReview ? { needsReview: true } : {}),
           });
         }
         return output;
@@ -467,6 +524,57 @@ export function ImportWizard({
 
       sanitizedRows.push(...sanitizeRows(parsed.rows, true));
       const sanitizedFuture = sanitizeRows(parsed.futureRows ?? [], false);
+
+      // Camada 4 — quando o fallback genérico tem baixa confiança e o arquivo
+      // ainda não foi resolvido por adaptador/perfil/mapeamento manual, aciona
+      // o smart-parse existente com amostra compacta 100% sanitizada (≤ 32 KB).
+      const lowConfidenceBank =
+        documentType === "BANK_STATEMENT" &&
+        parsed.statementInfo?.layer === 3 &&
+        parsed.statementInfo.confidence < 0.55 &&
+        !parseOverrides?.adapterId &&
+        !parseOverrides?.manualMapping &&
+        !adapterOverride;
+      if (lowConfidenceBank && parsed.text?.trim()) {
+        try {
+          const compact = parsed.text
+            .split(/\r?\n/)
+            .filter((line) => line.trim())
+            .slice(0, 80)
+            .join("\n");
+          const sanitizedSample = redactDocumentText(compact, {
+            holderName,
+            transactionContext: true,
+          }).text.slice(0, 30_000);
+          if (sanitizedSample.trim().length >= 20) {
+            const assisted = await postJson<{
+              rows?: Array<{
+                date: string;
+                description: string;
+                amount: number;
+                direction?: "credit" | "debit";
+              }>;
+            }>("/api/import/smart-parse", { text: sanitizedSample });
+            if (assisted.rows?.length) {
+              setSmartParseAssist("used");
+              if (sanitizedRows.length === 0) {
+                const smartRaw: RawRow[] = assisted.rows.map((row) => ({
+                  date: row.date,
+                  description: row.description,
+                  amount: row.amount,
+                  direction: row.direction,
+                }));
+                sanitizedRows.push(...sanitizeRows(smartRaw, true));
+              }
+            } else {
+              setSmartParseAssist("fallback");
+            }
+          }
+        } catch {
+          // Fallback imediato: mantém o resultado heurístico e o mapeamento manual.
+          setSmartParseAssist("fallback");
+        }
+      }
 
       const financingKind = FINANCING_DEBT_KIND[documentType];
       if (financingKind && parsed.metadata.financing) {
@@ -492,8 +600,14 @@ export function ImportWizard({
       setPiiRows(rowsWithPii + (payslipPii > 0 ? 1 : 0));
 
       if (!sanitizedRows.length) {
+        const actionable = parsed.warnings.find((warning) =>
+          /OCR do PDF indisponível|OCR local não reconheceu|Nenhum lançamento CAIXA|Baixa confiança|Estrutura do extrato|mapeamento manual/i.test(
+            warning,
+          ),
+        );
         setError(
-          parsed.warnings[0] ??
+          actionable ??
+            parsed.warnings[0] ??
             t("import.errNoValid"),
         );
       }
@@ -913,6 +1027,61 @@ export function ImportWizard({
               </span>
             ) : null}
           </div>
+          {documentType === "BANK_STATEMENT" ? (
+            <div className="sm:col-span-2 flex flex-col gap-2 rounded-xl border bg-muted/20 p-3 sm:flex-row sm:items-center sm:justify-between">
+              <label className="flex flex-wrap items-center gap-2 text-[11px] text-muted-foreground">
+                <SlidersHorizontal className="size-3.5" />
+                {t("import.adapter.label")}
+                <Select
+                  value={adapterOverride}
+                  onChange={(event) => {
+                    const next = event.target.value;
+                    setAdapterOverride(next);
+                    if (pendingFile) {
+                      void processFile(
+                        pendingFile,
+                        sheets.length > 1 && selectedSheets.length ? selectedSheets : undefined,
+                        { adapterId: next || null },
+                      );
+                    }
+                  }}
+                  aria-label={t("import.adapter.label")}
+                  className="h-8 w-auto min-w-[240px] text-xs"
+                  data-testid="import-adapter-select"
+                  disabled={parsing}
+                >
+                  <option value="">{t("import.adapter.auto")}</option>
+                  {listBankStatementAdapters().map((choice) => (
+                    <option key={choice.id} value={choice.id}>
+                      {choice.id === "generic-bank-statement"
+                        ? t("import.adapter.genericLabel")
+                        : choice.id === "manual-mapping"
+                          ? t("import.adapter.manualLabel")
+                          : choice.label}
+                    </option>
+                  ))}
+                </Select>
+              </label>
+              {statementInfo ? (
+                <div className="flex flex-wrap items-center gap-2 text-[11px]">
+                  <Badge variant="secondary" data-testid="import-adapter-badge">
+                    {statementAdapterLabel(statementInfo)}
+                  </Badge>
+                  <span
+                    data-testid="import-adapter-confidence"
+                    className="text-muted-foreground"
+                  >
+                    {t("import.adapter.confidence", {
+                      confidence: Math.round(statementInfo.confidence * 100),
+                    })}
+                  </span>
+                  <span data-testid="import-adapter-layer" className="text-muted-foreground">
+                    {t("import.adapter.layer", { layer: statementInfo.layer })}
+                  </span>
+                </div>
+              ) : null}
+            </div>
+          ) : null}
         </CardContent>
       </Card>
 
@@ -1150,6 +1319,310 @@ export function ImportWizard({
             ))}
           </ul>
         </Alert>
+      ) : null}
+
+      {documentType === "BANK_STATEMENT" && statementInfo ? (
+        <Card data-testid="statement-adapter-card">
+          <CardContent className="space-y-3 p-4">
+            <div className="flex flex-wrap items-center gap-2">
+              <Badge variant="outline">
+                {t("import.adapter.detected", { adapter: statementAdapterLabel(statementInfo) })}
+              </Badge>
+              {(() => {
+                const bankMeta = metadata?.bank;
+                const verified =
+                  bankMeta?.balanceVerified ?? statementInfo.balanceVerified ?? null;
+                const opening =
+                  bankMeta?.openingBalance ?? statementInfo.openingBalance ?? null;
+                const closing = bankMeta?.closingBalance ?? null;
+                const variant =
+                  verified === true ? "success" : verified === false ? "destructive" : "outline";
+                const label =
+                  verified === true
+                    ? t("import.balance.verified")
+                    : verified === false
+                      ? t("import.balance.divergent")
+                      : t("import.balance.unverified");
+                return (
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Badge variant={variant} data-testid="import-balance-seal">
+                      {label}
+                    </Badge>
+                    {opening !== null && closing !== null ? (
+                      <span
+                        className="text-[11px] text-muted-foreground"
+                        data-testid="import-balance-formula"
+                      >
+                        {t("import.balance.formula", {
+                          opening: formatCurrency(opening),
+                          credits: formatCurrency(bankMeta?.totalIncome ?? 0),
+                          debits: formatCurrency(bankMeta?.totalExpenses ?? 0),
+                          closing: formatCurrency(closing),
+                        })}
+                      </span>
+                    ) : null}
+                  </div>
+                );
+              })()}
+              {smartParseAssist === "used" ? (
+                <Badge variant="secondary" data-testid="import-smart-parse-assist">
+                  {t("import.smartParse.assisted")}
+                </Badge>
+              ) : null}
+            </div>
+            <p className="text-[11px] text-muted-foreground">
+              {t("import.adapter.localNote")}
+            </p>
+          </CardContent>
+        </Card>
+      ) : null}
+
+      {documentType === "BANK_STATEMENT" && statementInfo ? (
+        <Alert
+          variant="warning"
+          title={t("import.singleAccount.title")}
+          data-testid="import-single-account-warning"
+        >
+          {t("import.singleAccount.text")}
+        </Alert>
+      ) : null}
+
+      {documentType === "BANK_STATEMENT" &&
+      manualTable &&
+      manualMappingDraft &&
+      manualTable.columnLabels.length > 0 ? (
+        <Card data-testid="manual-mapping-card">
+          <CardHeader className="pb-3">
+            <CardTitle className="flex items-center gap-2 text-base">
+              <SlidersHorizontal className="size-4 text-primary" /> {t("import.manual.title")}
+            </CardTitle>
+            <CardDescription>{t("import.manual.description")}</CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-3">
+            {(() => {
+              const columnCount = Math.max(1, manualTable.columnLabels.length);
+              const columnIndexes = Array.from({ length: columnCount }, (_, index) => index);
+              const columnOptionLabel = (index: number) => {
+                const rawLabel = manualTable.columnLabels[index] ?? "";
+                const safe = sanitizeDescription(rawLabel).text.trim();
+                return safe
+                  ? t("import.manual.column", { n: index + 1, label: safe.slice(0, 28) })
+                  : t("import.manual.columnEmpty", { n: index + 1 });
+              };
+              const updateDraft = (patch: Partial<StatementManualMapping>) =>
+                setManualMappingDraft((draft) => (draft ? { ...draft, ...patch } : draft));
+              return (
+                <>
+                  <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                    <div className="space-y-1">
+                      <Label htmlFor="manual-date-column">{t("import.manual.date")}</Label>
+                      <Select
+                        id="manual-date-column"
+                        data-testid="manual-date-column"
+                        value={String(manualMappingDraft.dateColumn)}
+                        onChange={(event) =>
+                          updateDraft({ dateColumn: Number(event.target.value) })
+                        }
+                      >
+                        {columnIndexes.map((index) => (
+                          <option key={index} value={index}>
+                            {columnOptionLabel(index)}
+                          </option>
+                        ))}
+                      </Select>
+                    </div>
+                    <div className="space-y-1">
+                      <Label htmlFor="manual-description-column">
+                        {t("import.manual.descriptionCol")}
+                      </Label>
+                      <Select
+                        id="manual-description-column"
+                        data-testid="manual-description-column"
+                        value={String(manualMappingDraft.descriptionColumn)}
+                        onChange={(event) =>
+                          updateDraft({ descriptionColumn: Number(event.target.value) })
+                        }
+                      >
+                        {columnIndexes.map((index) => (
+                          <option key={index} value={index}>
+                            {columnOptionLabel(index)}
+                          </option>
+                        ))}
+                      </Select>
+                    </div>
+                    <div className="space-y-1">
+                      <Label htmlFor="manual-amount-column">{t("import.manual.amount")}</Label>
+                      <Select
+                        id="manual-amount-column"
+                        data-testid="manual-amount-column"
+                        value={
+                          manualMappingDraft.amountColumn === null
+                            ? ""
+                            : String(manualMappingDraft.amountColumn)
+                        }
+                        onChange={(event) => {
+                          const value = event.target.value;
+                          updateDraft({
+                            amountColumn: value === "" ? null : Number(value),
+                            ...(value !== "" ? { creditColumn: null, debitColumn: null } : {}),
+                          });
+                        }}
+                      >
+                        <option value="">{t("import.manual.none")}</option>
+                        {columnIndexes.map((index) => (
+                          <option key={index} value={index}>
+                            {columnOptionLabel(index)}
+                          </option>
+                        ))}
+                      </Select>
+                    </div>
+                    <div className="space-y-1">
+                      <Label htmlFor="manual-credit-column">{t("import.manual.credit")}</Label>
+                      <Select
+                        id="manual-credit-column"
+                        data-testid="manual-credit-column"
+                        value={
+                          manualMappingDraft.creditColumn === null
+                            ? ""
+                            : String(manualMappingDraft.creditColumn)
+                        }
+                        onChange={(event) => {
+                          const value = event.target.value;
+                          updateDraft({
+                            creditColumn: value === "" ? null : Number(value),
+                            ...(value !== "" ? { amountColumn: null } : {}),
+                          });
+                        }}
+                      >
+                        <option value="">{t("import.manual.none")}</option>
+                        {columnIndexes.map((index) => (
+                          <option key={index} value={index}>
+                            {columnOptionLabel(index)}
+                          </option>
+                        ))}
+                      </Select>
+                    </div>
+                    <div className="space-y-1">
+                      <Label htmlFor="manual-debit-column">{t("import.manual.debit")}</Label>
+                      <Select
+                        id="manual-debit-column"
+                        data-testid="manual-debit-column"
+                        value={
+                          manualMappingDraft.debitColumn === null
+                            ? ""
+                            : String(manualMappingDraft.debitColumn)
+                        }
+                        onChange={(event) => {
+                          const value = event.target.value;
+                          updateDraft({
+                            debitColumn: value === "" ? null : Number(value),
+                            ...(value !== "" ? { amountColumn: null } : {}),
+                          });
+                        }}
+                      >
+                        <option value="">{t("import.manual.none")}</option>
+                        {columnIndexes.map((index) => (
+                          <option key={index} value={index}>
+                            {columnOptionLabel(index)}
+                          </option>
+                        ))}
+                      </Select>
+                    </div>
+                    <div className="space-y-1">
+                      <Label htmlFor="manual-direction-column">
+                        {t("import.manual.direction")}
+                      </Label>
+                      <Select
+                        id="manual-direction-column"
+                        data-testid="manual-direction-column"
+                        value={
+                          manualMappingDraft.directionColumn === null
+                            ? ""
+                            : String(manualMappingDraft.directionColumn)
+                        }
+                        onChange={(event) => {
+                          const value = event.target.value;
+                          updateDraft({
+                            directionColumn: value === "" ? null : Number(value),
+                          });
+                        }}
+                      >
+                        <option value="">{t("import.manual.none")}</option>
+                        {columnIndexes.map((index) => (
+                          <option key={index} value={index}>
+                            {columnOptionLabel(index)}
+                          </option>
+                        ))}
+                      </Select>
+                    </div>
+                    <div className="space-y-1">
+                      <Label htmlFor="manual-start-row">{t("import.manual.startRow")}</Label>
+                      <Input
+                        id="manual-start-row"
+                        data-testid="manual-start-row"
+                        type="number"
+                        min={1}
+                        max={Math.max(1, manualTable.totalRows)}
+                        value={manualMappingDraft.startRow}
+                        onChange={(event) =>
+                          updateDraft({
+                            startRow: Math.max(
+                              1,
+                              Math.min(
+                                Math.max(1, manualTable.totalRows),
+                                Number(event.target.value) || 1,
+                              ),
+                            ),
+                          })
+                        }
+                      />
+                    </div>
+                    <div className="flex items-end pb-1">
+                      <label className="flex items-center gap-2 text-xs text-muted-foreground">
+                        <input
+                          type="checkbox"
+                          data-testid="manual-invert-sign"
+                          className="size-4 rounded border-input"
+                          checked={manualMappingDraft.invertSign}
+                          onChange={(event) =>
+                            updateDraft({ invertSign: event.target.checked })
+                          }
+                        />
+                        {t("import.manual.invertSign")}
+                      </label>
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Button
+                      type="button"
+                      size="sm"
+                      data-testid="manual-apply-mapping"
+                      disabled={parsing || !pendingFile}
+                      onClick={() => {
+                        if (!pendingFile || !manualMappingDraft) return;
+                        void processFile(
+                          pendingFile,
+                          sheets.length > 1 && selectedSheets.length ? selectedSheets : undefined,
+                          { manualMapping: manualMappingDraft },
+                        );
+                      }}
+                    >
+                      {parsing ? (
+                        <Loader2 className="size-3.5 animate-spin" />
+                      ) : (
+                        <SlidersHorizontal className="size-3.5" />
+                      )}
+                      {t("import.manual.apply")}
+                    </Button>
+                    <span className="text-[10px] text-muted-foreground">
+                      {t("import.manual.hint")}
+                    </span>
+                  </div>
+                </>
+              );
+            })()}
+          </CardContent>
+        </Card>
       ) : null}
 
       {metadata ? <MetadataPreview metadata={metadata} categories={categories} /> : null}
@@ -1531,6 +2004,15 @@ export function ImportWizard({
                               {row.reconciliationKind
                                 ? t(`import.reconcile.${row.reconciliationKind}` as MessageKey)
                                 : row.reconciliationLabel}
+                            </p>
+                          ) : null}
+                          {row.needsReview ? (
+                            <p
+                              className="mt-0.5 inline-flex items-center gap-1 text-[10px] text-amber-600 dark:text-amber-400"
+                              data-testid={`import-review-flag-${index}`}
+                            >
+                              <AlertTriangle className="size-2.5" />{" "}
+                              {t("import.reviewSelfTransfer")}
                             </p>
                           ) : null}
                         </td>

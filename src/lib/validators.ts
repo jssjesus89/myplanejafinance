@@ -137,6 +137,23 @@ export const importMetadataSchema = z
         subscriptions: metric,
         overdraftInterest: metric,
         iof: metric,
+        // Metadados fechados de seleção/reconciliação (slug/enum/números; nunca PII).
+        adapterId: z
+          .string()
+          .regex(/^[a-z0-9-]{1,64}$/, "Identificador de adaptador inválido.")
+          .optional(),
+        profileId: z
+          .string()
+          .regex(/^[a-z0-9-]{1,64}$/, "Identificador de perfil inválido.")
+          .nullable()
+          .optional(),
+        bankCode: z
+          .string()
+          .regex(/^\d{3,8}$/, "Código de banco inválido.")
+          .nullable()
+          .optional(),
+        balanceVerified: z.boolean().nullable().optional(),
+        openingBalance: metric,
       })
       .strict()
       .optional(),

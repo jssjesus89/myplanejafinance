@@ -1,88 +1,22 @@
 # Documentação Técnica — Consultor Financeiro
 
-> **Versão:** 1.4 · **Atualizado em:** 19/12/2026 · **Escopo desta revisão:** correção do incidente
-> crítico de login em produção ("aguarde 1 minuto" eterno após falha): rate limit Upstash Redis passou
-> a usar o comando `EVAL` atômico no endpoint raiz (o formato anterior em `/eval` retornava `400`),
-> falha de backend agora responde **`503 SERVICE_UNAVAILABLE`** (nunca `429`), auto-cura de chave sem
-> TTL (`PTTL=-1`), lockout por `(email, ipHash)` com fonte única de verdade UTC
-> (`LOGIN_WINDOW_MS`/`LOGIN_LOCK_MS`/`GLOBAL_LOCK_MS`), expiração atômica de bloqueio/janela sem
-> extensão, hard cap de `lockedUntil` corrompido, `Retry-After`/`retryAfterSeconds` e mensagem
-> dinâmica (segundos/minutos/horas), extração determinística de IP (`x-vercel-forwarded-for` → 1º IP
-> válido de `x-forwarded-for` → `x-real-ip`), contador regressivo real na tela `/login` (somente em
-> memória) e CLI administrativo `scripts/unlock-login.ts`. Inclui o PWA instalável (Android e iOS)
-> com zero cache de dados financeiros, o hardening das Fases 1 e 2 e o **Laboratório Visual** LGPD by
-> design (DTOs estritos `chart-dtos`, `PrivacyShieldBar`, Modo Discreto, Modo Índice Base 100
-> server-side, Raio-X de Privacidade, 10 visualizações em `src/components/charts/studio/`, endpoints
-> `/api/insights/charts` e `/api/insights/export-audit`, exportações seguras CWE-1236/SVG XSS e
-> limpeza de cache SWR no logout).
+> **Versão:** 1.5 · **Atualizado em:** 19/12/2026 · **Escopo desta revisão:** suporte multi-banco
+> ao `BANK_STATEMENT` com arquitetura em 4 camadas — adaptadores dedicados Itaú Uniclass (regressão
+> preservada) e CAIXA “Extrato por período” (PDF textual por coordenadas, OCR e CSV), catálogo
+> declarativo de 17 perfis de bancos brasileiros (COMPE/ISPB), fallback heurístico estrutural universal
+> e smart-parse sanitizado + mapeamento manual assistido no wizard. Inclui endurecimento da
+> sanitização client-side (CPF/CNPJ parcialmente mascarados, contas CAIXA/multibanco e titular truncado
+> com anti-ReDoS), metadados de importação fechados (`adapterId`, `profileId`, `bankCode`,
+> `balanceVerified`, `openingBalance`), preservação de `Account.overdraftLimit` quando o extrato não
+> informa limite, aviso de conta única na pré-visualização, validação contábil local
+> (`Saldo Inicial + Entradas − Saídas ≈ Saldo Final`, tolerância R$ 0,02), correção do bloco estático
+> duplicado desta documentação e regeneração de `docs/REFERENCE.md` e dos PDFs oficiais. Mantém o
+> hardening das Fases 1 e 2, o **Laboratório Visual** LGPD by design, o PWA instalável e a correção do
+> bloqueio eterno de login (Upstash `EVAL` atômico, `503 SERVICE_UNAVAILABLE`, lockout UTC por
+> `(email, ipHash)` com hard cap e contador regressivo real).
 
 > Documento vivo. Partes geradas por `scripts/generate-docs.ts` são marcadas com
 > `<!-- BEGIN GENERATED -->` e `<!-- END GENERATED -->`; não edite esse bloco manualmente.
-
-<!-- Gerado automaticamente por scripts/generate-docs.ts em 2026-12-18. -->
-
-### Categorias padrão
-
-| Categoria | Slug | Tipo | Cor |
-| --- | --- | --- | --- |
-| Salário e Proventos | `salario` | INCOME | `#16a34a` |
-| Reembolsos Corporativos | `reembolsos` | INCOME | `#0d9488` |
-| Outras Receitas | `outras-receitas` | INCOME | `#10b981` |
-| Manutenção carro | `manutencao-carro` | EXPENSE | `#f97316` |
-| Combustível | `combustivel` | EXPENSE | `#eab308` |
-| Deslocamento Uber | `deslocamento-uber` | EXPENSE | `#0ea5e9` |
-| Refeição | `refeicao` | EXPENSE | `#ec4899` |
-| Alimentação | `alimentacao` | EXPENSE | `#22c55e` |
-| Viagens e Hospedagem | `viagens-hospedagem` | EXPENSE | `#8b5cf6` |
-| Saúde e Farmácia | `saude-farmacia` | EXPENSE | `#10b981` |
-| Seguros, Taxas e Assinaturas | `seguros-taxas-assinaturas` | EXPENSE | `#64748b` |
-| Compras e Outros | `compras-outros` | EXPENSE | `#a855f7` |
-| Outros | `outros` | EXPENSE | `#94a3b8` |
-
-### Valores financeiros de referência (seed anonimizado)
-
-| Item | Valor | Observação |
-| --- | --- | --- |
-| Salário líquido | R$ 5.929,94 | Receita mensal de referência |
-| Adiantamento salarial | R$ 2.501,66 | Receita quinzenal |
-| Cheque especial (saldo) | -R$ 4.222,06 | Saldo devedor da conta |
-| Limite do cheque especial | R$ 14.220,00 | Crédito disponível |
-| Cheque especial (taxa) | 8,00% | Ao mês |
-| Parcela do veículo | R$ 1.390,06 | Financiamento |
-| Taxa do veículo | 1,71% | Ao mês |
-| Taxa anual do veículo | 22,56% | Ao ano |
-| Parcelas pagas | 38/60 | Financiamento do veículo |
-| Quitação do veículo | R$ 25.637,87 | Saldo para quitar hoje |
-| Veículo em dia | R$ 30.581,32 | Saldo mantendo as parcelas |
-| Consignado (mín.) | R$ 21.067,15 | Saldo devedor mínimo |
-| Consignado (máx.) | R$ 27.510,48 | Saldo devedor máximo |
-| Fatura do cartão | R$ 3.894,54 | Fatura atual |
-| Parcelas futuras | R$ 1.397,44 | Compromisso futuro |
-| Seguros | R$ 249,39 | Recorrente mensal |
-| Doações | R$ 175,00 | Recorrente mensal |
-
-### Políticas de segurança
-
-| Política | Valor |
-| --- | --- |
-| Duração da sessão | 15 dias |
-| Validade da senha | 15 dias |
-| Histórico de senhas | 3 últimas |
-| Tentativas de login | 5 antes do bloqueio |
-| Bloqueio temporário | 15 minutos |
-| Códigos de recuperação | 10 de uso único gerados no cadastro |
-| Validade de tokens de e-mail (legado) | 24 horas |
-| Hash de senha | bcrypt custo 12 |
-| Criptografia de campos | AES-256-GCM |
-| Cookie de sessão | HttpOnly, Secure, SameSite=Strict |
-
-### Modelos do banco
-
-Modelos: `User`, `EmailToken`, `PasswordHistory`, `RecoveryCode`, `Category`, `Transaction`, `Account`, `Debt`, `RecurringExpense`, `RefundPocket`, `MerchantRule`, `ImportBatch`, `Investment`, `MonthlySnapshot`, `CreditCardStatement`, `Payslip`, `PayslipItem`, `PayslipLoan`, `AuditLog`.
-
-Enums: `EmailTokenPurpose`, `CategoryKind`, `TransactionType`, `ReimbursementStatus`, `TransactionScope`, `ImportSource`, `ImportDocumentType`, `DebtKind`, `PaymentMethod`, `PayslipKind`, `PayslipItemKind`, `InvestmentKind`.
-
-<!-- END GENERATED -->`. Não edite esses blocos manualmente.
 
 ## 1. Visão geral
 
@@ -164,6 +98,11 @@ Helpers centrais do hardening:
   projeção pública dos eventos de segurança (sem IP bruto/PII).
 - `src/lib/markdown.ts` — `safeMarkdownUrl` / `isExternalMarkdownUrl` para o `/manual`.
 - `src/lib/import/ocr.ts` — `OCR_ASSET_BASE = "/ocr"` e paths locais de worker/core/lang.
+- **Extratos bancários multi-banco (4 camadas):** `src/lib/import/statement-engine.ts` (seleção
+  determinística por score, override manual e override de mapeamento), `itau-bank-statement.ts`,
+  `caixa-bank-statement.ts`, `bank-profiles.ts` (17 perfis + COMPE/ISPB/BANKID),
+  `generic-bank-statement.ts` (fallback universal, checksum, ruído, mapeamento manual) e
+  `reconstructStatementTable` em `layout.ts` (7 colunas da CAIXA por coordenadas X/Y).
 - `GET /api/account/security-events` e cartão **Atividade recente de segurança** em `/configuracoes`.
 - **Laboratório Visual (Fases 1 e 2 de visualização):**
   - `src/lib/finance/chart-dtos.ts` — projeção pura + schemas Zod `.strict()` (impede
@@ -234,7 +173,8 @@ src/
     retry-after.ts     Retry-After em segundos, durações dinâmicas (s/min/h) e relógio regressivo
     finance/           motor financeiro, classificador de dívidas, chart-dtos,
                        normalize-index, scenario-engine, export-safe, insights-query
-    import/            parsers client-side, OCR self-hosted e reconciliação
+    import/            parsers client-side, OCR self-hosted, extratos multi-banco em 4 camadas
+                       (bank-profiles, statement-engine, caixa/itau/generic-bank-statement) e reconciliação
     insights-service.ts orquestração server-side do Laboratório Visual
     swr-cache.ts       limpeza de cache SWR em logout/reset/troca de conta
     pwa-cache.ts       limpeza do CacheStorage + CLEAR_ALL_CACHES no logout
@@ -347,9 +287,15 @@ scripts/
 - `ImportSource` aceita `MANUAL | CSV | OFX | PDF | IMAGE`.
 - `ImportDocumentType` classifica o lote: `BANK_STATEMENT`, `PAYSLIP`, `CREDIT_CARD`,
   `FINANCING_VEHICLE`, `FINANCING_REAL_ESTATE`, `OTHER_EXPENSE`.
-- `ImportBatch.metadata` guarda somente números, enums e slugs de categoria, validados por
-  `importMetadataSchema` (Zod `strict`, incluindo o bloco estrito `scopeSummary` apenas numérico,
-  recalculado no servidor). Nunca armazena texto livre, descrição, estabelecimento ou PII.
+- `ImportBatch.metadata` guarda somente números, enums, slugs fechados e booleanos, validados por
+  `importMetadataSchema` (Zod `.strict()`, incluindo o bloco estrito `scopeSummary` apenas numérico,
+  recalculado no servidor). No extrato bancário (`metadata.bank`), além dos agregados numéricos,
+  aceita apenas os campos fechados opcionais `adapterId` e `profileId` (regex `^[a-z0-9-]{1,64}$`),
+  `bankCode` (`^\d{3,8}$` ou `null`), `balanceVerified` (booleano ou `null`) e `openingBalance`
+  (número ou `null`). Nunca armazena texto livre, descrição, estabelecimento, nome de arquivo ou PII.
+- O modelo atual possui **uma única `Account`** por usuário, sem código de banco por conta. O suporte
+  multi-conta (instituição/`bankCode`, saldos e limites por conta) permanece como evolução futura do
+  schema Prisma; até lá, o wizard exibe aviso explícito ao importar extratos de outras instituições.
 
 ### Regras
 
@@ -680,8 +626,11 @@ senha, token ou IP bruto.
 - `PATCH /api/transactions/bulk-category` e `bulk-scope`: `transactionIds` com `.min(1).max(500)` em
   Zod `.strict()`.
 - `src/lib/sanitizer.ts`: teto `MAX_SANITIZE_INPUT_LENGTH = 500_000` antes de qualquer regex; regra de
-  telefone com `(?<!\d)` e substituição em passada única (sem backtracking quadrático em sequências
-  numéricas longas). Testes cobrem strings adversariais de 50 KB em < 200 ms.
+  telefone com `(?<!\d)` e substituição em passada única; padrões de CPF/CNPJ parcialmente mascarados
+  usam `lookbehind`/`lookahead` limitados (`{0,20}`) sem quantificadores aninhados; a regra de
+  agência/conta CAIXA/multibanco roda antes das regras genéricas de cartão/conta; a redação dinâmica
+  do titular é linear por tokens (sem regex de backtracking). Testes cobrem strings adversariais de
+  50 KB em < 200 ms, incluindo os novos padrões mascarados.
 
 ### `RefundPocket` atômico e exclusão
 
@@ -839,34 +788,45 @@ O motor em `src/lib/sanitizer.ts` aplica expressões regulares antes de qualquer
 | --- | --- |
 | Homoglyphs | letras gregas/cirílicas e fullwidth de fontes bancárias → ASCII (`ΡIX` → `PIX`) |
 | CPF | `\d{3}\.?\d{3}\.?\d{3}-?\d{2}` → `[CPF REMOVIDO]` |
+| CPF parcialmente mascarado | `***.123.456***`, `***.123.456-**`, `###.123.456-##`, `XXX.123.456-XX` → `[CPF REMOVIDO]` |
 | CNPJ | `\d{2}\.?\d{3}\.?\d{3}/?\d{4}-?\d{2}` → `[CNPJ REMOVIDO]` |
+| CNPJ parcialmente mascarado | `**.***.***/0001-**`, `XX.XXX.XXX/0001-XX` → `[CNPJ REMOVIDO]` |
 | Raiz de CNPJ de MEI | `MP*35463560` → `MP` (mantém o nome comercial) |
 | Cartão | 13–19 dígitos com separadores → `[CARTAO REMOVIDO]` |
 | Cartão mascarado | `4831.XXXX.XXXX.2688` e `**** 2688` → `[CARTAO REMOVIDO]` |
 | Linha digitável / boleto | 44–48 dígitos ou linha formatada de 47 → `[BOLETO REMOVIDO]` |
+| Agência/Conta CAIXA ou multibanco | após `conta`, `conta corrente/poupança/salário`, `c/c`, `cc`, `ag/conta`: formatos `DDDD/DDDD.DDDDDDDDDDDD-D` e `DDDD.DDD.DDDDDDDDDD-D` → `[AGENCIA/CONTA REMOVIDA]` (antes das regras genéricas de cartão/conta) |
 | Agência/Conta | rótulos `ag`, `agência`, `conta`, `c/c` + dígitos → `[AGENCIA/CONTA REMOVIDA]` |
 | IBAN | `[A-Z]{2}\d{2}[A-Z0-9]{11,30}` → `[IBAN REMOVIDO]` |
 | Pix | e-mail, telefone, CPF/CNPJ e chave aleatória (UUID) → `[CHAVE_PIX_REMOVIDA]` |
 | PIS/NIS/PASEP | `pis/nis/pasep` + `\d{3}\.?\d{5}\.?\d{2}-?\d` → `[PIS REMOVIDO]` |
 | Matrícula | `matrícula`/`mat.` + identificador → `[MATRICULA REMOVIDA]` |
 | Funcionário/titular | rótulo + nome capitalizado → `[NOME REMOVIDO]` |
-| Titular dinâmico | nome completo detectado no cabeçalho (com ou sem rótulo) → `[TITULAR REMOVIDO]` em todas as ocorrências |
+| Titular dinâmico (completo e truncado) | nome completo detectado no cabeçalho (com ou sem rótulo) e variantes truncadas com prefixo de 2+ tokens significativos consecutivos em ordem, ignorando acentos, caixa e preposições (`de`, `da`, `do`, `dos`, `das`, `e`) → `[TITULAR REMOVIDO]` |
 | Terceiros em Pix/TED | nomes de pessoas físicas → `[PESSOA REMOVIDA]`; empresas (`LTDA`, `S.A.`, `ME`, `EPP`, comércios) são preservadas |
 | Endereço | logradouro + número → `[ENDERECO REMOVIDO]` |
 | CEP/telefone | `\d{5}-?\d{3}` e `9?dddd-dddd` → `[CEP/TELEFONE REMOVIDO]` |
 | Contrato | `contrato`, `apólice`, `protocolo` + identificador → `[IDENTIFICADOR REMOVIDO]` |
 
-A ordem das regras importa: identificadores específicos (boleto, CPF, CNPJ, Pix/UUID, PIS, matrícula,
-contrato) são aplicados **antes** da regra genérica de telefone, para que sequências longas não sejam
-capturadas pelo padrão de telefone. O pipeline de documento também usa `redactDocumentText` (sem o
-limite de 120 caracteres) antes de qualquer chamada externa.
+A ordem das regras importa: identificadores específicos (conta CAIXA/multibanco, CPF/CNPJ mascarados,
+boleto, CPF, CNPJ, Pix/UUID, PIS, matrícula, contrato) são aplicados **antes** das regras genéricas de
+cartão/conta e de telefone, para que sequências longas ou mascaradas não sejam capturadas
+parcialmente por outro padrão. A conta CAIXA/multibanco roda antes das regras genéricas de
+cartão/conta para preservar o token completo como `[AGENCIA/CONTA REMOVIDA]`. Códigos internos curtos
+de documento (ex.: `Nr. Doc 000000` / `171156`) não casam com as regras de telefone/conta e não são
+corrompidos nem usados como descrição no adaptador CAIXA. O pipeline de documento também usa
+`redactDocumentText` (sem o limite de 120 caracteres) antes de qualquer chamada externa, inclusive na
+amostra compacta do smart-parse assistido.
 
 **Mitigação de ReDoS e teto de entrada:** `boundSanitizeInput` limita qualquer entrada a
 `MAX_SANITIZE_INPUT_LENGTH = 500_000` caracteres antes de qualquer regex; todas as regras foram
-auditadas para evitar quantificadores aninhados/backtracking catastrófico, a regra de telefone usa
-`(?<!\d)` e as substituições são feitas em passada única (`replaceWithCount`), sem varrer o texto duas
-vezes. A suíte `tests/security-core.test.ts` valida strings adversariais de 50 KB finalizando em menos
-de 200 ms e o teto de 500.000 caracteres.
+auditadas para evitar quantificadores aninhados/backtracking catastrófico. As regras de CPF/CNPJ
+parcialmente mascarados usam `lookbehind`/`lookahead` limitados (`[\dXx*#.\-\s]{0,20}`) e exigem ao
+menos um caractere de máscara; a regra de telefone usa `(?<!\d)`; a redação dinâmica do titular é
+token-based e linear (sem regex de backtracking); as substituições são feitas em passada única
+(`replaceWithCount`), sem varrer o texto duas vezes. A suíte `tests/security-core.test.ts` valida
+strings adversariais de 50 KB (incluindo repetições de máscaras `***.123.456-`, CNPJ mascarado,
+conta CAIXA e nome truncado) finalizando em menos de 200 ms, e o teto de 500.000 caracteres.
 
 **Holerites:** o parser em `src/lib/import/payslip.ts` nunca coloca no payload nome do funcionário,
 matrícula, CNPJ do empregador, banco/agência/conta salarial nem o número completo do contrato. Saem do
@@ -885,17 +845,24 @@ receitas, descontos com base legal, indicadores informativos e contratos detecta
   "documentType": "BANK_STATEMENT",
   "metadata": {
     "bank": {
-      "closingBalance": -1234.56,
+      "closingBalance": 5200,
       "overdraftLimit": 5000,
-      "overdraftUsed": 1234.56,
+      "overdraftUsed": null,
+      "totalIncome": 6000,
+      "totalExpenses": 828.9,
       "recurringIncome": 6000,
       "extraIncome": 0,
-      "pixTransfers": 6200,
+      "pixTransfers": 628.9,
       "autoDebits": 145.8,
       "insurance": 89.9,
       "subscriptions": 55.9,
-      "overdraftInterest": 130,
-      "iof": 2.5
+      "overdraftInterest": 0,
+      "iof": 0,
+      "adapterId": "itau-bank-statement",
+      "profileId": "itau",
+      "bankCode": "341",
+      "balanceVerified": true,
+      "openingBalance": 28.9
     }
   },
   "rows": [
@@ -923,11 +890,19 @@ Para holerites, o bloco `metadata.payslip` inclui `referenceMonth`, `referenceLa
 `amount`, `quantity`, `kind`) e `loans` (`bank`, `contractRef`, `totalAmount`, `discountedAmount`,
 `outstandingReported`). O schema `importMetadataSchema` é `.strict()` e rejeita campos extras.
 
+No extrato, `metadata.bank` aceita apenas os campos fechados opcionais `adapterId` e `profileId`
+(regex `^[a-z0-9-]{1,64}$`), `bankCode` (`^\d{3,8}$` ou `null`), `balanceVerified` (booleano ou `null`) e
+`openingBalance` (número ou `null`), além dos agregados numéricos já existentes. A flag
+`needsReview` (transferência entre contas do mesmo titular) é apenas de interface: marca **A revisar**
+na pré-visualização e não é serializada no payload; o lançamento segue como `TRANSFER` neutro
+(`PERSONAL`, `isReimbursable: false`).
+
 O endpoint `/api/import` usa Zod `.strict()` e limites estritos: corpo máximo de **2 MB**
 (`MAX_IMPORT_BYTES`, checando `Content-Length` e tamanho real antes do parse → `413 PAYLOAD_TOO_LARGE`)
 e no máximo **5.000 linhas** por lote (`MAX_IMPORT_ROWS`; excedente → `400 PAYLOAD_TOO_LARGE`), além de
 rate limit de 10 importações/5 min por usuário. Qualquer campo extra (arquivo, CPF, conta, nome) é
-rejeitado. `metadata` é validado por `importMetadataSchema` — apenas números, enums e slugs, sem PII.
+rejeitado. `metadata` é validado por `importMetadataSchema` — apenas números, enums, slugs fechados,
+booleanos e campos de competência/data validados por regex, sem PII.
 Cada linha sanitizada aceita `scope` opcional (compatível com `isReimbursable` legado em `EXPENSE`),
 aplicado no servidor com as mesmas regras determinísticas de `INCOME`/`EXPENSE`/`REFUND`/`TRANSFER`
 antes de gravar: `TRANSFER` é sempre neutro; `INCOME PROFESSIONAL` fica com `isReimbursable=false` e
@@ -941,29 +916,50 @@ aplica a reconciliação antes de gravar.
 
 ```text
 arquivo → parseDocument
-        → (CSV/TSV | OFX | Excel SheetJS | PDF pdfjs espacial | OCR tesseract.js)
+        → (CSV/TSV | OFX | Excel SheetJS | PDF pdfjs espacial + tabela de 7 colunas | OCR tesseract.js)
         → adaptador do tipo de documento (DocumentAdapter)
+          └─ BANK_STATEMENT → statement-engine (seleção determinística em 4 camadas)
+             1) dedicados: Itaú Uniclass / CAIXA "Extrato por período"
+             2) perfil declarativo (17 bancos, COMPE/ISPB/BANKID)
+             3) fallback heurístico estrutural universal
+             4) smart-parse sanitizado (se camada 3 < 0,55) + mapeamento manual assistido
         → metadados numéricos agregados + lançamentos futuros separados
-        → sanitização (titular, terceiros, homoglyphs, PII)
-        → pré-visualização + reconciliação local + contratos
+        → validação local de saldo (abertura + créditos − débitos ≈ fechamento, tolerância R$ 0,02)
+        → sanitização (titular completo/truncado, terceiros, homoglyphs, PII, mascarados, conta CAIXA)
+        → pré-visualização + adaptador/confiança/camada + selo de saldo + aviso de conta única + contratos
         → POST /api/import (payload limpo)
-        → (opcional) POST /api/import/smart-parse para classificação por IA
 ```
 
-- `src/lib/import/document.ts` orquestra extração + adaptador por `documentType`.
+- `src/lib/import/document.ts` orquestra extração + adaptador por `documentType`. Para
+  `BANK_STATEMENT`, injeta no contexto `statementTable` (PDF textual), `rawTables` (CSV/Excel/ODS),
+  `source` e `referenceDate`, repassa `adapterId`/`manualMapping` opcionais e devolve
+  `statementInfo` (adaptador, camada, confiança, perfil, banco, saldo verificado) e `manualTable`
+  (rótulos/colunas para o mapeamento manual) apenas em memória no cliente.
 - `src/lib/import/adapters.ts` define o contrato `DocumentAdapter` (id, tipo, pistas e parser) e o
-  registro extensível. Novos bancos/layouts entram como um novo adaptador.
+  registro extensível. `parseWithAdapter` delega `BANK_STATEMENT` ao motor em camadas
+  (`statement-engine.ts`); os demais tipos seguem nos adaptadores próprios.
 - `src/lib/import/layout.ts` reconstrói PDFs por coordenadas (X/Y), detecta 1 ou 2 colunas —
   inclusive duas listas de lançamentos em faturas Itaú —, une transações quebradas em até 4 linhas,
-  infere o ano de datas DD/MM pelo cabeçalho e separa lançamentos futuros/agendados.
+  infere o ano de datas DD/MM pelo cabeçalho e separa lançamentos futuros/agendados. O
+  `reconstructStatementTable` reconstrói tabelas de extrato de 7 colunas por âncoras X
+  (`Data Mov. | Nr. Doc | Histórico/Complemento | Favorecido | CPF/CNPJ | Valor | Saldo`), anexa
+  linhas de continuação da descrição à última transação (até 4) e ignora cabeçalhos/rodapés
+  repetidos de multipágina.
 - O extrator ignora resumo de fatura, vencimento, boleto/ficha de compensação, encargos, limites e
   linhas contendo apenas valores; lê o **limite total contratado** (não o disponível) em extratos e o
   **total desta fatura** (não o anterior) em cartões, incluindo CET mensal/anual.
+- `src/lib/import/parse.ts`: `parseCsv` detecta o delimitador (`;`, TAB, `,`, `|`) pela contagem nas
+  primeiras linhas não vazias (evita o PapaParse escolher vírgula por causa de decimais `250,00` em
+  CSV `;` com preâmbulo); `parseTabular` reconhece colunas separadas de débito/crédito, sinais à
+  direita (`100,00-`), sufixos `C/D`/`E/S`, valores entre parênteses e cabeçalhos com aliases exatos
+  antes de inclusão; `extractPdfText`/`parsePdf` retornam `statementTable` quando o layout de 7
+  colunas é reconhecido.
 - `syncEntitiesFromImport` também converte pagamentos de fatura já lançados no extrato em `TRANSFER`
   quando o valor coincide com a fatura importada, evitando duplicar a despesa.
 - `src/lib/import/spreadsheet.ts` lê `.xlsx`, `.xls`, `.xlsm`, `.xlsb` e `.ods` via SheetJS 0.20.3
   (tarball oficial `cdn.sheetjs.com`), com múltiplas abas, datas seriais, valores
-  `(100,00)`/`100,00-`/`D`/`C` e cabeçalho abaixo de resumos.
+  `(100,00)`/`100,00-`/`D`/`C` e cabeçalho abaixo de resumos; também preserva `rawTables` (matrizes
+  por aba) em memória para o mapeamento manual assistido.
 - `src/lib/import/reconcile.ts` detecta pagamento de fatura/parcela já cadastrada; o lançamento vira
   `TRANSFER` para não duplicar despesa.
 - `src/lib/import/payslip.ts` interpreta o layout tabular real (`CONTA QTDE VENCIMENTOS DESCONTOS`),
@@ -986,7 +982,10 @@ arquivo → parseDocument
 - `src/lib/import/ocr.ts` usa `tesseract.js` (`por+eng`) para imagens e PDFs escaneados, 100% no
   navegador, com limite configurável (padrão: 12 páginas), **self-hosted** em `/ocr/`
   (`OCR_WORKER_PATH`, `OCR_CORE_PATH`, `OCR_LANG_PATH`, `workerBlobURL: false`, `gzip: true`) e
-  `pdfjs.getDocument({ isEvalSupported: false })`. Nenhuma requisição sai do domínio.
+  `pdfjs.getDocument({ isEvalSupported: false })`. PDFs escaneados são renderizados em alta resolução
+  (`OCR_PDF_SCALE = 5`, fundo branco explícito e teto `OCR_PDF_MAX_DIMENSION = 4400` px no maior lado)
+  antes do OCR, preservando pontuação decimal, sufixos `C/D` e colunas de extratos com fonte pequena.
+  Nenhuma requisição sai do domínio.
 - `src/lib/import/parse.ts` também usa `pdfjs.getDocument({ data, isEvalSupported: false })` com worker
   local do bundle.
 - `src/lib/import/smart-parse.ts` classifica o documento (`AI` ou `heuristic`) e devolve linhas
@@ -999,6 +998,113 @@ arquivo → parseDocument
   transação no Prisma. Em seguida `rebuildMonthlySnapshots` recalcula os meses afetados.
 - Após a importação, `revalidateFinancialPaths()` invalida `/dashboard`, `/parecer`, `/evolucao` e
   `/transacoes`; o wizard também limpa o cache SWR e faz `router.refresh()`.
+
+### Arquitetura multi-banco em 4 camadas (BANK_STATEMENT)
+
+A seleção é determinística por score de confiança (0..1), com desempate estável e opção de override
+manual no seletor **Adaptador / banco** do wizard (`listBankStatementAdapters`). Também é possível
+forçar o mapeamento manual (camada 4). O arquivo bruto, o cabeçalho com titular/conta e a comparação
+de titularidade permanecem 100% no navegador.
+
+| Camada | Módulo | Escopo |
+| --- | --- | --- |
+| 1 — Adaptadores dedicados | `itau-bank-statement.ts`, `caixa-bank-statement.ts` | Layouts consolidados de alta precisão; score mínimo 0,55 |
+| 2 — Perfis declarativos | `bank-profiles.ts` + `generic-bank-statement.ts` | 17 bancos/instituições por palavras-chave, COMPE (3 dígitos), ISPB (8 dígitos) e `<BANKID>` OFX |
+| 3 — Fallback heurístico universal | `generic-bank-statement.ts` | Qualquer banco/layout em PDF (1–2 colunas/OCR), CSV/TSV, Excel/ODS e OFX |
+| 4 — Assistente + mapeamento manual | smart-parse sanitizado + controles no wizard | Baixa confiança da camada 3 e layouts tabulares ambíguos |
+
+**Camada 1 — Itaú Uniclass (regressão preservada).** `itau-bank-statement.ts` envolve
+`buildBankStatementOutput` (refatoração de `parseBankStatement`, que permanece disponível e idêntico
+para regressão). Preserva saldo em conta, limite da conta utilizado/disponível/total, cheque especial,
+lançamentos futuros/agendados, encargos/IOF, seguros, assinaturas e débitos automáticos; os metadados
+do adaptador (`adapterId: "itau-bank-statement"`, `profileId: "itau"`, `bankCode: "341"`,
+`layer: 1`, confiança) são adicionados sem alterar números, linhas ou warnings. A fixture golden
+sintética em `tests/bank-statements.test.ts` compara o resultado ao parser legado.
+
+**Camada 1 — CAIXA “Extrato por período”.** `caixa-bank-statement.ts` calcula score por marcadores
+(`Extrato por período`, `Alô CAIXA`, `SAC CAIXA`, `Ouvidoria`, `Lançamentos do dia`, `Período dos
+lançamentos`, colunas `Data Mov.`/`Histórico/Complemento`/`Favorecido`/`CPF/CNPJ`/`Valor`/`Saldo`,
+`Cliente`+`Conta`, `SALDO ANTERIOR`) sem confundir com Itaú. Regras:
+
+- **Cabeçalho em memória:** `Cliente` vira titular dinâmico (nome completo + prefixo de tokens) para
+  sanitização e detecção local de transferência própria; `Conta` (formatos novos
+  `DDDD/DDDD.DDDDDDDDDDDD-D` e legados `DDDD.DDD.DDDDDDDD-D`, operações CC/Poupança PF/Caixa Fácil) é
+  usada só em memória e descartada; `Data`/`Mês`/`Período dos lançamentos` definem a janela temporal e
+  a inferência de ano; `CPF` mascarado do cabeçalho, quando presente, apoia a comparação de
+  titularidade.
+- **Entradas:** tabela estruturada de 7 colunas vinda do PDF textual (`reconstructStatementTable`) ou
+  de CSV/planilha com cabeçalho de 7 colunas (`rawTablesToCaixaTable`), ou texto plano/OCR com quebra
+  de linhas (descrição/valores que caem na linha seguinte são anexados à última transação).
+- **Seções e ruído:** suporta `# Lançamentos do dia` e `# Lançamentos`, `#PESSOAL`, múltiplas páginas
+  e cabeçalhos repetidos; ignora `SALDO DIA` (inclusive `0,00 C`), `SALDO ANTERIOR`, cabeçalhos,
+  paginação e rodapés institucionais (`Alô CAIXA`, `SAC CAIXA`, `Ouvidoria`, telefones
+  `4004 0104`/`0800 725 7474`, atendimento a pessoas com deficiência).
+- **Ordem cronológica:** o extrato pode vir com data mais recente no topo e `SALDO DIA` (00:00:00)
+  acima das movimentações; as linhas são ordenadas por `data + hora` (estável pelo índice original)
+  antes do cálculo dos saldos e do checksum.
+- **Colunas e valores:** `Data Mov.` aceita `DD/MM/YYYY-HH:MM:SS`, `DD/MM/YYYY- HH:MM:SS`,
+  `DD/MM/YYYY - HH:MM:SS` e horas reconhecidas pelo OCR com separadores variáveis ou sem `:` (ex.:
+  `090000`), salvo em ISO `YYYY-MM-DD`; `Valor`/`Saldo` no padrão pt-BR com sufixo `C`
+  (crédito/`INCOME`) ou `D` (débito/`EXPENSE`), com ou sem `R$`. O parser é tolerante a ruído de OCR
+  nos tokens ancorados no fim da linha: aceita valor/saldo sem separador decimal/milhar e saldo sem
+  sufixo `C/D` (ex.: `1100,00 D 2400C` ou `2.500,00 C 3.500,00`), remove separadores `—`/traços
+  inseridos entre colunas e ignora fragmentos numéricos de CPF/CNPJ grudados no `Favorecido` na
+  comparação de titularidade; `Nr. Doc` é descartado (nunca vira descrição nem telefone). Quando o
+  PDF escaneado é lido por OCR, o aviso legado de “PDF sem camada de texto” é descartado e, se não
+  houver lançamentos, o wizard prioriza o aviso acionável do adaptador (ex.: nenhum lançamento CAIXA
+  reconhecido, OCR indisponível ou baixa confiança/mapeamento manual).
+- **Validação contábil local:** `openingBalance` (`SALDO ANTERIOR`) + soma(créditos) − soma(débitos)
+  ≈ `closingBalance` com tolerância de **R$ 0,02** (`validateStatementBalance`); divergência gera
+  `balanceVerified: false` e o warning não bloqueante `Divergência de saldo no extrato CAIXA: Saldo
+  Anterior + Entradas − Saídas difere do Saldo Final em R$ ...` no wizard (nunca bloqueia a importação).
+- **Limite de cheque especial:** ausente no documento ⇒ `overdraftLimit: null` (não assume `0`) e o
+  warning de limite ausente é suprimido; a sincronização preserva o limite já cadastrado na conta.
+- **Descrição limpa:** baseada em `Histórico/Complemento`, sem CPF/CNPJ e sem nome de pessoa física de
+  `Favorecido`; nome comercial de `Favorecido` é preservado e sanitizado apenas quando há indício claro
+  de pessoa jurídica (`LTDA`, `S.A.`, `S/A`, `ME`, `EPP`, `EIRELI`, `BANCO`, `PREFEITURA`, comércio etc.).
+- **Mesma titularidade (self-transfer):** avaliada localmente antes do descarte por nome normalizado
+  (sem acentos/caixa/preposições `de/da/do/dos/das/e`), prefixo de 2+ tokens significativos em ordem
+  (Favorecido truncado) ou CPF mascarado compatível. Em `PIX`/`TED`/`DOC`/transferência para o próprio
+  titular, a linha é pré-classificada como `TRANSFER` (neutro, `isReimbursable: false`) e marcada
+  `needsReview: true` (**A revisar** no wizard), sem inflar receitas/despesas; a flag não é enviada.
+- **Prestação habitacional:** `DEBITO PRESTACAO HAB` e correlatos inferem `paymentMethod: AUTO_DEBIT`;
+  a descrição preserva `PRESTACAO HAB`, permitindo reconciliação com dívida `REAL_ESTATE` existente
+  via `detectReconciliation` (`LOAN_INSTALLMENT` quando o valor/nome é compatível, tolerância de 10% no
+  valor ou nome do contrato), mantendo as 13 categorias padrão (fallback `outros` ou categoria
+  personalizada do usuário via categorizador).
+
+**Camada 2 — Catálogo declarativo (`bank-profiles.ts`).** Cada perfil tipado declara nome, COMPE,
+ISPB (quando conhecido), palavras-chave normalizadas, aliases de colunas, estilos de direção
+(`sign`, `suffix-cd`, `separate-columns`, `direction-column`), tokens de saldo/ruído, rótulos de
+rodapé e ordem cronológica. Cobertura: Banco do Brasil (001), Santander (033), Banrisul (041), Banco
+Inter (077), CAIXA (104), BTG Pactual (208), Bradesco/Next (237), Nubank (260), PagBank (290), Mercado
+Pago (323), C6 Bank (336), Itaú/Iti (341), PicPay (380), Cora (403), Safra (422), Sicredi (748) e
+Sicoob (756). A detecção local usa palavras-chave e códigos COMPE de 3 dígitos, ISPB de 8 dígitos ou
+`<BANKID>` de OFX; o motor genérico interpreta o perfil via aliases mesclados sem código específico.
+Novos bancos entram apenas com configuração tipada + fixture sintética.
+
+**Camada 3 — Fallback estrutural universal (`generic-bank-statement.ts`).** Quando nenhum dedicado
+(score ≥ 0,55) nem perfil (confiança ≥ 0,5) é selecionado, o parser genérico interpreta PDF (1 ou 2
+colunas/OCR), CSV/TSV, Excel/ODS e OFX: datas `DD/MM/YYYY`, `DD/MM/YY`, `DD/MM` (ano do período),
+`YYYY-MM-DD` com ou sem hora; descrições (`historico`, `descricao`, `lancamento`, `estabelecimento`,
+`complemento`, `detalhe`, `memo`, `titulo` etc.); valor único com sinal/parênteses/sufixo `D`/`C` ou
+colunas separadas de crédito/débito (+ coluna `Tipo` `D/C`/`E/S` opcional); até 4 linhas de descrição
+ancoradas na data; detecção automática de ordem crescente/decrescente (primeira vs. última data);
+filtro de ruído (`saldo anterior`, `saldo atual`, `saldo do dia`, `saldo final`, `saldo parcial`,
+`sdo cta`, `subtotal`, `a transportar`, `transportado`, `resumo`, `total`, `sac`, `ouvidoria`, `alo`,
+`central de atendimento`, `pagina x de y`); validação de saldo por checksum; e score de confiança com
+warnings claros quando há baixa confiança (`< 0,55`) ou divergência de saldo — nunca falha em silêncio.
+
+**Camada 4 — Smart-parse sanitizado + mapeamento manual assistido.** No wizard, quando o extrato cai
+na camada 3 com confiança `< 0,55` e não houve override de adaptador nem mapeamento manual, o app
+envia ao endpoint existente `POST /api/import/smart-parse` apenas uma amostra compacta (cabeçalho +
+primeiras linhas, ≤ 80 linhas) já sanitizada por `redactDocumentText` (≤ 30.000 caracteres, dentro do
+limite de 32 KB / 500 linhas do servidor); se a chave `GEMINI_API_KEY` não existir ou a chamada falhar,
+o fallback heurístico é mantido imediatamente. Para arquivos tabulares (CSV/TSV/Excel/ODS) com layout
+inédito/ambíguo, o cartão **Mapeamento manual assistido** exibe seletores de coluna de Data, Descrição,
+Valor (ou Crédito/Débito), coluna `Tipo D/C` opcional, linha inicial (1-based), inversão de sinal e
+aplicação 100% local (`StatementManualMapping` → camada 4, confiança 100% quando há linhas válidas);
+os rótulos das colunas são sanitizados antes de aparecer na tela.
 
 ## 8. Categorização automática
 
@@ -1165,7 +1271,7 @@ O escopo é unificado para `INCOME` e `EXPENSE`/`REFUND` na mesma fonte de verda
 | POST | `/api/transactions/reconcile` | Saneamento retroativo idempotente (`reconcileExistingUserDuplicates`) com rate limit 10/15 min por usuário (`429 RATE_LIMITED` + `Retry-After`). |
 | GET/POST | `/api/categories` | Lista (com provisionamento idempotente de `outros`/`outras-receitas` e backfill de keywords) e cria categorias (`name`, `kind` obrigatório `INCOME`/`EXPENSE`, `color?`, `keywords?`; 409 `DUPLICATE_CATEGORY` em duplicidade). |
 | PATCH/DELETE | `/api/categories/[id]` | Edita nome/cor/palavras-chave preservando slug e tipo; exclui apenas categorias customizadas migrando transações e regras para `Outras Receitas` (INCOME) ou `Outros` (EXPENSE). |
-| POST | `/api/import` | Recebe lote sanitizado multi-documento (`documentType`, `metadata` estrito com `scopeSummary` numérico, `contracts`, `rows` com `scope?` por linha). Limites: **2 MB** (`413 PAYLOAD_TOO_LARGE`) e **5.000 linhas** (`400 PAYLOAD_TOO_LARGE`); rate limit 10/5 min com `Retry-After`; reconciliação, normalização de escopo no servidor e persistência de dívidas. |
+| POST | `/api/import` | Recebe lote sanitizado multi-documento (`documentType`, `metadata` estrito com `scopeSummary` numérico e, em extratos, `metadata.bank` fechado com `adapterId`/`profileId`/`bankCode`/`balanceVerified`/`openingBalance`, `contracts`, `rows` com `scope?` por linha). Limites: **2 MB** (`413 PAYLOAD_TOO_LARGE`) e **5.000 linhas** (`400 PAYLOAD_TOO_LARGE`); rate limit 10/5 min com `Retry-After`; reconciliação, normalização de escopo no servidor e persistência de dívidas; `Account.overdraftLimit` só é atualizado com limite explícito positivo. |
 | POST | `/api/import/smart-parse` | Classifica texto/linhas sanitizados via Gemini 2.5 Flash ou heurística. Limites: **32 KB** de texto e **500 linhas** (`413 PAYLOAD_TOO_LARGE`); rate limit 20/15 min por usuário (`429 RATE_LIMITED` + `Retry-After`). |
 | GET/PATCH | `/api/refunds` | Lê/ajusta manualmente o cofre de reembolsos; ajustes auditam `refund_pocket.adjust` (direção e delta, sem PII). |
 | GET/POST/DELETE | `/api/merchant-rules` | Lista, cria/atualiza (`merchant_rule.create`/`merchant_rule.update`) e remove (`DELETE` com `{ merchantKey }` em Zod `.strict()`, audita `merchant_rule.delete`) regras de categorização/escopo. |
@@ -1383,9 +1489,15 @@ Cada item calcula:
 
 `POST /api/import` persiste as transações e chama `syncEntitiesFromImport`, que:
 
-- **Extrato:** atualiza `Account.balance` e `Account.overdraftLimit` (com utilizado/disponível) e faz
-  upsert de `RecurringExpense` (seguros, assinaturas, débitos automáticos e doações). Calcula
-  `totalIncome`/`totalExpenses` e ignora saldo diário e lançamentos futuros.
+- **Extrato:** atualiza `Account.balance` com o saldo final e só sobrescreve `Account.overdraftLimit`
+  quando o extrato informa um limite explícito positivo (`typeof overdraftLimit === "number" &&
+  overdraftLimit > 0`); quando o campo vem `null`/ausente (ex.: CAIXA e bancos digitais sem limite no
+  PDF), o limite existente da conta é preservado, nunca zerado. Faz upsert de `RecurringExpense`
+  (seguros, assinaturas, débitos automáticos e doações), calcula `totalIncome`/`totalExpenses` e ignora
+  saldo diário e lançamentos futuros. O modelo atual tem conta única sem código de banco por conta:
+  importar um extrato de outra instituição pode atualizar o saldo da conta principal, por isso o
+  wizard exibe aviso explícito de **conta única** na pré-visualização (multi-conta no schema Prisma é
+  evolução futura).
 - **Holerite (estruturado):** `importPayslip` persiste `Payslip`, `PayslipItem` e `PayslipLoan` por
   `(userId, referenceMonth, kind)`. Um definitivo substitui o provisório apagando e recriando os
   lançamentos vinculados (`Transaction.payslipId`) sem duplicar; um provisório posterior é ignorado.
@@ -1596,7 +1708,7 @@ na porta 3100 com `DEMO_MODE=true` e `ALLOW_LOCAL_DEMO_MODE=true`, allowlist que
 - `npm run ocr:vendor` — copia/baixa e verifica SHA-256 dos assets OCR em `public/ocr/`.
 - `npm run docs:generate` — regenera `docs/REFERENCE.md` e o Apêndice A de `docs/TECHNICAL_DOCS.md`.
 - `npm run docs:pdf` — regenera `docs/Documentacao-Tecnica.pdf` e `docs/Manual-do-Usuario.pdf`
-  (Playwright `page.pdf()`, versão 1.4).
+  (Playwright `page.pdf()`, versão 1.5).
 
 ### Vitest
 
@@ -1604,8 +1716,14 @@ na porta 3100 com `DEMO_MODE=true` e `ALLOW_LOCAL_DEMO_MODE=true`, allowlist que
 npm test
 ```
 
-A suíte cobre **348 casos em 36 arquivos** em `tests/`, incluindo a regressão do incidente de login
-(`security-core.test.ts` (26) e `security-api.test.ts` (17)): 1 falha não bloqueia / bloqueia no limite /
+A suíte cobre **374 casos em 37 arquivos** em `tests/`, incluindo os **22 casos de
+`bank-statements.test.ts`** (regressão golden Itaú Uniclass contra o parser legado, CAIXA
+OCR/texto/tabela de 7 colunas/CSV/checksum/titularidade truncada/prestação habitacional, tolerância a
+ruídos reais de OCR e renderização em alta resolução, catálogo de
+17 perfis + COMPE/ISPB/BANKID, Banco do Brasil/Santander/Inter/Nubank/Bradesco/Next/C6/Sicredi/Sicoob
+e demais bancos sintéticos, fallback genérico, baixa confiança acionável e mapeamento manual com
+inversão de sinal) e a regressão do incidente de login
+(`security-core.test.ts` (29) e `security-api.test.ts` (17)): 1 falha não bloqueia / bloqueia no limite /
 não estende durante o bloqueio / desbloqueia ao expirar e zera o contador; falha isolada antiga não
 soma após a janela; `Retry-After`/`retryAfterSeconds`/texto coerentes em 45 s, 15 min e 60 min;
 falha do Upstash retorna `503 SERVICE_UNAVAILABLE` (nunca `429`) com logs `auth.*` sem PII; `EVAL`
@@ -1624,11 +1742,12 @@ DTOs estritos sem PII/over-serialization, `findSensitiveKeysDeep`, modo índice 
 endpoints `/api/insights/charts` (401, anti-IDOR, `Zod.strict`, headers privados, `mode=index`,
 rate limit 60/min com `Retry-After`) e `/api/insights/export-audit` (CSRF `CSRF_BLOCKED`/
 `CSRF_REJECTED`, `AuditLog` `privacy.report_exported` sem PII), além de paridade i18n e SSR do
-`<AmountValue />`/`PrivacyShieldBar` em Modo Discreto — e os novos `security-core.test.ts`
-(26), `session-cookie.test.ts` (3), `security-api.test.ts` (17) e `refund-pocket-atomic.test.ts` (5) —
+`<AmountValue />`/`PrivacyShieldBar` em Modo Discreto — e os `security-core.test.ts`
+(29), `session-cookie.test.ts` (3), `security-api.test.ts` (17) e `refund-pocket-atomic.test.ts` (5) —
 `DEMO_MODE` fail-closed, `__Host-cf_session`/fallback/limpeza, `Sec-Fetch-Site`/`CSRF_REJECTED` +
 auditoria, `getAllowedOrigins`, CSV Formula Injection (`CWE-1236`), limites de payload (`bulk-category`
-> 500 IDs, import > 2 MB/5000 linhas, smart-parse > 32 KB), anti-ReDoS (< 200 ms em 50 KB),
+> 500 IDs, import > 2 MB/5000 linhas, smart-parse > 32 KB), anti-ReDoS (< 200 ms em 50 KB,
+> incluindo padrões mascarados, conta CAIXA e titular truncado),
   concorrência/estorno atômico do `RefundPocket` (duplo crédito/estorno, PATCH + bulk, DELETE com
   `confirmReversePocket`, `409 CONFIRM_REVERSE_POCKET_REQUIRED` e auditoria), `/api/health` minimizado +
   `/api/health/details` com `timingSafeEqual`, hardening de Markdown (`skipHtml`/`urlTransform`),
@@ -1636,12 +1755,19 @@ auditoria, `getAllowedOrigins`, CSV Formula Injection (`CWE-1236`), limites de p
   register/smart-parse/reconcile, lockout por `(email, ipHash)` com fake timers/Turnstile,
   `security-events` anti-IDOR sem PII, `AuditLog` (`privacy.account_exported`, `transaction.delete`,
   `merchant_rule.*`, `security.csrf_rejected`) e paridade i18n — além de paridade de dicionários i18n, detecção/normalização de locale, categorias padrão x customizadas, métodos de pagamento, códigos de erro de API, `labor-law` bilíngue, matriz de `resolveAmountTone`, renderização SSR de `<AmountValue />` em pt-BR/en-US, schemas bilíngues e `PATCH /api/account/locale` (CSRF, auth, `Zod.strict`, persistência e cookie): remoção de
-CPF/CNPJ/cartão/conta/endereço/PIS/matrícula/contrato/chave Pix aleatória, cartão mascarado, linha
-digitável de boleto, raiz de CNPJ de MEI, homoglyphs, titular dinâmico sem rótulo e terceiros em
-Pix/TED, preservação de descrições comerciais, parsers de extrato/holerite/fatura/financiamento/outras
-despesas, reconstrução espacial de PDFs (1 e 2 colunas, linhas quebradas, saldo diário, datas DD/MM
-com inferência de ano, lançamentos futuros), leitura de Excel multi-abas (`.xlsx`/`.xls`, datas
-seriais), classificação heurística multi-instituição, reconciliação anti-duplicidade, classificador
+CPF/CNPJ (inclusive parcialmente mascarados `***.123.456***`, `***.123.456-**`, `###.123.456-##`,
+`XXX.123.456-XX`, `**.***.***/0001-**`, `XX.XXX.XXX/0001-XX`)/cartão/conta (inclusive CAIXA/multibanco
+`DDDD/DDDD.DDDDDDDDDDDD-D` e `DDDD.DDD.DDDDDDDDDD-D`)/endereço/PIS/matrícula/contrato/chave Pix
+aleatória, cartão mascarado, linha digitável de boleto, raiz de CNPJ de MEI, homoglyphs, titular
+dinâmico sem rótulo e titular truncado (prefixo de 2+ tokens significativos),
+preservação de códigos internos curtos (`Nr. Doc`) e de descrições comerciais, terceiros em Pix/TED,
+zero PII no payload/metadata fechados do import, preservação de `Account.overdraftLimit` quando o
+extrato não informa limite (CAIXA) versus atualização quando informa (Itaú), parsers de
+extrato/holerite/fatura/financiamento/outras despesas, extratos multi-banco (Itaú golden, CAIXA
+texto/OCR/tabela/CSV/checksum, perfis COMPE/ISPB/BANKID, fallback genérico, mapeamento manual),
+reconstrução espacial de PDFs (1 e 2 colunas, tabela de 7 colunas, linhas quebradas, saldo diário,
+datas DD/MM com inferência de ano, lançamentos futuros), leitura de Excel multi-abas
+(`.xlsx`/`.xls`, datas seriais), classificação heurística multi-instituição, reconciliação anti-duplicidade, classificador
 N1-N4 com spread vs. CDI e Avalanche, geração do parecer com e sem metadados importados, persistência
 e atualização de contratos em `Debt`, evolução mensal (série, deltas, status, exclusão de
 TRANSFER/REFUND/futuros e dicas), patrimônio com investimentos, proteção contra divisão por zero, reset
@@ -1689,8 +1815,15 @@ npm run test:e2e
 
 A suíte sobe o app em modo demo na porta `3100` (`DEMO_MODE=true`, `ALLOW_LOCAL_DEMO_MODE=true`,
 `E2E_DISABLE_RATE_LIMIT=true`, `NEXT_PUBLIC_APP_URL=http://localhost:3100`). Em CI, o workflow instala o
-Chromium e publica o relatório em caso de falha. São **62 cenários E2E** (42 existentes + 9 de
-`e2e/security-hardening.spec.ts` + 6 de `e2e/insights-studio.spec.ts` + 5 de `e2e/pwa.spec.ts`:
+Chromium e publica o relatório em caso de falha. São **66 cenários E2E em 13 arquivos** (42 existentes + 9 de
+`e2e/security-hardening.spec.ts` + 6 de `e2e/insights-studio.spec.ts` + 5 de `e2e/pwa.spec.ts` + 4 de
+`e2e/import-multibank.spec.ts`). Os 4 cenários de `e2e/import-multibank.spec.ts` cobrem upload de
+fixture sintética Itaú Uniclass com badge/confiança/camada 1 e saldo não verificável; CAIXA “Extrato
+por período” com saldo reconciliado/fórmula, aviso de conta única, filtro **A revisar**,
+pré-visualização sem PII e payload de `POST /api/import` sem PII com `metadata.bank` fechado;
+fallback genérico camada 3 com selo de saldo e paridade pt-BR/en-US; layout inédito com mapeamento
+manual camada 4, confiança 100% e amostra do smart-parse sanitizada. As fixtures em
+`e2e/fixtures/statements/` usam somente dados fictícios. Os 5 cenários de `e2e/pwa.spec.ts`:
 `/manifest.webmanifest` público 200/standalone sem redirect; headers de `/sw.js` e ícones/apple-touch-icon
 200 `image/png`; `/offline` em desktop/mobile 390×844 pt-BR/en-US sem erros/CSP; Service Worker em
 produção cacheando apenas `/offline` + `/icons/*`, nunca `/api/*`/`?_rsc=`/páginas autenticadas, com
@@ -1755,6 +1888,8 @@ Efetivos** x **Adiantamento Quinzenal (Transferência neutra)** na aba Holerite.
 13. CSRF com Origin inválida.
 14. Exportação e exclusão de conta (LGPD).
 15. Encerramento de todas as sessões.
+16. Extrato CAIXA/multi-banco: detecção, checksum de saldo, mesma titularidade **A revisar** e payload
+    sem PII com preservação de `overdraftLimit`.
 
 ## 15. Observabilidade
 
@@ -1793,6 +1928,13 @@ Concluído também o **PWA instalável Android/iOS** com manifest nativo, ícone
 `apple-icon.png`, Service Worker mínimo sem cache de dados financeiros, página `/offline`
 bilíngue, `<InstallAppCard />` discreto e limpeza de `CacheStorage` no logout.
 
+Concluído também o **suporte multi-banco ao `BANK_STATEMENT`** em 4 camadas: adaptadores dedicados
+Itaú Uniclass (regressão zero) e CAIXA “Extrato por período”, catálogo declarativo de 17 perfis
+brasileiros (COMPE/ISPB/BANKID), fallback heurístico estrutural universal, smart-parse sanitizado
+para baixa confiança e mapeamento manual assistido; sanitização reforçada de PII mascarada/conta
+CAIXA/titular truncado com anti-ReDoS; metadados de importação fechados; preservação de
+`overdraftLimit` quando ausente; aviso de conta única; e testes Vitest/E2E com fixtures sintéticas.
+
 Próximos passos planejados:
 
 - WebAuthn/passkeys como segundo fator resistente a phishing.
@@ -1803,6 +1945,8 @@ Próximos passos planejados:
 - HMAC com pepper gerenciado (KMS/Vercel Secrets) para campos sensíveis.
 - Tabela `Session` (revogação individual por dispositivo) e RLS no Neon.
 - OpenTelemetry + Sentry com scrubbing de PII.
+- Modelo multi-conta no schema Prisma (`Account` com instituição/`bankCode`, saldos e limites por
+  conta) para importar extratos de várias instituições sem compartilhar a conta principal.
 - Suporte a múltiplas moedas e cartões e integração Open Finance.
 
 ## 17. Limitações conhecidas
@@ -1848,6 +1992,23 @@ Próximos passos planejados:
   (Compartilhar → Adicionar à Tela de Início), pois o sistema não expõe `beforeinstallprompt`.
 - O ícone Apple é servido pela convenção `src/app/apple-icon.png` (rota estática `/apple-icon.png`,
   sem hash de conteúdo no caminho); os ícones Android são servidos de `public/icons/`.
+- O modelo atual possui **conta única** (`Account` sem instituição/`bankCode` por conta): importar um
+  extrato de outra instituição pode atualizar o saldo da conta principal, e a pré-visualização exibe
+  aviso explícito de conta única. Multi-conta com saldos/limites por instituição é evolução futura do
+  schema Prisma (não alterado nesta entrega).
+- Extratos que não informam limite de cheque especial (ex.: CAIXA e bancos digitais) mantêm como
+  `overdraftLimit: null` no payload e **preservam** o limite já cadastrado na conta; o limite só é
+  sobrescrito quando o documento informa valor numérico positivo.
+- A validação contábil local (`Saldo Inicial + Entradas − Saídas ≈ Saldo Final`, tolerância de R$ 0,02)
+  é um warning não bloqueante: divergências exibem `balanceVerified=false` e alerta no wizard, mas não
+  impedem a importação.
+- O mapeamento manual assistido da camada 4 opera sobre arquivos tabulares (CSV/TSV/Excel/ODS); PDFs
+  e imagens com layout ambíguo dependem dos adaptadores/perfis, do fallback estrutural ou do
+  smart-parse sanitizado (quando configurado). A qualidade do OCR em extratos escaneados, incluindo a
+  CAIXA, depende da nitidez da imagem e pode exigir revisão manual.
+- O smart-parse assistido da camada 4 envia apenas uma amostra compacta sanitizada (≤ 80 linhas,
+  ≤ 30.000 caracteres, dentro do limite de 32 KB / 500 linhas do endpoint) quando a camada 3 tem
+  confiança `< 0,55`; sem `GEMINI_API_KEY` ou em falha da IA, o classificador heurístico é mantido.
 
 ## 18. Internacionalização (i18n) e cores semânticas
 
@@ -2048,9 +2209,9 @@ Próximos passos planejados:
 | Validade da senha | 15 dias |
 | Histórico de senhas | 3 últimas |
 | Tentativas de login | 5 por (e-mail + dispositivo/IP) antes do bloqueio |
-| Bloqueio temporário | 15 minutos por (e-mail normalizado + ipHash), sem estender a janela |
+| Bloqueio temporário | 15 minutos por (e-mail normalizado + ipHash), sem estender a janela; `lockedUntil` corrompido limitado ao hard cap UTC (`LOGIN_HARD_CAP_MS`) |
 | Freio secundário global | 15 falhas/60 min por conta → Turnstile (se configurado) ou backoff de 5 min |
-| Rate limit distribuído | Upstash Redis obrigatório em produção (fail-closed); fallback em memória só em dev/test/E2E local |
+| Rate limit distribuído | Upstash Redis obrigatório em produção (fail-closed) com `EVAL` atômico no endpoint raiz e auto-cura de chave sem TTL (`PTTL=-1`); indisponibilidade do backend → `503 SERVICE_UNAVAILABLE` (nunca `429`); fallback em memória só em dev/test/E2E local |
 | Reset de senha | 5 tentativas/15 min por IP + 5 tentativas/60 min por e-mail normalizado; sucesso zera contadores |
 | Proteção anti-bot | Cloudflare Turnstile opcional (CAPTCHA_FAILED quando configurado) |
 | Códigos de recuperação | 10 de uso único gerados no cadastro |
@@ -2060,7 +2221,9 @@ Próximos passos planejados:
 | Cookie de sessão | `__Host-cf_session` (HttpOnly, Secure, SameSite=Strict, Path=/, sem Domain) em produção; fallback `cf_session` local |
 | CSRF | Origin obrigatório + `Sec-Fetch-Site` (`same-origin`/`none`); `APP_URL`/`NEXT_PUBLIC_APP_URL` unificados |
 | Limites de payload | Importação: 2 MB / 5.000 linhas; smart-parse: 32 KB / 500 linhas; bulk: 500 IDs |
-| Sanitização client-side | Teto de 500.000 caracteres; CSV de reembolso imune a Formula Injection (CWE-1236) |
+| Sanitização client-side | Teto de 500.000 caracteres; CPF/CNPJ mascarados, conta CAIXA/multibanco e titular truncado; anti-ReDoS (< 200 ms em 50 KB); CSV de reembolso imune a Formula Injection (CWE-1236) |
+| Extratos bancários (multi-banco) | Arquitetura em 4 camadas: adaptadores dedicados (Itaú Uniclass e CAIXA "Extrato por período"), catálogo declarativo de 17 perfis (COMPE/ISPB), fallback heurístico universal e smart-parse sanitizado + mapeamento manual; checksum local `Saldo Inicial + Entradas − Saídas ≈ Saldo Final` (tolerância R$ 0,02, warning não bloqueante); arquivo bruto nunca sai do navegador |
+| Persistência de extrato | `Account.balance` atualizado pelo saldo final; `Account.overdraftLimit` só é sobrescrito quando o extrato informa limite explícito positivo (ausente preserva o valor existente); pré-visualização exibe aviso de conta única ao importar de outra instituição |
 | Dependências client-side | SheetJS 0.20.3 (tarball oficial), `pdfjs-dist` com `isEvalSupported: false`, OCR self-hosted em `/ocr/` |
 | Modo demonstração | Fail-closed: `DEMO_MODE=true` proibido em `VERCEL_ENV=production` |
 | Privacidade visual | Modo Discreto (Ctrl/Cmd+Shift+H + auto-blur por aba/foco/inatividade 3 min) e Modo Índice Base 100 normalizado no servidor |

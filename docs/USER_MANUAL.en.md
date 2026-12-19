@@ -1,6 +1,6 @@
 # User Manual — Consultor Financeiro
 
-> Version 1.4 - Updated December 2026
+> Version 1.5 - Updated December 2026
 >
 > This manual is the official product usage source in English. The **User manual** page inside the
 > application (when the interface language is **English (US)**) renders exactly this file. In
@@ -329,7 +329,7 @@ the original file is never sent or stored.
 
 ### 6.1 Document types
 
-- **Bank statement** — balances, overdraft, Pix, auto debits, insurance, subscriptions, interest, IOF.
+- **Bank statement** — balances, overdraft limit/usage (when reported), Pix, auto debits, insurance, subscriptions, interest, IOF. Automatically recognizes Itaú Uniclass, CAIXA “Extrato por período” and statements from the main Brazilian banks.
 - **Payroll / payslip** — earnings and deductions with legal basis, INSS/IRRF, advance, payroll
   loans, informative FGTS, period vs. payment date, real net income.
 - **Credit card invoice** — one-time purchases, installments XX/YY, committed future balance and
@@ -341,16 +341,29 @@ the original file is never sent or stored.
 ### 6.2 Supported formats
 
 CSV, TSV, OFX, PDF (text or scanned with local OCR), XLSX, XLS, XLSM, XLSB, ODS, PNG, JPG and WebP,
-up to 8 MB. Text PDFs support up to 60 pages; local OCR has a configurable page limit (default 12).
+up to 8 MB. CSV/TSV use robust delimiter detection (`;`, TAB, `,`, `|`). Text PDFs use spatial
+reconstruction (including 7-column statement tables: Data Mov., Nr. Doc, Histórico/Complemento,
+Favorecido, CPF/CNPJ, Valor, Saldo), support up to 60 pages; local OCR has a configurable page limit
+(default 12).
 Server-side limits: import payloads up to **2 MB** and **5,000 rows** per batch (larger batches return
 `PAYLOAD_TOO_LARGE`); the smart classifier accepts up to **32 KB** of text and 500 rows.
 
 ### 6.3 Local reading and OCR
 
 The parser reconstructs text layout locally using pdf.js, SheetJS 0.20.3 and tesseract.js. The file
-name is never sent. Progress is shown in the browser.
+name is never sent. Progress is shown in the browser. Bank statements are handled by a **4-layer
+engine**: dedicated adapters (Itaú Uniclass and CAIXA “Extrato por período”), a declarative catalog of
+Brazilian bank profiles (keywords, COMPE/ISPB), a universal structural heuristic fallback (text
+PDF/OCR, CSV/TSV, Excel/ODS and OFX) and sanitized smart-parse + assisted manual mapping — see
+section 6.12. The preview shows the detected adapter, confidence (%), layer (1–4) and the **balance
+seal** (`Opening balance + Credits − Debits = Closing balance`, tolerance R$ 0.02: reconciled,
+mismatch as a non-blocking warning, or not verifiable) and lets you override the adapter/bank right
+from the wizard.
 
-OCR is **self-hosted**: the worker, WASM core and trained `por`/`eng` models are loaded exclusively
+Scanned PDFs are rendered at high resolution (scale 5, white background) before local OCR to preserve
+decimal punctuation, `C/D` suffixes and columns of small-font statements; the CAIXA parser also
+tolerates minor OCR noise such as timestamps without `:` or `—` separators between columns. OCR is
+**self-hosted**: the worker, WASM core and trained `por`/`eng` models are loaded exclusively
 from `/ocr/` on the application's own origin, with SHA-256 integrity pinned at build time
 (`npm run ocr:vendor`). No third-party CDN is contacted at runtime; the browser downloads the models
 only from the app itself (the first run may take a few extra seconds). `pdf.js` also uses a local
@@ -358,16 +371,27 @@ worker with `isEvalSupported: false`.
 
 ### 6.4 Sanitization
 
-Before any request, the redaction engine removes CPF, CNPJ, branch, account, card, IBAN, Pix keys,
-phone, email, address, PIS, registration and contract identifiers, as well as third-party names
-detected as the holder. The sanitized preview shows how many sensitive items were masked and which
-redactions were applied.
+Before any request, the redaction engine removes full **and partially masked** CPF/CNPJ
+(`***.123.456***`, `***.123.456-**`, `###.123.456-##`, `XXX.123.456-XX`, `**.***.***/0001-**`,
+`XX.XXX.XXX/0001-XX`), branch/account numbers — including CAIXA/multibank accounts after account
+labels (`DDDD/DDDD.DDDDDDDDDDDD-D` and `DDDD.DDD.DDDDDDDDDD-D`) — card, IBAN, Pix keys, phone, email,
+address, PIS, registration and contract identifiers, as well as third-party names detected as the
+holder. The holder’s full name and **truncated variants** (prefix of 2+ significant tokens, ignoring
+accents, case and prepositions) are also removed. In CAIXA statements, the clean description comes
+only from Histórico/Complemento (never CPF/CNPJ or individual names); a corporate Favorecido name is
+kept only when it is clearly a legal entity. Institutional footers (Alô CAIXA, SAC, Ouvidoria) and
+short internal document codes (`Nr. Doc`) are discarded locally. The sanitized preview shows how many
+sensitive items were masked and which redactions were applied.
 
 ### 6.5 Five-step flow
 
 1. Select the document type and file.
 2. Review the automatic suggestion and sanitized preview (batches are limited to 5,000 rows and 2 MB;
-   split larger files).
+   split larger files). For bank statements, check the adapter/confidence/layer badge, the balance
+   seal and formula, the **single-account warning** (importing a statement from another institution
+   may update the balance of your main account), the **Review needed** flag for same-holder transfers
+   (`TRANSFER` entries are neutral and never inflate income/expenses) and, if needed, override the
+   adapter/bank or apply the **Assisted manual mapping** card.
 3. Adjust categories and scope. The **Scope** column shows the `<ScopeToggle />` (Personal | Work)
    together with the `<ScopeReasonBadge />` (*Memorized rule*, *Outside metro region*, *Rideshare /
    apps*, *Category* or *Manual*), with `TRANSFER` locked as **N/A**. Changing a row scope opens a local
@@ -394,10 +418,13 @@ category, flags and aggregated numeric metadata are sent.
 ### 6.7 Aggregated metadata
 
 Bank, payslip, credit card, financing and other-expense metadata are extracted locally and sent
-only as numeric aggregates (balances, limits, totals, rates, CET, installments, FGTS, bases). The batch
-also stores `scopeSummary` with numeric counters/values only (`personalCount`, `professionalCount`,
-`personalExpenseTotal`, `professionalExpenseTotal`, `professionalIncomeTotal`), recomputed on the
-server; strict Zod schemas reject extra fields and PII/free text in `ImportBatch.metadata`.
+only as numeric aggregates (balances, limits, totals, rates, CET, installments, FGTS, bases). For bank
+statements, `metadata.bank` also accepts only closed optional fields (`adapterId`, `profileId`,
+`bankCode`, `balanceVerified`, `openingBalance`) besides the numeric totals — never file name, holder,
+account, CPF/CNPJ or free text. The batch also stores `scopeSummary` with numeric counters/values only
+(`personalCount`, `professionalCount`, `personalExpenseTotal`, `professionalExpenseTotal`,
+`professionalIncomeTotal`), recomputed on the server; strict Zod `.strict()` schemas reject extra
+fields and PII/free text in `ImportBatch.metadata`.
 
 ### 6.8 Contracts and debts
 
@@ -429,15 +456,56 @@ use the single deterministic rule `inferScopeWithReason` with this priority orde
 The import server re-applies these per-type rules (`INCOME`, `EXPENSE`, `REFUND`, `TRANSFER`) row by
 row and stores only aggregated numeric counters in `ImportBatch.metadata.scopeSummary`.
 
-### 6.12 Multi-institution recognition
+### 6.12 Multi-institution recognition and 4-layer architecture
 
-Layouts from the main Brazilian banks and card issuers are recognized automatically; unsupported
-layouts can still be imported from CSV/OFX.
+The app classifies the document type automatically (statement, invoice, payslip, financing or other
+expenses) using a local heuristic; when the optional `GEMINI_API_KEY` is configured, classification
+may use AI with structured output. In both cases only sanitized text is sent to the server.
+
+For **bank statements**, the engine deterministically selects the adapter by confidence score across
+four layers:
+
+1. **Dedicated adapters (high precision):** **Itaú Uniclass** (legacy rules preserved for balance,
+   account/overdraft limit, scheduled entries, charges/IOF, insurance, subscriptions and auto debits)
+   and **CAIXA — “Extrato por período”** (Cliente/Conta/Data/Mês/Período header, “Lançamentos do
+   dia”/“Lançamentos” sections, normalized reverse order, “SALDO DIA”, `#PESSOAL`, 7 columns, flexible
+   timestamps, C/D suffixes with or without `R$`, multi-page/footers, OCR or text PDF/CSV).
+2. **Declarative bank profiles:** Banco do Brasil (001), Santander (033), Banrisul (041), Banco Inter
+   (077), CAIXA (104), BTG Pactual (208), Bradesco/Next (237), Nubank (260), PagBank (290), Mercado Pago
+   (323), C6 Bank (336), Itaú/Iti (341), PicPay (380), Cora (403), Safra (422), Sicredi (748) and Sicoob
+   (756), plus COMPE (3 digits), ISPB (8 digits) or OFX `<BANKID>` detection.
+3. **Universal heuristic fallback:** any bank/layout in PDF (1–2 columns or OCR), CSV/TSV, Excel/ODS
+   and OFX, merging broken descriptions, auto-detecting ascending/descending order, filtering
+   balance/noise lines and emitting low-confidence warnings — never failing silently.
+4. **Assistant + manual mapping:** when layer 3 confidence is low (< 55%) and `GEMINI_API_KEY` is
+   configured, a compact sanitized sample (≤ 80 lines and ≤ 30,000 characters, within the 32 KB / 500
+   rows server limit) may be sent to smart-parse; without the key or on AI failure, the heuristic
+   fallback is kept immediately. For ambiguous tabular files (CSV/TSV/Excel/ODS), the **Assisted
+   manual mapping** card lets you choose the Date, Description, Amount (or Credit/Debit) columns, an
+   optional D/C Type column, the first data row and invert the sign — all in the browser.
+
+**CAIXA same-holder and privacy rules:** holder comparison (full name, 2+ significant token prefix for
+a truncated Favorecido, or compatible masked CPF) happens 100% in the browser. Pix/TED/DOC transfers
+between accounts of the same holder become neutral **TRANSFER** entries flagged **“Review needed:
+transfer between accounts of the same holder”** (also highlighted by the **Review needed** filter) so
+they never inflate income/expenses. `DEBITO PRESTACAO HAB` and related entries are treated as **Auto
+debit** and can be reconciled with an existing real-estate (`REAL_ESTATE`) debt. Descriptions use only
+Histórico/Complemento (never CPF/CNPJ or individual names); a corporate Favorecido name is preserved
+only when clearly a legal entity.
+
+**Single account and overdraft limit:** the current model has a single main account without a bank
+code per account, so the preview always shows **“Warning: importing a statement from another
+institution may update the balance of your main account.”** (multi-account is a future evolution).
+When a statement does not report an overdraft limit (e.g., CAIXA and digital banks), the limit already
+stored on your account is preserved; it is only updated when the document reports an explicit limit.
 
 ### 6.13 Automatic dashboard synchronization
 
 After import, the account balance, debts, recurring expenses, refund pocket, card statements,
-payslips and merchant rules are synchronized automatically.
+payslips and merchant rules are synchronized automatically. For bank statements, the closing balance
+updates the account and the overdraft limit is only overwritten when the statement reports an explicit
+positive limit — statements without a limit (such as CAIXA and digital banks) preserve the existing
+limit.
 
 ### 6.14 Detailed payslip (definitive vs. provisional)
 
@@ -658,8 +726,12 @@ if needed.
 - **Password expired:** renew it at `/renovar-senha`.
 - **2FA code rejected:** check the device clock and try a recovery code if needed.
 - **Import found no valid transactions:** check that the document contains date, description and
-  amount, and review the parser warnings.
-- **OCR takes long:** reduce the OCR page limit or import only the relevant pages.
+  amount, review the parser warnings and, for tabular files, use the **assisted manual mapping** card.
+- **Scanned PDF / CAIXA statement without text:** local OCR runs automatically at high resolution;
+  wait for the preview and check the balance seal and the **Review needed** flag. If it still fails,
+  check image sharpness or import CSV/OFX.
+- **OCR takes long or is inaccurate:** reduce the OCR page limit, use a sharp photo without shadows or
+  prefer a text-selectable PDF.
 - **Quotes unavailable:** the screen shows the latest available values and the fallback indicator.
 - **Language did not change:** reload the page; authenticated users have the preference saved in the
   account.

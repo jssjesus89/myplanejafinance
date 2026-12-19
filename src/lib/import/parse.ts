@@ -6,6 +6,7 @@ import {
   mergeTransactionBlocks,
   parseDateWithReference,
   reconstructLayout,
+  reconstructStatementTable,
   repairMojibake,
   splitFutureLines,
   type PdfTextItem,
@@ -20,6 +21,17 @@ const IGNORE = [
   "saldo anterior",
   "saldo atual",
   "saldo disponivel",
+  "saldo do dia",
+  "saldo dia",
+  "sdo cta",
+  "subtotal",
+  "a transportar",
+  "transportado",
+  "resumo",
+  "sac",
+  "ouvidoria",
+  "alo caixa",
+  "central de atendimento",
   "total da fatura",
   "total de compras",
   "limite disponivel",
@@ -201,8 +213,18 @@ function isIgnored(description: string) {
 function detectDirection(raw: string): RawDirection | undefined {
   const value = String(raw).trim();
   if (!value) return undefined;
-  if (/^-|^\(.*\)$|\s*d$/i.test(value)) return "debit";
+  if (/^-|^\(.*\)$|\s*d$/i.test(value) || /-\s*$/.test(value)) return "debit";
   if (/\s*c$/i.test(value) || /^\+/.test(value)) return "credit";
+  return undefined;
+}
+
+function directionFromLabel(raw: string): RawDirection | undefined {
+  const normalized = normalize(raw).replace(/\s+/g, " ").trim();
+  if (!normalized) return undefined;
+  if (["d", "deb", "debito", "saida", "s"].includes(normalized)) return "debit";
+  if (["c", "cred", "credito", "entrada", "e"].includes(normalized)) return "credit";
+  if (normalized.startsWith("debit") || normalized.startsWith("said")) return "debit";
+  if (normalized.startsWith("credit") || normalized.startsWith("entrad")) return "credit";
   return undefined;
 }
 
@@ -286,16 +308,41 @@ export function extractFirstDate(text: string, fallback = new Date()): string {
 // CSV
 // ---------------------------------------------------------------------------
 
+/**
+ * Detecção robusta de delimitador para CSV/TSV: considera as primeiras linhas
+ * não vazias e escolhe `;`, TAB, `,` ou `|` pela maior contagem total. Evita a
+ * heurística do PapaParse escolher vírgula por causa de decimais (`250,00`)
+ * em arquivos `;` com linhas de preâmbulo sem separador.
+ */
+function detectCsvDelimiter(text: string): string {
+  const lines = text
+    .split(/\r?\n/)
+    .filter((line) => line.trim())
+    .slice(0, 30);
+  const candidates = [";", "\t", ",", "|"];
+  let best = ",";
+  let bestCount = 0;
+  for (const delimiter of candidates) {
+    const total = lines.reduce((acc, line) => acc + (line.split(delimiter).length - 1), 0);
+    if (total > bestCount) {
+      bestCount = total;
+      best = delimiter;
+    }
+  }
+  return best;
+}
+
 export function parseCsv(text: string): ParsedFile {
   const result = Papa.parse<string[]>(text, {
     skipEmptyLines: "greedy",
-    delimiter: "",
+    delimiter: detectCsvDelimiter(text),
   });
 
   const matrix = (result.data as unknown as unknown[][]).map((row) =>
     Array.isArray(row) ? row.map((cell) => String(cell ?? "")) : [],
   );
-  return parseTabular(matrix, "CSV", text);
+  const parsed = parseTabular(matrix, "CSV", text);
+  return { ...parsed, rawTables: [{ matrix }] };
 }
 
 /**
@@ -317,7 +364,7 @@ export function parseTabular(
   }
 
   const hasDateFragment = (cell: string) =>
-    /data|date|dia|vencimento|competencia/i.test(cell);
+    /data|date|\bdt\b|\bdia\b|vencimento|competencia|movimentacao/i.test(cell);
   const hasValueFragment = (cell: string) =>
     /valor|amount|montante|value|debito|credito|saida|entrada|debit|credit/i.test(cell);
   // Procura o cabeçalho nas primeiras 20 linhas (algumas planilhas começam
@@ -337,30 +384,65 @@ export function parseTabular(
   }
 
   const hasHeader = headerIndex >= 0;
-  const findIndex = (fragments: string[]) =>
-    header.findIndex((cell) => fragments.some((fragment) => cell.includes(fragment)));
+  const findIndex = (fragments: string[], exclude: string[] = []) => {
+    const matches = (cell: string, fragment: string) =>
+      cell === fragment ||
+      cell.startsWith(`${fragment} `) ||
+      cell.startsWith(`${fragment}:`) ||
+      cell.includes(fragment);
+    const allowed = (cell: string) => !exclude.some((token) => cell.includes(token));
+    for (const fragment of fragments) {
+      const exact = header.findIndex(
+        (cell) =>
+          allowed(cell) &&
+          (cell === fragment || cell.startsWith(`${fragment} `) || cell.startsWith(`${fragment}:`)),
+      );
+      if (exact >= 0) return exact;
+    }
+    return header.findIndex(
+      (cell) => allowed(cell) && fragments.some((fragment) => matches(cell, fragment)),
+    );
+  };
 
-  let dateIndex = hasHeader ? findIndex(["data", "date", "dia", "vencimento"]) : -1;
-  let descriptionIndex = hasHeader
-    ? findIndex([
-        "descricao",
-        "historico",
-        "lancamento",
-        "memo",
-        "titulo",
-        "estabelecimento",
-        "name",
-        "detalhe",
-      ])
+  let dateIndex = hasHeader
+    ? findIndex(["data", "date", "dt", "dia", "vencimento", "competencia", "movimentacao"])
     : -1;
-  let amountIndex = hasHeader ? findIndex(["valor", "amount", "montante", "value"]) : -1;
-  const debitIndex = hasHeader ? findIndex(["debito", "saida", "debit"]) : -1;
-  const creditIndex = hasHeader ? findIndex(["credito", "entrada", "credit"]) : -1;
+  let descriptionIndex = hasHeader
+    ? findIndex(
+        [
+          "descricao",
+          "historico",
+          "lancamento",
+          "memo",
+          "titulo",
+          "estabelecimento",
+          "complemento",
+          "name",
+          "detalhe",
+        ],
+        ["data", "date"],
+      )
+    : -1;
+  const debitIndex = hasHeader
+    ? findIndex(["debito", "saida", "debit"], ["saldo", "tipo", "natureza", "d/c"])
+    : -1;
+  const creditIndex = hasHeader
+    ? findIndex(["credito", "entrada", "credit"], ["saldo", "tipo", "natureza", "d/c"])
+    : -1;
+  let amountIndex = hasHeader
+    ? findIndex(
+        ["valor", "amount", "montante", "value"],
+        ["debito", "credito", "entrada", "saida", "saldo", "tipo", "natureza", "d/c"],
+      )
+    : -1;
+  if (amountIndex >= 0 && amountIndex === dateIndex) amountIndex = -1;
   const balanceIndex = hasHeader ? findIndex(["saldo", "balance"]) : -1;
   let directionIndex = hasHeader
-    ? findIndex(["tipo", "natureza", "d/c", "dc", "debito/credito"])
+    ? findIndex(["tipo", "natureza", "d/c", "dc", "debito/credito", "direcao"], ["data", "date"])
     : -1;
   if (directionIndex === dateIndex || directionIndex === descriptionIndex) directionIndex = -1;
+  if (directionIndex === amountIndex || directionIndex === balanceIndex) directionIndex = -1;
+  if (dateIndex === descriptionIndex) descriptionIndex = -1;
 
   const body = hasHeader ? data.slice(headerIndex + 1) : data;
 
@@ -433,13 +515,9 @@ export function parseTabular(
     const amount = parseAmount(amountRaw);
     if (amount <= 0) continue;
 
-    // Coluna "Tipo/Natureza" com D/C separa débito e crédito.
+    // Coluna "Tipo/Natureza" com D/C (ou E/S = Entrada/Saída) separa débito e crédito.
     const directionRaw = directionIndex >= 0 ? String(row[directionIndex] ?? "").trim() : "";
-    const directionFromColumn = /^d/i.test(directionRaw)
-      ? "debit"
-      : /^c/i.test(directionRaw)
-        ? "credit"
-        : undefined;
+    const directionFromColumn = directionFromLabel(directionRaw);
 
     const balance = balanceIndex >= 0 ? parseSignedAmount(String(row[balanceIndex] ?? "")) : undefined;
 
@@ -579,7 +657,7 @@ function extractRowsFromLines(lines: string[], referenceDate: string): RawRow[] 
 export async function extractPdfText(
   file: File,
   options?: { maxPages?: number },
-): Promise<{ text: string; pages: number; columns: 1 | 2 }> {
+): Promise<{ text: string; pages: number; columns: 1 | 2; statementTable: string[][] | null }> {
   const pdfjs = await import("pdfjs-dist");
   pdfjs.GlobalWorkerOptions.workerSrc = new URL(
     "pdfjs-dist/build/pdf.worker.min.mjs",
@@ -591,6 +669,7 @@ export async function extractPdfText(
   const document = await pdfjs.getDocument({ data, isEvalSupported: false }).promise;
   const pages: string[] = [];
   let columns: 1 | 2 = 1;
+  let statementTable: string[][] | null = null;
   const limit = Math.min(document.numPages, options?.maxPages ?? 60);
 
   for (let pageNumber = 1; pageNumber <= limit; pageNumber++) {
@@ -610,13 +689,23 @@ export async function extractPdfText(
       });
     }
 
+    const pageTable = reconstructStatementTable(items);
+    if (pageTable?.length) {
+      statementTable = [...(statementTable ?? []), ...pageTable];
+    }
+
     // Reconstrução espacial: agrupa por coordenadas e detecta 2 colunas.
     const layout = reconstructLayout(items, { pageWidth: viewport.width });
     if (layout.columns === 2) columns = 2;
     pages.push(layout.lines.join("\n"));
   }
 
-  return { text: repairMojibake(pages.join("\n")), pages: document.numPages, columns };
+  return {
+    text: repairMojibake(pages.join("\n")),
+    pages: document.numPages,
+    columns,
+    statementTable,
+  };
 }
 
 export type ConsolidatedValues = {
@@ -659,15 +748,20 @@ export function extractConsolidated(text: string): ConsolidatedValues {
 }
 
 export async function parsePdf(file: File): Promise<ParsedFile> {
-  const { text, pages, columns } = await extractPdfText(file);
+  const { text, pages, columns, statementTable } = await extractPdfText(file);
   const parsed = parsePdfText(text, "PDF", { referenceDate: inferReferenceDate(text) });
   const warnings = [...parsed.warnings];
   if (parsed.rows.length === 0) {
     warnings.push(
-      "Não encontramos linhas no padrão data + descrição + valor. Se o PDF for escaneado, use o OCR local.",
+      "Não encontramos linhas no padrão data + descrição + valor. Para PDF escaneado, o OCR local é acionado automaticamente; verifique a nitidez do arquivo ou use o mapeamento manual.",
     );
   }
-  return { ...parsed, warnings, meta: { ...parsed.meta, pages, columns } };
+  return {
+    ...parsed,
+    warnings,
+    meta: { ...parsed.meta, pages, columns },
+    ...(statementTable?.length ? { statementTable } : {}),
+  };
 }
 
 export async function parseFile(file: File): Promise<ParsedFile> {

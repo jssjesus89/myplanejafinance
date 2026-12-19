@@ -44,6 +44,17 @@ export async function extractImageText(file: File, onProgress?: OcrProgress): Pr
   }
 }
 
+/**
+ * Resolução de renderização dos PDFs escaneados antes do OCR local.
+ *
+ * Extratos bancários usam fonte pequena e colunas numéricas densas; em escala
+ * baixa (2x) o tesseract perde pontuação decimal e sufixos C/D, inviabilizando
+ * o parsing dos valores. A escala 5 (limitada por OCR_PDF_MAX_DIMENSION para
+ * conter memória em páginas grandes) preserva pontuação, sinais e colunas.
+ */
+export const OCR_PDF_SCALE = 5;
+export const OCR_PDF_MAX_DIMENSION = 4400;
+
 export async function extractPdfOcr(
   file: File,
   onProgress?: OcrProgress,
@@ -64,13 +75,19 @@ export async function extractPdfOcr(
     const limit = Math.min(pdf.numPages, maxPages);
     for (let pageNumber = 1; pageNumber <= limit; pageNumber++) {
       const page = await pdf.getPage(pageNumber);
-      const viewport = page.getViewport({ scale: 2 });
+      const baseViewport = page.getViewport({ scale: 1 });
+      const maxSide = Math.max(baseViewport.width, baseViewport.height, 1);
+      const scale = Math.min(OCR_PDF_SCALE, OCR_PDF_MAX_DIMENSION / maxSide);
+      const viewport = page.getViewport({ scale });
       const canvas = document.createElement("canvas");
       canvas.width = Math.floor(viewport.width);
       canvas.height = Math.floor(viewport.height);
       const context = canvas.getContext("2d");
       if (!context) continue;
 
+      // Fundo branco explícito: evita transparência no PNG entregue ao OCR.
+      context.fillStyle = "#ffffff";
+      context.fillRect(0, 0, canvas.width, canvas.height);
       await page.render({ canvasContext: context, viewport }).promise;
       const image = canvas.toDataURL("image/png");
       const result = await worker.recognize(image);

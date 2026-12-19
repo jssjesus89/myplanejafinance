@@ -57,9 +57,9 @@
 | Validade da senha | 15 dias |
 | Histórico de senhas | 3 últimas |
 | Tentativas de login | 5 por (e-mail + dispositivo/IP) antes do bloqueio |
-| Bloqueio temporário | 15 minutos por (e-mail normalizado + ipHash), sem estender a janela |
+| Bloqueio temporário | 15 minutos por (e-mail normalizado + ipHash), sem estender a janela; `lockedUntil` corrompido limitado ao hard cap UTC (`LOGIN_HARD_CAP_MS`) |
 | Freio secundário global | 15 falhas/60 min por conta → Turnstile (se configurado) ou backoff de 5 min |
-| Rate limit distribuído | Upstash Redis obrigatório em produção (fail-closed); fallback em memória só em dev/test/E2E local |
+| Rate limit distribuído | Upstash Redis obrigatório em produção (fail-closed) com `EVAL` atômico no endpoint raiz e auto-cura de chave sem TTL (`PTTL=-1`); indisponibilidade do backend → `503 SERVICE_UNAVAILABLE` (nunca `429`); fallback em memória só em dev/test/E2E local |
 | Reset de senha | 5 tentativas/15 min por IP + 5 tentativas/60 min por e-mail normalizado; sucesso zera contadores |
 | Proteção anti-bot | Cloudflare Turnstile opcional (CAPTCHA_FAILED quando configurado) |
 | Códigos de recuperação | 10 de uso único gerados no cadastro |
@@ -69,7 +69,9 @@
 | Cookie de sessão | `__Host-cf_session` (HttpOnly, Secure, SameSite=Strict, Path=/, sem Domain) em produção; fallback `cf_session` local |
 | CSRF | Origin obrigatório + `Sec-Fetch-Site` (`same-origin`/`none`); `APP_URL`/`NEXT_PUBLIC_APP_URL` unificados |
 | Limites de payload | Importação: 2 MB / 5.000 linhas; smart-parse: 32 KB / 500 linhas; bulk: 500 IDs |
-| Sanitização client-side | Teto de 500.000 caracteres; CSV de reembolso imune a Formula Injection (CWE-1236) |
+| Sanitização client-side | Teto de 500.000 caracteres; CPF/CNPJ mascarados, conta CAIXA/multibanco e titular truncado; anti-ReDoS (< 200 ms em 50 KB); CSV de reembolso imune a Formula Injection (CWE-1236) |
+| Extratos bancários (multi-banco) | Arquitetura em 4 camadas: adaptadores dedicados (Itaú Uniclass e CAIXA "Extrato por período"), catálogo declarativo de 17 perfis (COMPE/ISPB), fallback heurístico universal e smart-parse sanitizado + mapeamento manual; checksum local `Saldo Inicial + Entradas − Saídas ≈ Saldo Final` (tolerância R$ 0,02, warning não bloqueante); arquivo bruto nunca sai do navegador |
+| Persistência de extrato | `Account.balance` atualizado pelo saldo final; `Account.overdraftLimit` só é sobrescrito quando o extrato informa limite explícito positivo (ausente preserva o valor existente); pré-visualização exibe aviso de conta única ao importar de outra instituição |
 | Dependências client-side | SheetJS 0.20.3 (tarball oficial), `pdfjs-dist` com `isEvalSupported: false`, OCR self-hosted em `/ocr/` |
 | Modo demonstração | Fail-closed: `DEMO_MODE=true` proibido em `VERCEL_ENV=production` |
 | Privacidade visual | Modo Discreto (Ctrl/Cmd+Shift+H + auto-blur por aba/foco/inatividade 3 min) e Modo Índice Base 100 normalizado no servidor |

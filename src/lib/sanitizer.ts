@@ -75,6 +75,32 @@ export function normalizeHomoglyphs(input: string): string {
  */
 const RULES: Rule[] = [
   {
+    type: "Agência/Conta CAIXA ou multibanco",
+    // Formatos CAIXA/multibanco após rótulos (executado antes das regras
+    // genéricas de cartão/conta para preservar o token completo):
+    //   0123/3701.000123456789-0  →  DDDD/DDDD.DDDDDDDDDDDD-D
+    //   0123.370.000123456-7      →  DDDD.DDD.DDDDDDDD-D
+    pattern:
+      /\b(?:(?:ag[eê]ncia\s*\/\s*)?conta(?:\s+(?:corrente|poupan[cç]a|sal[aá]rio))?|c\/c|cc|ag\/conta)\s*:?\s*(?:n[ºo°]?\s*)?(?:\d{4}\s*\/\s*\d{4}\.\d{8,14}-\d|\d{4}\.\d{3}\.\d{6,12}-\d)\b/gi,
+    replacement: "[AGENCIA/CONTA REMOVIDA]",
+  },
+  {
+    type: "CNPJ mascarado",
+    // Formatos parciais com máscara: **.***.***/0001-**, XX.XXX.XXX/0001-XX etc.
+    // Lookaheads limitados (sem quantificadores aninhados) e exigência de ao menos
+    // um caractere de máscara evitam confundir números comuns/telefones e ReDoS.
+    pattern:
+      /(?<![\w])(?=[\dXx*#.\-/\s]{14,20}(?![\w]))(?=[\dXx*#.\-/\s]{0,20}[*#Xx])[\dXx*#]{2}[.\s]?[\dXx*#]{3}[.\s]?[\dXx*#]{3}[/\-\s]?[\dXx*#]{4}[-\s]?[\dXx*#]{2}(?![\w])/g,
+    replacement: "[CNPJ REMOVIDO]",
+  },
+  {
+    type: "CPF mascarado",
+    // Formatos parciais: ***.123.456***, ***.123.456-**, ###.123.456-##, XXX.123.456-XX.
+    pattern:
+      /(?<![\w])(?=[\dXx*#.\-\s]{10,20}(?![\w]))(?=[\dXx*#.\-\s]{0,20}[*#Xx])(?:[Xx*#]{3}|\d{3})[.\s](?:[Xx*#]{3}|\d{3})[.\s](?:[Xx*#]{3}|\d{3})(?:[-\s]?(?:[Xx*#]{2,3}|\d{2}))?(?![\w])/g,
+    replacement: "[CPF REMOVIDO]",
+  },
+  {
     type: "Linha digitável / boleto",
     // Linha digitável formatada (47 dígitos em grupos) ou código de barras puro.
     pattern:
@@ -240,22 +266,95 @@ export function detectHolderName(text: string): string | null {
   return null;
 }
 
-function escapeRegExp(value: string) {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+const HOLDER_PREPOSITIONS = new Set(["de", "da", "do", "dos", "das", "e"]);
+
+function normalizeHolderToken(token: string) {
+  return token
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]/g, "");
 }
 
+/**
+ * Redação dinâmica do titular (nome completo e variantes truncadas).
+ * Casa prefixos de 2+ tokens significativos consecutivos em ordem, ignorando
+ * acentos, caixa e preposições (de/da/do/dos/das/e). Ex.: titular
+ * "FULANO DE TAL SILVA" também redige "Fulano De Tal" e "FULANO TAL".
+ * Execução linear por tokens (sem regex de backtracking) e fora de marcadores.
+ */
 export function redactHolderName(
   input: string,
   holderName: string | null | undefined,
 ): { text: string; count: number } {
-  if (!holderName || holderName.trim().length < 5) return { text: input, count: 0 };
-  const pattern = new RegExp(
-    escapeRegExp(holderName.trim()).replace(/\s+/g, "\\s+"),
-    "gi",
-  );
-  const matches = input.match(pattern);
-  if (!matches?.length) return { text: input, count: 0 };
-  return { text: input.replace(pattern, "[TITULAR REMOVIDO]"), count: matches.length };
+  if (!holderName || holderName.trim().length < 3) return { text: input, count: 0 };
+  const holderTokens = holderName
+    .trim()
+    .split(/\s+/)
+    .map(normalizeHolderToken)
+    .filter((token) => token.length > 0 && !HOLDER_PREPOSITIONS.has(token));
+  if (!holderTokens.length) return { text: input, count: 0 };
+  const required = Math.min(2, holderTokens.length);
+
+  let count = 0;
+  const tokenPattern = /[\p{L}\p{N}][\p{L}\p{N}'’.-]*/gu;
+
+  const redactSegment = (segment: string) => {
+    const tokens: Array<{ start: number; end: number; norm: string }> = [];
+    for (const match of segment.matchAll(tokenPattern)) {
+      const raw = match[0];
+      const start = match.index ?? 0;
+      tokens.push({ start, end: start + raw.length, norm: normalizeHolderToken(raw) });
+    }
+    if (tokens.length === 0) return segment;
+
+    const spans: Array<{ start: number; end: number }> = [];
+    let index = 0;
+    while (index < tokens.length) {
+      if (tokens[index].norm !== holderTokens[0]) {
+        index += 1;
+        continue;
+      }
+      let holderIndex = 0;
+      let matched = 0;
+      let lastEnd = tokens[index].end;
+      let cursor = index;
+      while (cursor < tokens.length && holderIndex < holderTokens.length) {
+        const norm = tokens[cursor].norm;
+        if (HOLDER_PREPOSITIONS.has(norm)) {
+          cursor += 1;
+          continue;
+        }
+        if (norm === holderTokens[holderIndex]) {
+          matched += 1;
+          holderIndex += 1;
+          lastEnd = tokens[cursor].end;
+          cursor += 1;
+          continue;
+        }
+        break;
+      }
+      if (matched >= required) {
+        spans.push({ start: tokens[index].start, end: lastEnd });
+        count += 1;
+        while (index < tokens.length && tokens[index].start < lastEnd) index += 1;
+        continue;
+      }
+      index += 1;
+    }
+
+    if (spans.length === 0) return segment;
+    let output = "";
+    let cursor = 0;
+    for (const span of spans) {
+      output += segment.slice(cursor, span.start) + "[TITULAR REMOVIDO]";
+      cursor = span.end;
+    }
+    return output + segment.slice(cursor);
+  };
+
+  const text = mapOutsideMarkers(input, redactSegment);
+  return { text, count };
 }
 
 /** Executa uma transformação somente fora dos marcadores `[...]`. */

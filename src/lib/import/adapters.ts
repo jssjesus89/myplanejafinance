@@ -7,6 +7,10 @@
  * adaptador, sem alterar o orquestrador client-side nem o endpoint do servidor.
  */
 import { parseBankStatement } from "@/lib/import/bank-statement";
+import {
+  parseBankStatementDocument,
+  type BankStatementEngineOptions,
+} from "@/lib/import/statement-engine";
 import { parseCreditCard } from "@/lib/import/credit-card";
 import { parseFinancing } from "@/lib/import/financing";
 import { parseOtherExpense } from "@/lib/import/other-expense";
@@ -158,7 +162,11 @@ export function getAdapter(documentType: ImportDocumentType): DocumentAdapter {
 export function parseWithAdapter(
   documentType: ImportDocumentType,
   context: ParserContext,
+  options?: BankStatementEngineOptions,
 ): ParserOutput {
+  if (documentType === "BANK_STATEMENT") {
+    return parseBankStatementDocument(context, options);
+  }
   return getAdapter(documentType).parse(context);
 }
 

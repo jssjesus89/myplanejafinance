@@ -29,7 +29,7 @@ const DOCUMENTS = [
     subtitle: "Arquitetura, segurança, APIs e operação",
     description:
       "Referência completa da aplicação: stack, modelo de dados, autenticação, controles de segurança, contrato das APIs, deploy e operação.",
-    version: "1.4",
+    version: "1.5",
     autoToc: true,
     transform: extractGeneratedAppendix,
   },
@@ -41,7 +41,7 @@ const DOCUMENTS = [
     subtitle: "Guia completo de uso do Consultor Financeiro",
     description:
       "Passo a passo para criar a conta, importar extratos com privacidade, acompanhar indicadores, simular dívidas e proteger o acesso.",
-    version: "1.4",
+    version: "1.5",
     autoToc: false,
     transform: (markdown) => markdown,
   },

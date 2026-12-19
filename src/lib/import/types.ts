@@ -27,6 +27,8 @@ export type RawRow = {
   categorySlug?: string;
   /** Forma de pagamento inferida pelo parser. */
   paymentMethod?: PaymentMethod;
+  /** Linha marcada para revisão manual ("A revisar") no wizard (ex.: transferência própria). */
+  needsReview?: boolean;
 };
 
 export type ParsedFile = {
@@ -44,6 +46,14 @@ export type ParsedFile = {
   };
   /** Texto extraído localmente. Nunca sai do navegador. */
   text?: string;
+  /**
+   * Tabela de extrato reconstruída por coordenadas X/Y (PDF textual com as 7
+   * colunas Data Mov./Nr. Doc/Histórico/Favorecido/CPF-CNPJ/Valor/Saldo).
+   * Existe apenas em memória no navegador e nunca é enviada ao servidor.
+   */
+  statementTable?: string[][];
+  /** Matrizes brutas (CSV/TSV/Excel/ODS) mantidas em memória para mapeamento manual. */
+  rawTables?: Array<{ name?: string; matrix: string[][] }>;
 };
 
 export type BankStatementMetadata = {
@@ -61,6 +71,48 @@ export type BankStatementMetadata = {
   subscriptions: number;
   overdraftInterest: number;
   iof: number;
+  /** Identificador fechado do adaptador/perfil (slug seguro, sem PII). */
+  adapterId?: string;
+  profileId?: string | null;
+  bankCode?: string | null;
+  /** Resultado da validação local Saldo Inicial + Entradas − Saídas ≈ Saldo Final. */
+  balanceVerified?: boolean | null;
+  openingBalance?: number | null;
+};
+
+/** Metadados de seleção do adaptador exibidos na pré-visualização (nunca PII). */
+export type BankStatementParseInfo = {
+  adapterId: string;
+  adapterLabel: string;
+  layer: 1 | 2 | 3 | 4;
+  confidence: number;
+  profileId?: string | null;
+  bankName?: string | null;
+  bankCode?: string | null;
+  balanceVerified?: boolean | null;
+  openingBalance?: number | null;
+};
+
+export type StatementManualMapping = {
+  /** Linha inicial dos dados (1-based no arquivo original). */
+  startRow: number;
+  /** Índices de coluna 0-based. */
+  dateColumn: number;
+  descriptionColumn: number;
+  amountColumn: number | null;
+  creditColumn: number | null;
+  debitColumn: number | null;
+  directionColumn: number | null;
+  invertSign: boolean;
+};
+
+export type StatementManualTableInfo = {
+  sheetName?: string;
+  headerRow: number;
+  columnLabels: string[];
+  sampleRows: string[][];
+  totalRows: number;
+  suggestedMapping: StatementManualMapping;
 };
 
 export type PayslipItemKind = "EARNING" | "DEDUCTION" | "TRANSFER" | "INFO";
@@ -184,12 +236,20 @@ export type ParserContext = {
   futureRows?: RawRow[];
   text: string;
   fileName?: string;
+  /** Tabela estruturada reconstruída por coordenadas (PDF textual), se disponível. */
+  statementTable?: string[][];
+  /** Matrizes brutas (CSV/TSV/Excel/ODS) mantidas em memória para mapeamento manual. */
+  rawTables?: ParsedFile["rawTables"];
+  source?: ParsedFile["source"];
+  referenceDate?: string;
 };
 
 export type ParserOutput = {
   rows: RawRow[];
   metadata: DocumentMetadata;
   warnings: string[];
+  /** Adaptador/camada selecionado e confiança (exibido somente no cliente). */
+  statementInfo?: BankStatementParseInfo;
 };
 
 export type SanitizedImportRow = {

@@ -1,6 +1,6 @@
 # Manual do Usuário — Consultor Financeiro
 
-> Versão 1.4 · Atualizado em dezembro de 2026
+> Versão 1.5 · Atualizado em dezembro de 2026
 >
 > Este manual é a fonte oficial de uso do produto. A página **Manual do usuário** dentro da aplicação
 > renderiza exatamente este arquivo.
@@ -456,7 +456,7 @@ parser e os metadados extraídos mudam conforme o tipo.
 
 | Tipo | O que é extraído |
 | --- | --- |
-| Extrato bancário | Saldos, limite e uso do cheque especial, entradas recorrentes e extras, Pix, débitos automáticos, seguros, assinaturas, juros de limite e IOF. |
+| Extrato bancário | Saldos, limite e uso do cheque especial (quando informado), entradas recorrentes e extras, Pix, débitos automáticos, seguros, assinaturas, juros de limite e IOF. Reconhece automaticamente Itaú Uniclass, CAIXA “Extrato por período” e extratos dos principais bancos brasileiros. |
 | Folha de pagamento / holerite | Vencimentos e descontos detalhados com base legal, INSS/IRRF, adiantamento (transferência), PLR, férias/1/3/abono, FGTS informativo, bases, consignados, competência x data de pagamento e a **Renda Líquida Real**. |
 | Fatura de cartão de crédito | Compras à vista, parcelas `XX/YY`, saldo futuro comprometido, estornos compensados, limite/CET e compras parceladas das próximas faturas. |
 | Financiamento de veículo | Sistema PRICE/SAC, parcela, CET mensal e anual, parcelas pagas/restantes, saldo presente, saldo a prazo e economia na quitação. |
@@ -467,10 +467,10 @@ parser e os metadados extraídos mudam conforme o tipo.
 
 | Formato | Como é lido |
 | --- | --- |
-| CSV / TSV | Papaparse no navegador, com detecção de delimitador, cabeçalho e colunas de débito/crédito. |
+| CSV / TSV | Papaparse no navegador, com detecção robusta de delimitador (`;`, TAB, `,`, `|`), cabeçalho e colunas de débito/crédito. |
 | Excel (`.xlsx`, `.xls`, `.xlsm`, `.xlsb`, `.ods`) | SheetJS no navegador, com múltiplas abas, datas seriais, valores `(100,00)`/`100,00-`/`D`/`C` e cabeçalho abaixo de linhas de resumo. |
 | OFX | Parser próprio para `STMTTRN`, com direção de crédito/débito. |
-| PDF textual | `pdfjs-dist` com **reconstrução espacial**: agrupa texto por coordenadas, detecta 1 ou 2 colunas, une transações quebradas e infere o ano de datas `DD/MM`. |
+| PDF textual | `pdfjs-dist` com **reconstrução espacial**: agrupa texto por coordenadas, detecta 1 ou 2 colunas, reconstrói tabelas de extrato de 7 colunas (Data Mov., Nr. Doc, Histórico/Complemento, Favorecido, CPF/CNPJ, Valor, Saldo), une transações quebradas e infere o ano de datas `DD/MM`. |
 | PDF escaneado | OCR local com `tesseract.js` quando o PDF não tem texto selecionável (padrão: 12 páginas, ajustável). |
 | Imagem (PNG/JPG/JPEG/WebP) | OCR local com `tesseract.js`, 100% no navegador, usando os assets servidos pelo próprio site em `/ocr/`. |
 
@@ -491,13 +491,35 @@ linhas). Uploads acima dos limites recebem `PAYLOAD_TOO_LARGE`; excesso de requi
 - **Futuros separados:** lançamentos futuros, saídas agendadas e compras das próximas faturas aparecem
   em uma seção própria e não somam como despesa efetivada.
 - **Abas de planilha:** quando o arquivo tem mais de uma aba, você escolhe quais importar.
+- **Extratos bancários em 4 camadas:** adaptadores dedicados (Itaú Uniclass e CAIXA “Extrato por
+  período”), catálogo de perfis dos principais bancos (palavras-chave, COMPE/ISPB), fallback
+  heurístico universal (PDF/OCR, CSV/TSV, Excel/ODS e OFX) e smart-parse sanitizado + mapeamento
+  manual assistido — detalhados na seção 6.12.
+- **Adaptador, confiança e camada:** no topo da pré-visualização de extrato você vê qual adaptador
+  detectou o arquivo, a confiança (%) e a camada (1–4), e pode forçar outro adaptador/perfil no seletor
+  **Adaptador / banco (detecção local)**.
+- **Selo de saldo:** o app valida localmente `Saldo Inicial + Entradas − Saídas = Saldo Final`
+  (tolerância de R$ 0,02) e exibe **Saldo reconciliado**, **Divergência de saldo** (apenas aviso não
+  bloqueante) ou **Saldo não verificável** quando o documento não traz dados suficientes.
+- **CAIXA “Extrato por período”:** suporta cabeçalho Cliente/Conta/Data/Mês/Período, seções
+  “Lançamentos do dia”/“Lançamentos”, ordem reversa normalizada, “SALDO DIA”, `#PESSOAL`, 7 colunas,
+  timestamps com espaçamento variável, sufixos C/D com ou sem `R$`, multipágina/rodapés e OCR ou PDF
+  textual/CSV. `DEBITO PRESTACAO HAB` é tratado como débito automático; transferências para o próprio
+  titular (inclusive Favorecido truncado) viram Transferência neutra marcada **A revisar**.
+- **Conta única e limite:** a pré-visualização exibe o aviso de que importar um extrato de outra
+  instituição pode atualizar o saldo da conta principal (o modelo atual tem uma única conta). Se o
+  extrato não informar limite de cheque especial (ex.: CAIXA e bancos digitais), o limite já cadastrado
+  é preservado; ele só é atualizado quando o documento traz um limite explícito.
 
 ### 6.4 OCR local
 
 Quando o documento é uma imagem ou um PDF escaneado, o texto é reconhecido por OCR **dentro do
 navegador** (tesseract.js em português e inglês). O arquivo original e as imagens renderizadas nunca
-saem do dispositivo; apenas o texto reconhecido é usado pelos parsers locais. O limite de páginas do
-OCR (padrão 12) pode ser ajustado na tela de importação.
+saem do dispositivo; apenas o texto reconhecido é usado pelos parsers locais. PDFs escaneados são
+renderizados em alta resolução (escala 5, fundo branco) antes do OCR para preservar pontuação de
+valores, sufixos `C/D` e colunas de extratos com fonte pequena — o parser CAIXA também tolera pequenos
+ruídos de OCR, como hora sem `:` ou separador `—` entre colunas. O limite de páginas do OCR
+(padrão 12) pode ser ajustado na tela de importação.
 
 Os componentes do OCR (worker, núcleo WASM e modelos treinados `por`/`eng`) são **self-hosted**:
 carregados exclusivamente de `/ocr/` no próprio domínio, com integridade SHA-256 verificada no build
@@ -533,16 +555,24 @@ também roda com worker local e `isEvalSupported: false`.
 
 ### 6.6 O que é removido
 
-- CPF, CNPJ, raiz de CNPJ de MEI e PIS/NIS/PASEP
+- CPF e CNPJ completos **ou parcialmente mascarados** (`***.123.456***`, `***.123.456-**`,
+  `###.123.456-##`, `XXX.123.456-XX`, `**.***.***/0001-**`, `XX.XXX.XXX/0001-XX`), raiz de CNPJ de MEI
+  e PIS/NIS/PASEP
 - Números de cartão (completo ou mascarado `XXXX`) e linha digitável de boleto
-- Agência e conta
+- Agência e conta, incluindo contas CAIXA/multibanco após rótulos de conta
+  (`DDDD/DDDD.DDDDDDDDDDDD-D` e `DDDD.DDD.DDDDDDDDDD-D`)
 - IBAN
 - Chaves Pix (e-mail, telefone, CPF, aleatória/UUID)
 - Endereços, CEP e telefone
-- Nome do titular (detectado no cabeçalho, mesmo sem rótulo) e nomes de funcionários
-- Nomes de terceiros em Pix/TED, preservando empresas e estabelecimentos
+- Nome do titular (detectado no cabeçalho, mesmo sem rótulo), **variantes truncadas** (prefixo de 2+
+  tokens significativos, ignorando acentos, caixa e preposições) e nomes de funcionários
+- Nomes de terceiros em Pix/TED, preservando empresas e estabelecimentos (em extratos CAIXA, o nome
+  comercial de Favorecido só é mantido quando é claramente pessoa jurídica; CPF/CNPJ e nomes de pessoa
+  física nunca entram na descrição)
 - Matrícula e números de contrato/protocolo
 - Homoglyphs de fontes bancárias são normalizados antes da checagem
+- Rodapés institucionais (Alô CAIXA, SAC, Ouvidoria) e códigos internos curtos de documento
+  (`Nr. Doc`) são descartados localmente e não viram descrição, telefone ou dado enviado
 
 ### 6.7 Metadados agregados
 
@@ -550,8 +580,10 @@ Além dos lançamentos, o app calcula metadados **apenas numéricos** por docume
 atual, limite de cheque especial, limite do cartão, CET mensal/anual, saldo a prazo e economia na
 quitação). O lote também guarda `scopeSummary` apenas com contadores/valores numéricos
 (`personalCount`, `professionalCount`, `personalExpenseTotal`, `professionalExpenseTotal`,
-`professionalIncomeTotal`), recalculados no servidor. Esses metadados são exibidos na pré-visualização e
-enviados em formato estrito, sem texto livre nem PII.
+`professionalIncomeTotal`), recalculados no servidor. Em extratos, `metadata.bank` aceita apenas campos
+fechados adicionais (`adapterId`, `profileId`, `bankCode`, `balanceVerified` e `openingBalance`, além
+dos totais numéricos) — nunca nome de arquivo, titular, conta, CPF/CNPJ ou texto livre. Esses
+metadados são exibidos na pré-visualização e enviados em formato estrito (Zod `.strict()`), sem PII.
 
 ### 6.8 Contratos e dívidas
 
@@ -608,19 +640,66 @@ documento não duplica lançamentos.
   mesmas regras por tipo (`INCOME`, `EXPENSE`, `REFUND`, `TRANSFER`) e persiste apenas contadores
   numéricos agregados em `ImportBatch.metadata.scopeSummary`.
 
-### 6.12 Reconhecimento multi-instituição
+### 6.12 Reconhecimento multi-instituição e arquitetura em 4 camadas
 
 O app classifica automaticamente o tipo do documento (extrato, fatura, holerite, financiamento ou
 outras despesas) por heurística local. Quando a variável opcional `GEMINI_API_KEY` está configurada,
 a classificação pode usar IA com saída estruturada. Em ambos os casos, somente texto sanitizado é
 enviado ao servidor.
 
+Para **extrato bancário**, o motor escolhe deterministicamente o adaptador por score de confiança,
+em quatro camadas:
+
+1. **Adaptadores dedicados (alta precisão):** **Itaú Uniclass** (regras preservadas de saldo, limite
+   da conta/cheque especial, lançamentos agendados, encargos/IOF, seguros, assinaturas e débitos
+   automáticos) e **CAIXA — “Extrato por período”** (cabeçalho Cliente/Conta/Data/Mês/Período,
+   seções “Lançamentos do dia”/“Lançamentos”, ordem reversa normalizada, “SALDO DIA”, `#PESSOAL`,
+   7 colunas, timestamps variáveis, sufixos C/D com ou sem `R$`, multipágina/rodapés, OCR ou PDF
+   textual/CSV).
+2. **Perfis declarativos de bancos:** Banco do Brasil (001), Santander (033), Banrisul (041), Banco
+   Inter (077), CAIXA (104), BTG Pactual (208), Bradesco/Next (237), Nubank (260), PagBank (290),
+   Mercado Pago (323), C6 Bank (336), Itaú/Iti (341), PicPay (380), Cora (403), Safra (422), Sicredi
+   (748) e Sicoob (756), além de detecção por COMPE (3 dígitos), ISPB (8 dígitos) ou `<BANKID>` em OFX.
+3. **Fallback heurístico universal:** qualquer banco/layout em PDF (1–2 colunas ou OCR), CSV/TSV,
+   Excel/ODS e OFX, com união de descrições quebradas, detecção automática de ordem
+   crescente/decrescente, filtro de linhas de saldo/ruído e warnings de baixa confiança — nunca falha
+   em silêncio.
+4. **Assistente + mapeamento manual:** quando a camada 3 tem baixa confiança (< 55%) e
+   `GEMINI_API_KEY` está configurada, uma amostra compacta sanitizada (≤ 80 linhas e ≤ 30.000
+   caracteres, dentro do limite de 32 KB / 500 linhas) pode ser enviada ao smart-parse; sem chave ou
+   em falha da IA, o fallback heurístico é imediato. Para arquivos tabulares ambíguos
+   (CSV/TSV/Excel/ODS), o cartão **Mapeamento manual assistido** permite escolher as colunas de Data,
+   Descrição, Valor (ou Crédito/Débito), coluna Tipo D/C opcional, a linha inicial e inverter o sinal
+   — tudo no navegador.
+
+No topo da pré-visualização do wizard, você vê o **seletor “Adaptador / banco (detecção local)”** para
+forçar manualmente um adaptador/perfil, o fallback genérico ou o mapeamento manual, o **badge do
+adaptador, a confiança (%) e a camada (1–4)**, e o **selo de reconciliação de saldo**. A validação
+local usa `Saldo Inicial + Entradas − Saídas ≈ Saldo Final` com tolerância de R$ 0,02; divergências
+geram apenas um aviso não bloqueante.
+
+**Privacidade e mesma titularidade no extrato CAIXA:** a comparação de titularidade (nome completo,
+prefixo de 2+ tokens significativos para Favorecido truncado ou CPF mascarado compatível) ocorre 100%
+no navegador. Transferências Pix/TED/DOC entre contas do mesmo titular viram **Transferência** neutra
+e recebem a marca **“A revisar: transferência entre contas do mesmo titular”** (também destacada pelo
+filtro **A revisar**) para não inflar receitas/despesas. `DEBITO PRESTACAO HAB` e correlatos são
+tratados como **Débito Automático** e podem ser reconciliados com uma dívida imobiliária
+(`REAL_ESTATE`) já cadastrada. A descrição enviada usa apenas Histórico/Complemento (sem CPF/CNPJ nem
+nome de pessoa física); nome de empresa em Favorecido é preservado quando claramente pessoa jurídica.
+
+**Conta única e limite de cheque especial:** o modelo atual tem uma única conta principal, sem código
+de banco por conta. Por isso a pré-visualização exibe o aviso **“Atenção: importar um extrato de outra
+instituição pode atualizar o saldo da conta principal.”** (multi-conta é evolução futura). Quando o
+extrato não informa limite de cheque especial (ex.: CAIXA e bancos digitais), o limite já cadastrado na
+sua conta é preservado; ele só é atualizado quando o documento informa um limite explícito.
+
 ### 6.13 Sincronização automática do painel
 
 Ao confirmar a importação, o app atualiza automaticamente o que alimenta o Dashboard:
 
-- **Extrato:** saldo e limite da conta, além de seguros, assinaturas, débitos automáticos e doações
-  recorrentes.
+- **Extrato:** saldo final da conta e, somente quando o extrato informa um limite explícito positivo,
+  o limite de cheque especial (extratos sem limite, como CAIXA e bancos digitais, preservam o limite
+  já cadastrado); além de seguros, assinaturas, débitos automáticos e doações recorrentes.
 - **Holerite:** todas as rubricas de vencimento viram receitas na categoria Salário lançadas na data
   de pagamento, os descontos efetivos viram despesas e o adiantamento quinzenal/salarial/13º vira
   sempre transferência (compensação neutra, nunca despesa). Contratos de consignado são controlados por
@@ -918,10 +997,10 @@ sessões são encerradas. Exporte seus dados antes, se necessário.
 | Não tenho os códigos de recuperação | Códigos perdidos ou já utilizados | Se o 2FA estiver ativo, redefina pelo código TOTP; caso contrário, contate o administrador. |
 | Login bloqueado | 5 tentativas inválidas do mesmo e-mail + dispositivo/IP | O bloqueio de 15 min expira automaticamente. A tela exibe o tempo real restante (segundos, minutos ou horas) e um contador regressivo; o botão é liberado ao zerar. Em incidente real, o administrador pode limpar o bloqueio com `npm run auth:unlock -- clear --email <e-mail>` (veja as notas técnicas). |
 | “Senha expirou” | 15 dias desde a última troca | Renove a senha na tela indicada. |
-| Importação não encontra transações | Layout de arquivo não reconhecido | Confira o formato e tente CSV exportado pelo banco ou o tipo de documento correto. |
+| Importação não encontra transações | Layout de arquivo não reconhecido | Confira o formato, use o **mapeamento manual assistido** para arquivos tabulares, tente CSV exportado pelo banco ou o tipo de documento correto. |
 | Cotação indisponível | API externa fora do ar | O sistema usa fallback e sinaliza a origem. |
-| PDF sem texto | Documento escaneado (imagem) | O app tenta OCR local automaticamente; se demorar, aguarde ou use CSV/OFX. |
-| OCR lento ou impreciso | Imagem de baixa qualidade | Use uma foto nítida, sem sombras, ou prefira o PDF com texto selecionável. |
+| PDF sem texto / extrato CAIXA escaneado | Documento escaneado (imagem) | O app aciona o OCR local automaticamente em alta resolução; aguarde a pré-visualização e confira o selo de saldo e a marca **A revisar**. Se persistir, verifique a nitidez ou use CSV/OFX. |
+| OCR lento ou impreciso | Muitas páginas ou imagem de baixa qualidade | Reduza o limite de páginas do OCR, use uma foto nítida sem sombras ou prefira o PDF com texto selecionável. |
 | Pagamento de fatura duplicado | Conciliação não aplicada | Marque o lançamento como pagamento de fatura para virar transferência. |
 | Quero começar do zero | Dados antigos de demonstração ou importações anteriores | Segurança → Privacidade e dados → **Zerar dados financeiros** (senha + `ZERAR`). |
 | Erro de CSRF (`CSRF_BLOCKED`/`CSRF_REJECTED`) | Origem diferente do domínio da aplicação ou `Sec-Fetch-Site` externo | Acesse pelo domínio oficial e recarregue. |

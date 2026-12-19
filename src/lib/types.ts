@@ -423,6 +423,8 @@ export type SanitizedRow = {
   reconciliationKind?: ReconciliationKind | null;
   reconciliationLabel?: string | null;
   rawPreview?: string;
+  /** Sinalizado para revisão manual no wizard (ex.: transferência própria). */
+  needsReview?: boolean;
 };
 
 export type DebtClassificationLevel = 1 | 2 | 3 | 4;

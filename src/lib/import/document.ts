@@ -1,4 +1,5 @@
 import { detectDocumentType, parseWithAdapter } from "@/lib/import/adapters";
+import { inspectManualTable } from "@/lib/import/generic-bank-statement";
 import { inferReferenceDate } from "@/lib/import/layout";
 import { extractImageText, extractPdfOcr, type OcrProgress } from "@/lib/import/ocr";
 import { parseCsv, parseOfx, parsePdf, parsePdfText, type ParsedFile } from "@/lib/import/parse";
@@ -8,7 +9,14 @@ import {
   readSpreadsheet,
   type SheetMatrix,
 } from "@/lib/import/spreadsheet";
-import type { DocumentMetadata, ParserOutput } from "@/lib/import/types";
+import type {
+  BankStatementParseInfo,
+  DocumentMetadata,
+  ParserContext,
+  ParserOutput,
+  StatementManualMapping,
+  StatementManualTableInfo,
+} from "@/lib/import/types";
 import type { ImportDocumentType } from "@/lib/types";
 
 export type ParsedDocument = ParsedFile & {
@@ -18,6 +26,10 @@ export type ParsedDocument = ParsedFile & {
   detection: ReturnType<typeof detectDocumentType>;
   /** Abas encontradas quando o arquivo é uma planilha. */
   sheets?: Array<{ name: string; rowCount: number }>;
+  /** Adaptador/camada/confiança usados no extrato bancário (somente cliente). */
+  statementInfo?: BankStatementParseInfo;
+  /** Metadados da primeira tabela bruta para o mapeamento manual assistido. */
+  manualTable?: StatementManualTableInfo | null;
 };
 
 export type ParseDocumentOptions = {
@@ -28,6 +40,10 @@ export type ParseDocumentOptions = {
   selectedSheets?: string[];
   /** Páginas máximas lidas de PDFs com camada de texto (padrão: 60). */
   maxPdfPages?: number;
+  /** Força um adaptador/perfil bancário específico (seleção manual no wizard). */
+  adapterId?: string | null;
+  /** Mapeamento manual de colunas para arquivos tabulares (CSV/Excel). */
+  manualMapping?: StatementManualMapping | null;
 };
 
 function dedupeWarnings(warnings: string[]) {
@@ -99,12 +115,20 @@ export async function parseDocument(
         const parsedOcr = parsePdfText(ocr.text, "PDF", {
           referenceDate: inferReferenceDate(ocr.text),
         });
+        const ocrWarnings: string[] = [];
+        if (!ocr.text.trim()) {
+          ocrWarnings.push(
+            "OCR local não reconheceu texto legível no PDF. Verifique a nitidez do arquivo e tente novamente.",
+          );
+        }
         base = {
           ...parsedOcr,
           source: "PDF",
           text: ocr.text,
           meta: { ...base.meta, ...parsedOcr.meta, ocr: true },
-          warnings: [...base.warnings, "PDF escaneado lido por OCR local."],
+          // Descarta o aviso do PDF sem camada de texto: após o OCR, valem os
+          // avisos do texto reconhecido e do adaptador especializado.
+          warnings: [...ocrWarnings, ...parsedOcr.warnings, "PDF escaneado lido por OCR local."],
         };
         ocrUsed = true;
       } catch (error) {
@@ -137,16 +161,36 @@ export async function parseDocument(
     fileName: file.name,
   });
 
-  const specialized: ParserOutput = parseWithAdapter(documentType, {
+  const context: ParserContext = {
     rows: base.rows,
     futureRows: base.futureRows,
     text,
     fileName: file.name,
-  });
+    statementTable: base.statementTable,
+    rawTables: base.rawTables,
+    source: base.source,
+    referenceDate: inferReferenceDate(text),
+  };
+  const specialized: ParserOutput =
+    documentType === "BANK_STATEMENT"
+      ? parseWithAdapter(documentType, context, {
+          adapterId: options?.adapterId ?? null,
+          manualMapping: options?.manualMapping ?? null,
+        })
+      : parseWithAdapter(documentType, context);
 
-  // Parsers de holerite/financiamento sintetizam linhas; os demais usam as
-  // linhas extraídas do documento e apenas enriquecem a direção/estrutura.
-  const rows = specialized.rows.length > 0 ? specialized.rows : base.rows;
+  // Extratos bancários usam somente as linhas do motor em camadas (já
+  // filtradas/ordenadas); os demais parsers preservam o fallback histórico.
+  const rows =
+    documentType === "BANK_STATEMENT"
+      ? specialized.rows
+      : specialized.rows.length > 0
+        ? specialized.rows
+        : base.rows;
+  const manualTable =
+    documentType === "BANK_STATEMENT" && base.rawTables?.length
+      ? inspectManualTable(base.rawTables)
+      : null;
 
   return {
     ...base,
@@ -157,6 +201,8 @@ export async function parseDocument(
     sheets: sheets?.map((sheet) => ({ name: sheet.name, rowCount: sheet.rowCount })),
     warnings: dedupeWarnings([...base.warnings, ...specialized.warnings, ...extraWarnings]),
     meta: { ...base.meta, ocr: base.meta.ocr ?? ocrUsed, sheets: base.meta.sheets },
+    ...(specialized.statementInfo ? { statementInfo: specialized.statementInfo } : {}),
+    manualTable,
   };
 }
 

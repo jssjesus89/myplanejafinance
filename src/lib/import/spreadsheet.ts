@@ -144,6 +144,7 @@ export function parseWorkbook(
       source: options?.source ?? "CSV",
       warnings: ["Nenhuma aba não vazia encontrada na planilha."],
       meta: { lines: 0, sheets: sheets.map((sheet) => sheet.name) },
+      rawTables: [],
     };
   }
 
@@ -173,5 +174,6 @@ export function parseWorkbook(
     source: options?.source ?? "CSV",
     warnings,
     meta: { lines: rows.length, sheets: selected.map((sheet) => sheet.name) },
+    rawTables: selected.map((sheet) => ({ name: sheet.name, matrix: sheet.matrix })),
   };
 }

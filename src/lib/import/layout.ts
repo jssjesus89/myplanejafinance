@@ -301,6 +301,176 @@ export function detectColumnSplit(
   return null;
 }
 
+// ---------------------------------------------------------------------------
+// Reconstrução de tabela de extrato em 7 colunas (CAIXA / extratos textuais)
+// ---------------------------------------------------------------------------
+
+const STATEMENT_COLUMN_KEYS = [
+  "date",
+  "doc",
+  "history",
+  "counterparty",
+  "cpf",
+  "value",
+  "balance",
+] as const;
+
+type StatementColumnKey = (typeof STATEMENT_COLUMN_KEYS)[number];
+
+function normalizeLayoutLabel(value: string) {
+  return value
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function statementHeaderKey(value: string): StatementColumnKey | null {
+  const text = normalizeLayoutLabel(value);
+  if (!text) return null;
+  if (/^data\b|^dt\b/.test(text)) return "date";
+  if (/^nr\.?\b|^n[ºo°]?\b|^doc(?:umento)?\b/.test(text)) return "doc";
+  if (/historico|descricao|lancamento|complemento/.test(text)) return "history";
+  if (/favorecido|beneficiario|contraparte|pagador/.test(text)) return "counterparty";
+  if (/cpf|cnpj/.test(text)) return "cpf";
+  if (/^valor\b/.test(text)) return "value";
+  if (/^saldo\b/.test(text)) return "balance";
+  return null;
+}
+
+const STATEMENT_FOOTER_IN_TABLE_RE =
+  /^(?:alo caixa|sac caixa|ouvidoria|pessoas com deficiencia|central de atendimento|atendimento a pessoas|www\.|caixa\.gov\.br)|4004\s*0104|0800\s*725\s*7474/;
+
+/**
+ * Reconstrói uma tabela de extrato textual de 7 colunas a partir das
+ * coordenadas X/Y dos itens do PDF:
+ *   Data Mov. | Nr. Doc | Histórico/Complemento | Favorecido | CPF/CNPJ | Valor | Saldo
+ * Linhas de continuação (sem data) são anexadas à coluna correspondente da
+ * última transação (até 4 linhas) e cabeçalhos/rodapés repetidos são ignorados.
+ * Retorna `null` quando o cabeçalho de 7 colunas não é reconhecido.
+ */
+export function reconstructStatementTable(
+  items: PdfTextItem[],
+  tolerance = DEFAULT_TOLERANCE,
+): string[][] | null {
+  const rows = groupItemsIntoRows(items, tolerance);
+  if (rows.length < 2) return null;
+
+  let headerRowIndex = -1;
+  const anchors = new Map<StatementColumnKey, number>();
+
+  for (let index = 0; index < Math.min(rows.length, 80); index += 1) {
+    const rowItems = rows[index].items;
+    const joined = normalizeLayoutLabel(joinRow(rowItems));
+    if (!joined.includes("data") || !joined.includes("saldo") || !joined.includes("valor")) {
+      continue;
+    }
+    const candidate = new Map<StatementColumnKey, number>();
+    for (const item of rowItems) {
+      const key = statementHeaderKey(item.str);
+      if (key && !candidate.has(key)) {
+        candidate.set(key, item.x + (item.width ?? 0) / 2);
+      }
+    }
+    if (
+      candidate.has("date") &&
+      candidate.has("history") &&
+      candidate.has("value") &&
+      candidate.has("balance")
+    ) {
+      // Colunas opcionais (doc/counterparty/cpf) recebem âncoras por ordem
+      // relativa quando o layout as omite no cabeçalho.
+      const dateX = candidate.get("date")!;
+      const historyX = candidate.get("history")!;
+      const valueX = candidate.get("value")!;
+      if (!candidate.has("doc")) candidate.set("doc", (dateX + historyX) / 2);
+      if (!candidate.has("counterparty")) {
+        candidate.set("counterparty", (historyX + (candidate.get("cpf") ?? valueX)) / 2);
+      }
+      if (!candidate.has("cpf")) candidate.set("cpf", (historyX + valueX) / 2);
+      for (const key of STATEMENT_COLUMN_KEYS) anchors.set(key, candidate.get(key)!);
+      headerRowIndex = index;
+      break;
+    }
+  }
+
+  if (headerRowIndex < 0) return null;
+
+  const assignKey = (item: PdfTextItem): StatementColumnKey => {
+    const center = item.x + (item.width ?? 0) / 7;
+    let bestKey: StatementColumnKey = "history";
+    let bestDistance = Number.POSITIVE_INFINITY;
+    for (const key of STATEMENT_COLUMN_KEYS) {
+      const anchor = anchors.get(key)!;
+      const distance = Math.abs(center - anchor);
+      if (distance < bestDistance) {
+        bestDistance = distance;
+        bestKey = key;
+      }
+    }
+    return bestKey;
+  };
+
+  const table: string[][] = [];
+  const continuationCount: number[] = [];
+  const DATE_CELL_RE = /\b\d{1,2}[/.-]\d{1,2}(?:[/.-]\d{2,4})?\b/;
+
+  for (let index = headerRowIndex + 1; index < rows.length; index += 1) {
+    const rowItems = rows[index].items;
+    const joinedNormalized = normalizeLayoutLabel(joinRow(rowItems));
+    if (!joinedNormalized) continue;
+    if (STATEMENT_FOOTER_IN_TABLE_RE.test(joinedNormalized)) continue;
+    if (
+      joinedNormalized.startsWith("lancamentos") ||
+      joinedNormalized.startsWith("extrato por periodo") ||
+      joinedNormalized.startsWith("cliente ") ||
+      joinedNormalized.startsWith("conta ") ||
+      joinedNormalized.startsWith("periodo dos lancamentos") ||
+      joinedNormalized.startsWith("data mov") ||
+      joinedNormalized.startsWith("saldo anterior")
+    ) {
+      // Cabeçalhos/seções repetidos de multipágina e "SALDO ANTERIOR" (tratado
+      // fora da tabela no adaptador) não viram linhas de transação.
+      if (joinedNormalized.startsWith("saldo anterior")) continue;
+      continue;
+    }
+
+    const cells = new Array<string>(STATEMENT_COLUMN_KEYS.length).fill("");
+    const byKey = new Map<StatementColumnKey, string[]>();
+    for (const item of [...rowItems].sort((a, b) => a.x - b.x)) {
+      const key = assignKey(item);
+      const list = byKey.get(key) ?? [];
+      list.push(item.str.trim());
+      byKey.set(key, list);
+    }
+    for (const [key, parts] of byKey.entries()) {
+      cells[STATEMENT_COLUMN_KEYS.indexOf(key)] = parts.join(" ").replace(/\s+/g, " ").trim();
+    }
+    const dateCell = cells[0];
+    if (DATE_CELL_RE.test(dateCell)) {
+      table.push(cells);
+      continuationCount.push(0);
+      continue;
+    }
+    const lastIndex = table.length - 1;
+    if (lastIndex < 0) continue;
+    if (continuationCount[lastIndex] >= 4) continue;
+    const historyText = cells[2];
+    const counterpartyText = cells[3];
+    if (!historyText && !counterpartyText) continue;
+    if (historyText) {
+      table[lastIndex][2] = `${table[lastIndex][2]} ${historyText}`.replace(/\s+/g, " ").trim();
+    }
+    if (counterpartyText) {
+      table[lastIndex][3] = `${table[lastIndex][3]} ${counterpartyText}`.replace(/\s+/g, " ").trim();
+    }
+    continuationCount[lastIndex] += 1;
+  }
+
+  return table.length ? table : null;
+}
+
 export function reconstructLayout(
   items: PdfTextItem[],
   options?: { pageWidth?: number; tolerance?: number },

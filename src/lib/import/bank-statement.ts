@@ -85,8 +85,38 @@ function extractAccountLimits(text: string) {
   return null;
 }
 
-export function parseBankStatement(context: ParserContext): ParserOutput {
-  const rows = context.rows.map((row) => ({ ...row, direction: directionFor(row) }));
+export type BankStatementOutputOptions = {
+  adapterId?: string;
+  adapterLabel?: string;
+  profileId?: string | null;
+  bankCode?: string | null;
+  layer?: 1 | 2 | 3 | 4;
+  confidence?: number;
+  openingBalance?: number | null;
+  closingBalance?: number | null;
+  overdraftLimit?: number | null;
+  overdraftUsed?: number | null;
+  balanceVerified?: boolean | null;
+  suppressOverdraftWarning?: boolean;
+  extraWarnings?: string[];
+  statementInfo?: ParserOutput["statementInfo"];
+};
+
+/** Direção inferida por palavras-chave quando o documento não traz sinal explícito. */
+export function inferBankDirection(description: string): RawDirection {
+  const text = normalizeImportText(description);
+  if (includesAny(text, CREDIT_HINTS) || includesAny(text, RECURRING_HINTS)) return "credit";
+  return "debit";
+}
+
+export function buildBankStatementOutput(
+  context: ParserContext,
+  options: BankStatementOutputOptions = {},
+): ParserOutput {
+  const rows = context.rows.map((row) => ({
+    ...row,
+    direction: row.direction ?? directionFor(row),
+  }));
   const text = context.text;
   const warnings: string[] = [];
 
@@ -127,37 +157,43 @@ export function parseBankStatement(context: ParserContext): ParserOutput {
   }
 
   let closingBalance =
-    extractLabeledMoney(text, [
-      /saldo atual/,
-      /saldo disponivel/,
-      /saldo em conta/,
-      /saldo final/,
-    ]) ??
-    (() => {
-      const ledger = text.match(/<LEDGERBAL>[\s\S]*?<BALAMT>([^<\r\n]+)/i);
-      return ledger ? parseSignedAmount(ledger[1]) : null;
-    })();
+    options.closingBalance !== undefined
+      ? options.closingBalance
+      : (extractLabeledMoney(text, [
+          /saldo atual/,
+          /saldo disponivel/,
+          /saldo em conta/,
+          /saldo final/,
+        ]) ??
+        (() => {
+          const ledger = text.match(/<LEDGERBAL>[\s\S]*?<BALAMT>([^<\r\n]+)/i);
+          return ledger ? parseSignedAmount(ledger[1]) : null;
+        })());
 
   if (closingBalance === null) {
+    // Fallback: último lançamento com saldo na ordem cronológica do arquivo.
     const latestWithBalance = rows
-      .filter((row) => typeof row.balance === "number")
-      .sort((a, b) => b.date.localeCompare(a.date))[0];
+      .map((row, index) => ({ row, index }))
+      .filter(({ row }) => typeof row.balance === "number")
+      .sort((a, b) => b.row.date.localeCompare(a.row.date) || b.index - a.index)[0]?.row;
     if (latestWithBalance) closingBalance = latestWithBalance.balance ?? null;
   }
   const accountLimits = extractAccountLimits(text);
   const overdraftLimit =
-    accountLimits?.total ??
-    extractLabeledMoney(text, [
-      /limite da conta total/,
-      /limite total da conta/,
-      /limite total contratado/,
-      /limite contratado/,
-      /limite de cheque especial/,
-      /limite cheque especial/,
-      /limite da conta disponivel/,
-      /limite disponivel/,
-      /limite total/,
-    ]);
+    options.overdraftLimit !== undefined
+      ? options.overdraftLimit
+      : (accountLimits?.total ??
+        extractLabeledMoney(text, [
+          /limite da conta total/,
+          /limite total da conta/,
+          /limite total contratado/,
+          /limite contratado/,
+          /limite de cheque especial/,
+          /limite cheque especial/,
+          /limite da conta disponivel/,
+          /limite disponivel/,
+          /limite total/,
+        ]));
   const overdraftUsedLabel = extractLabeledMoney(text, [
     /cheque especial utilizado/,
     /limite da conta utilizado/,
@@ -166,12 +202,17 @@ export function parseBankStatement(context: ParserContext): ParserOutput {
   ]);
 
   const overdraftUsed =
-    accountLimits?.used ??
-    overdraftUsedLabel ??
-    (closingBalance !== null && closingBalance < 0 ? Math.abs(closingBalance) : null);
+    options.overdraftUsed !== undefined
+      ? options.overdraftUsed
+      : (accountLimits?.used ??
+        overdraftUsedLabel ??
+        (closingBalance !== null && closingBalance < 0 ? Math.abs(closingBalance) : null));
 
   if (closingBalance === null) warnings.push("Saldo atual não encontrado no extrato.");
-  if (overdraftLimit === null) warnings.push("Limite de cheque especial não encontrado.");
+  if (overdraftLimit === null && !options.suppressOverdraftWarning) {
+    warnings.push("Limite de cheque especial não encontrado.");
+  }
+  if (options.extraWarnings?.length) warnings.push(...options.extraWarnings);
 
   const income = rows.filter((row) => row.direction === "credit").reduce((acc, row) => acc + row.amount, 0);
   const expenses = rows.filter((row) => row.direction !== "credit").reduce((acc, row) => acc + row.amount, 0);
@@ -198,6 +239,15 @@ export function parseBankStatement(context: ParserContext): ParserOutput {
       subscriptions: Number(subscriptions.toFixed(2)),
       overdraftInterest: Number(overdraftInterest.toFixed(2)),
       iof: Number(iof.toFixed(2)),
+      ...(options.adapterId ? { adapterId: options.adapterId } : {}),
+      ...(options.profileId !== undefined ? { profileId: options.profileId } : {}),
+      ...(options.bankCode !== undefined ? { bankCode: options.bankCode } : {}),
+      ...(options.balanceVerified !== undefined
+        ? { balanceVerified: options.balanceVerified }
+        : {}),
+      ...(options.openingBalance !== undefined
+        ? { openingBalance: options.openingBalance }
+        : {}),
     },
     totals: {
       total: Number((income + expenses).toFixed(2)),
@@ -208,5 +258,35 @@ export function parseBankStatement(context: ParserContext): ParserOutput {
     },
   };
 
-  return { rows, metadata, warnings };
+  const statementInfo =
+    options.statementInfo ??
+    (options.adapterId && options.adapterLabel
+      ? {
+          adapterId: options.adapterId,
+          adapterLabel: options.adapterLabel,
+          layer: options.layer ?? 1,
+          confidence: options.confidence ?? 0.9,
+          profileId: options.profileId ?? null,
+          bankName: options.adapterLabel,
+          bankCode: options.bankCode ?? null,
+          balanceVerified: options.balanceVerified ?? null,
+          openingBalance: options.openingBalance ?? null,
+        }
+      : undefined);
+
+  return {
+    rows,
+    metadata,
+    warnings,
+    ...(statementInfo ? { statementInfo } : {}),
+  };
+}
+
+/**
+ * Parser legado (Itaú Uniclass e extratos em texto/linhas já extraídas).
+ * Mantido com o comportamento original para regressão zero; os novos modelos
+ * passam pelo motor em camadas (`statement-engine.ts`).
+ */
+export function parseBankStatement(context: ParserContext): ParserOutput {
+  return buildBankStatementOutput(context);
 }

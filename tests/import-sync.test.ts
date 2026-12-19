@@ -190,6 +190,61 @@ describe("sincronização de entidades pós-importação", () => {
     expect(current?.netWorth).toBeCloseTo(dashboard.metrics.netWorth, 2);
   });
 
+  it("preserva Account.overdraftLimit quando o extrato não informa limite (CAIXA) e atualiza quando informa (Itaú)", async () => {
+    if (!isDemoMode()) return;
+    const id = await userId();
+    await resetFinancialData(id);
+    const state = await getDemoState();
+    const account = state.accounts.find((item) => item.kind === "checking") ?? state.accounts[0]!;
+    account.overdraftLimit = 5_000;
+
+    const baseBank = {
+      closingBalance: 2_300,
+      overdraftLimit: null,
+      overdraftUsed: null,
+      overdraftAvailable: null,
+      totalIncome: 2_500,
+      totalExpenses: 1_200,
+      recurringIncome: 0,
+      extraIncome: 2_500,
+      pixTransfers: 2_500,
+      autoDebits: 1_100,
+      insurance: 0,
+      subscriptions: 0,
+      overdraftInterest: 0,
+      iof: 0,
+      adapterId: "caixa-bank-statement",
+      profileId: "caixa",
+      bankCode: "104",
+      balanceVerified: true,
+      openingBalance: 1_000,
+    };
+
+    const caixaSync = await syncEntitiesFromImport(id, {
+      documentType: "BANK_STATEMENT",
+      metadata: metadata({ bank: baseBank }),
+    });
+    expect(caixaSync.accountUpdated).toBe(true);
+    expect(caixaSync.accountBalance).toBeCloseTo(2_300, 2);
+    expect(caixaSync.overdraftLimit).toBe(5_000);
+    expect(account.overdraftLimit).toBe(5_000);
+
+    const itauSync = await syncEntitiesFromImport(id, {
+      documentType: "BANK_STATEMENT",
+      metadata: metadata({
+        bank: {
+          ...baseBank,
+          overdraftLimit: 14_220,
+          adapterId: "itau-bank-statement",
+          profileId: "itau",
+          bankCode: "341",
+        },
+      }),
+    });
+    expect(itauSync.overdraftLimit).toBe(14_220);
+    expect(account.overdraftLimit).toBe(14_220);
+  });
+
   it("converte pagamento de fatura já lançado em transferência", async () => {
     if (!isDemoMode()) return;
     const id = await userId();

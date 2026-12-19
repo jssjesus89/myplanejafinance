@@ -226,7 +226,19 @@ export function buildReimbursementCsv(
   options?: { periodLabel?: string; generatedAt?: Date; locale?: Locale },
 ): string {
   const en = options?.locale === "en-US";
-  const escape = (value: string) => `"${String(value ?? "").replace(/"/g, '""')}"`;
+  // Mitigação de CSV Formula Injection (CWE-1236): prefixa apóstrofo quando a
+  // célula (ou o conteúdo após whitespace/CR/LF inicial) começa com caractere
+  // interpretado como fórmula por planilhas.
+  const sanitizeCsvText = (value: unknown) => {
+    const raw = String(value ?? "");
+    const stripped = raw.replace(/^[\s\u00a0]+/, "");
+    if (/^[=+\-@\t\r]/.test(raw) || /^[=+\-@]/.test(stripped)) {
+      return `'${raw}`;
+    }
+    return raw;
+  };
+  const escape = (value: unknown) =>
+    `"${sanitizeCsvText(value).replace(/"/g, '""')}"`;
   const money = (value: number) =>
     en ? value.toFixed(2) : value.toFixed(2).replace(".", ",");
   const lines: string[] = [];

@@ -28,7 +28,7 @@ export async function GET(request: Request) {
 }
 
 export async function POST(request: Request) {
-  const guard = guardRequest(request);
+  const guard = await guardRequest(request);
   if (guard) return guard;
 
   const auth = await requireApiUser();
@@ -57,11 +57,15 @@ export async function POST(request: Request) {
     const category = categories.find((c) => c.id === transaction.categoryId);
     const merchantKey = normalizeMerchantKey(transaction.merchant || transaction.description);
     if (category && merchantKey.length >= 2) {
-      await upsertMerchantRule(auth.user.id, {
-        merchantKey,
-        categorySlug: category.slug,
-        reimbursable: transaction.scope === "PROFESSIONAL",
-      });
+      await upsertMerchantRule(
+        auth.user.id,
+        {
+          merchantKey,
+          categorySlug: category.slug,
+          reimbursable: transaction.scope === "PROFESSIONAL",
+        },
+        { ipHash: clientIpHash(request) },
+      );
       ruleSaved = true;
     }
   }

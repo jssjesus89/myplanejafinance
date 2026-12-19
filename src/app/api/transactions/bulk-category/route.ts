@@ -12,7 +12,7 @@ import { bulkCategorySchema, firstError } from "@/lib/validators";
 export const dynamic = "force-dynamic";
 
 export async function PATCH(request: Request) {
-  const guard = guardRequest(request);
+  const guard = await guardRequest(request);
   if (guard) return guard;
 
   const auth = await requireApiUser();
@@ -53,11 +53,15 @@ export async function PATCH(request: Request) {
       const dedupe = `${merchantKey}|${transaction.isReimbursable ? "1" : "0"}`;
       if (seen.has(dedupe)) continue;
       seen.add(dedupe);
-      await upsertMerchantRule(auth.user.id, {
-        merchantKey,
-        categorySlug: category.slug,
-        reimbursable: transaction.isReimbursable,
-      });
+      await upsertMerchantRule(
+        auth.user.id,
+        {
+          merchantKey,
+          categorySlug: category.slug,
+          reimbursable: transaction.isReimbursable,
+        },
+        { ipHash: clientIpHash(request) },
+      );
       rulesSaved += 1;
     }
   }

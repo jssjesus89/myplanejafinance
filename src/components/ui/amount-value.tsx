@@ -10,6 +10,7 @@ import {
 import { normalizeLocale, type Locale } from "@/lib/i18n/config";
 import { getMessages } from "@/lib/i18n/messages";
 import { useI18n } from "@/lib/i18n/provider";
+import { usePrivacy } from "@/components/privacy/privacy-provider";
 import {
   amountTonePrefix,
   resolveAmountTone,
@@ -60,6 +61,7 @@ export function AmountValue({
   as = "span",
 }: AmountValueProps) {
   const context = useI18n();
+  const privacy = usePrivacy();
   const locale = localeOverride ? normalizeLocale(localeOverride) : context.locale;
   const messages = React.useMemo(
     () => (localeOverride && locale !== context.locale ? getMessages(locale) : context.messages),
@@ -72,19 +74,27 @@ export function AmountValue({
 
   const numeric = Number.isFinite(value) ? value : 0;
   const tone = resolveAmountTone({ value: numeric, transactionType, payslipItemKind, mode });
+  const masked = privacy.maskAmounts;
   const absoluteValue = Math.abs(numeric);
-  const formatted = formatCurrencyForLocale(absoluteValue, locale);
+  const formatted = masked
+    ? privacy.maskedValue
+    : formatCurrencyForLocale(absoluteValue, locale);
   const prefix = showSign ? amountTonePrefix(tone) : "";
   const Icon = showIcon ? TONE_ICON[tone] : null;
-  const ariaLabel = tLocal(`amount.aria.${tone}` as MessageKey, {
-    value: formatted.replace(/\u00a0/g, " "),
-  });
-  const tooltip = title ?? tLocal(`amount.tooltip.${tone}` as MessageKey);
+  const ariaLabel = masked
+    ? tLocal("amount.aria.masked" as MessageKey, { tone: tLocal(`amount.tooltip.${tone}` as MessageKey) })
+    : tLocal(`amount.aria.${tone}` as MessageKey, {
+        value: formatted.replace(/\u00a0/g, " "),
+      });
+  const tooltip = masked
+    ? tLocal("privacy.maskedTooltip" as MessageKey)
+    : title ?? tLocal(`amount.tooltip.${tone}` as MessageKey);
   const Tag = as;
 
   return (
     <Tag
       data-amount-tone={tone}
+      data-masked={masked ? "true" : undefined}
       data-testid={testId}
       aria-label={ariaLabel}
       title={tooltip}

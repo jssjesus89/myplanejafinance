@@ -1,10 +1,18 @@
 /**
- * OCR 100% client-side com tesseract.js. O arquivo original e as imagens
- * renderizadas nunca saem do navegador; apenas o texto reconhecido é usado
+ * OCR 100% client-side com tesseract.js self-hosted em `/ocr/`.
+ *
+ * O arquivo original e as imagens renderizadas nunca saem do navegador; o
+ * worker, WASM e modelos treinados são servidos exclusivamente pela própria
+ * origem (`/ocr/...`), sem CDN de terceiros. Apenas o texto reconhecido é usado
  * localmente pelos parsers.
  */
 
 export type OcrProgress = (message: string, progress: number) => void;
+
+export const OCR_ASSET_BASE = "/ocr";
+export const OCR_WORKER_PATH = `${OCR_ASSET_BASE}/worker.min.js`;
+export const OCR_CORE_PATH = `${OCR_ASSET_BASE}/tesseract-core-simd-lstm.wasm.js`;
+export const OCR_LANG_PATH = OCR_ASSET_BASE;
 
 type TesseractWorker = {
   recognize: (input: File | string) => Promise<{ data: { text: string } }>;
@@ -14,6 +22,12 @@ type TesseractWorker = {
 async function createWorker(onProgress?: OcrProgress): Promise<TesseractWorker> {
   const { createWorker } = await import("tesseract.js");
   return (await createWorker("por+eng", 1, {
+    // Caminhos locais/self-hosted — nenhuma requisição a CDNs de terceiros.
+    workerPath: OCR_WORKER_PATH,
+    corePath: OCR_CORE_PATH,
+    langPath: OCR_LANG_PATH,
+    workerBlobURL: false,
+    gzip: true,
     logger: (message: { status?: string; progress?: number }) => {
       if (onProgress) onProgress(message.status ?? "processando", message.progress ?? 0);
     },
@@ -42,7 +56,7 @@ export async function extractPdfOcr(
   ).toString();
 
   const data = new Uint8Array(await file.arrayBuffer());
-  const pdf = await pdfjs.getDocument({ data }).promise;
+  const pdf = await pdfjs.getDocument({ data, isEvalSupported: false }).promise;
   const worker = await createWorker(onProgress);
   const pages: string[] = [];
 

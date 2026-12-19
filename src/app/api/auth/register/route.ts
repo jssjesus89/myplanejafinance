@@ -1,22 +1,33 @@
 import { cookies } from "next/headers";
-import { apiError, clientIpHash, getClientIp, guardRequest, json, readJson } from "@/lib/api";
+import {
+  apiError,
+  clientIpHash,
+  getClientIp,
+  guardRequest,
+  json,
+  rateLimitError,
+  readJson,
+} from "@/lib/api";
 import { LOCALE_COOKIE_NAME, isSupportedLocale, normalizeLocale } from "@/lib/i18n/config";
 import { rateLimit } from "@/lib/auth/rate-limit";
 import { evaluatePassword, hashPassword } from "@/lib/auth/password";
 import { setSessionCookie, signSession } from "@/lib/auth/session";
+import { isTurnstileConfigured, verifyTurnstileToken } from "@/lib/auth/turnstile";
 import { addAuditLog, createUser, findUserByEmail, issueRecoveryCodes, provisionUserData } from "@/lib/repository";
 import { firstError, registerSchema } from "@/lib/validators";
 
 export async function POST(request: Request) {
-  const guard = guardRequest(request);
+  const guard = await guardRequest(request);
   if (guard) return guard;
 
   const ip = getClientIp(request);
   const limit = await rateLimit(`register:${ip}`, 5, 60 * 60 * 1000);
   if (!limit.success) {
-    return apiError("Muitas tentativas de cadastro. Tente novamente mais tarde.", 429, "RATE_LIMITED", {
-      retryAfter: limit.retryAfterSeconds,
-    });
+    return rateLimitError(
+      limit,
+      "Muitas tentativas de cadastro. Tente novamente mais tarde.",
+      "RATE_LIMITED",
+    );
   }
 
   const body = await readJson(request);
@@ -24,6 +35,21 @@ export async function POST(request: Request) {
 
   const parsed = registerSchema.safeParse(body);
   if (!parsed.success) return apiError(firstError(parsed.error), 422, "VALIDATION_ERROR");
+
+  if (isTurnstileConfigured()) {
+    const captcha = await verifyTurnstileToken(
+      parsed.data.turnstileToken ?? parsed.data.captchaToken,
+      { remoteIp: ip },
+    );
+    if (!captcha.ok) {
+      return apiError(
+        "Verificação anti-bot inválida ou ausente. Tente novamente.",
+        403,
+        "CAPTCHA_FAILED",
+        { requiresCaptcha: true },
+      );
+    }
+  }
 
   const strength = evaluatePassword(parsed.data.password);
   if (!strength.ok) {

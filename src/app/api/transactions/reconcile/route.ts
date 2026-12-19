@@ -1,4 +1,5 @@
-import { clientIpHash, guardRequest, json, requireApiUser } from "@/lib/api";
+import { clientIpHash, guardRequest, json, rateLimitError, requireApiUser } from "@/lib/api";
+import { rateLimit } from "@/lib/auth/rate-limit";
 import { addAuditLog, reconcileExistingUserDuplicates } from "@/lib/repository";
 import { revalidateFinancialPaths } from "@/lib/revalidate";
 
@@ -10,11 +11,21 @@ export const dynamic = "force-dynamic";
  * MonthlySnapshots afetados. Protegido por CSRF (guardRequest) e sessão.
  */
 export async function POST(request: Request) {
-  const guard = guardRequest(request);
+  const guard = await guardRequest(request);
   if (guard) return guard;
 
   const auth = await requireApiUser();
   if (auth.response) return auth.response;
+
+  const limit = await rateLimit(`reconcile:${auth.user.id}`, 10, 15 * 60 * 1000);
+  if (!limit.success) {
+    const minutes = Math.max(1, Math.ceil(limit.retryAfterSeconds / 60));
+    return rateLimitError(
+      limit,
+      `Limite de reconciliações atingido. Aguarde ${minutes} minuto(s).`,
+      "RATE_LIMITED",
+    );
+  }
 
   const reconciled = await reconcileExistingUserDuplicates(auth.user.id);
 

@@ -48,10 +48,10 @@ describe("validadores Zod", () => {
     expect(transactionSchema.safeParse({ description: "X", amount: -1 }).success).toBe(false);
   });
 
-  it("limita o lote de importação a 500 linhas", () => {
+  it("limita o lote de importação a 5000 linhas", () => {
     const row = { date: "2026-01-01", description: "Teste", amount: 10 };
     expect(importBatchSchema.safeParse({ source: "CSV", rows: [row] }).success).toBe(true);
-    const overflow = Array.from({ length: 501 }, () => row);
+    const overflow = Array.from({ length: 5001 }, () => row);
     expect(importBatchSchema.safeParse({ source: "CSV", rows: overflow }).success).toBe(false);
   });
 });

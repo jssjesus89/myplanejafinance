@@ -32,9 +32,13 @@ export default defineConfig({
     command: `npm run build && npm run start -- -p ${PORT}`,
     url: `${baseURL}/api/health`,
     reuseExistingServer: !process.env.CI,
-    timeout: 420_000,
+    // Inclui `npm run build` + `next start`: em máquinas mais lentas o build
+    // pode passar de 7 minutos, então o limite precisa comportar o build frio.
+    timeout: 900_000,
     env: {
       DEMO_MODE: "true",
+      // Allowlist explícita apenas para E2E local em HTTP (nunca aceita com VERCEL_ENV=production).
+      ALLOW_LOCAL_DEMO_MODE: "true",
       NEXT_PUBLIC_APP_URL: baseURL,
       AUTH_SECRET: "test-secret-with-at-least-32-bytes-length!!",
       ENCRYPTION_KEY: "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=",

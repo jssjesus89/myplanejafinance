@@ -12,12 +12,18 @@ import { deleteAccountSchema, firstError } from "@/lib/validators";
 export const dynamic = "force-dynamic";
 
 /** Exportação completa dos dados do usuário (LGPD, art. 18). */
-export async function GET() {
+export async function GET(request: Request) {
   const auth = await requireApiUser();
   if (auth.response) return auth.response;
 
   try {
     const data = await exportUserData(auth.user.id);
+    await addAuditLog({
+      userId: auth.user.id,
+      action: "privacy.account_exported",
+      ipHash: clientIpHash(request),
+      metadata: { formatVersion: 3, selfService: true },
+    });
     const stamp = new Date().toISOString().slice(0, 10);
     return json(data, {
       headers: {
@@ -32,7 +38,7 @@ export async function GET() {
 
 /** Exclusão definitiva da conta, com confirmação por senha e palavra-chave. */
 export async function DELETE(request: Request) {
-  const guard = guardRequest(request);
+  const guard = await guardRequest(request);
   if (guard) return guard;
 
   const auth = await requireApiUser();

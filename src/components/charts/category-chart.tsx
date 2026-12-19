@@ -2,6 +2,7 @@
 
 import { Cell, Pie, PieChart, ResponsiveContainer, Tooltip } from "recharts";
 import { AmountValue } from "@/components/ui/amount-value";
+import { usePrivacy } from "@/components/privacy/privacy-provider";
 import { useI18n } from "@/lib/i18n/provider";
 
 type Slice = { name: string; value: number; color: string };
@@ -14,6 +15,7 @@ function ChartTooltip({
   payload?: Array<{ payload: Slice }>;
 }) {
   const { formatCurrency } = useI18n();
+  const privacy = usePrivacy();
   if (!active || !payload?.length) return null;
   const slice = payload[0].payload;
   return (
@@ -21,7 +23,7 @@ function ChartTooltip({
       <p className="font-medium">{slice.name}</p>
       <p className="mt-0.5 inline-flex items-center gap-1 font-semibold tabular-nums money-out">
         <span aria-hidden="true">−</span>
-        {formatCurrency(Math.abs(slice.value))}
+        {privacy.maskAmounts ? privacy.maskedValue : formatCurrency(Math.abs(slice.value))}
       </p>
     </div>
   );

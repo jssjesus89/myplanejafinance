@@ -320,9 +320,6 @@ export function parseTabular(
     /data|date|dia|vencimento|competencia/i.test(cell);
   const hasValueFragment = (cell: string) =>
     /valor|amount|montante|value|debito|credito|saida|entrada|debit|credit/i.test(cell);
-  const hasDescriptionFragment = (cell: string) =>
-    /descricao|historico|lancamento|memo|titulo|estabelecimento|name|detalhe|comercio/i.test(cell);
-
   // Procura o cabeçalho nas primeiras 20 linhas (algumas planilhas começam
   // com blocos de resumo/título antes da tabela real).
   let headerIndex = -1;
@@ -357,9 +354,9 @@ export function parseTabular(
       ])
     : -1;
   let amountIndex = hasHeader ? findIndex(["valor", "amount", "montante", "value"]) : -1;
-  let debitIndex = hasHeader ? findIndex(["debito", "saida", "debit"]) : -1;
-  let creditIndex = hasHeader ? findIndex(["credito", "entrada", "credit"]) : -1;
-  let balanceIndex = hasHeader ? findIndex(["saldo", "balance"]) : -1;
+  const debitIndex = hasHeader ? findIndex(["debito", "saida", "debit"]) : -1;
+  const creditIndex = hasHeader ? findIndex(["credito", "entrada", "credit"]) : -1;
+  const balanceIndex = hasHeader ? findIndex(["saldo", "balance"]) : -1;
   let directionIndex = hasHeader
     ? findIndex(["tipo", "natureza", "d/c", "dc", "debito/credito"])
     : -1;
@@ -590,7 +587,8 @@ export async function extractPdfText(
   ).toString();
 
   const data = new Uint8Array(await file.arrayBuffer());
-  const document = await pdfjs.getDocument({ data }).promise;
+  // Hardening pdf.js: sem eval de fontes/JS embutido no PDF; worker local do bundle.
+  const document = await pdfjs.getDocument({ data, isEvalSupported: false }).promise;
   const pages: string[] = [];
   let columns: 1 | 2 = 1;
   const limit = Math.min(document.numPages, options?.maxPages ?? 60);

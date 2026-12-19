@@ -12,18 +12,23 @@ import { PasswordField } from "@/components/auth/password-field";
 import { ApiError, postJson } from "@/lib/client";
 import { apiErrorMessage } from "@/lib/i18n";
 import { useI18n } from "@/lib/i18n/provider";
+import { TurnstileWidget } from "@/components/auth/turnstile-widget";
 
 type Method = "recovery_code" | "totp";
 
-export function RecoveryForm() {
+export function RecoveryForm({ turnstileSiteKey = "" }: { turnstileSiteKey?: string }) {
   const router = useRouter();
   const { t, locale } = useI18n();
   const [method, setMethod] = React.useState<Method>("recovery_code");
   const [email, setEmail] = React.useState("");
   const [code, setCode] = React.useState("");
   const [password, setPassword] = React.useState("");
+  const [turnstileToken, setTurnstileToken] = React.useState("");
   const [loading, setLoading] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
+  const handleTurnstileToken = React.useCallback((token: string) => {
+    setTurnstileToken(token);
+  }, []);
 
   const switchMethod = (next: Method) => {
     setMethod(next);
@@ -41,6 +46,7 @@ export function RecoveryForm() {
         email,
         code: method === "recovery_code" ? code.toUpperCase() : code,
         password,
+        ...(turnstileToken ? { turnstileToken } : {}),
       });
       router.replace(data.redirect ?? "/login?reset=1");
       router.refresh();
@@ -165,6 +171,8 @@ export function RecoveryForm() {
         <p className="text-[11px] leading-relaxed text-muted-foreground">
           {t("auth.forgot.passwordHint")}
         </p>
+
+        <TurnstileWidget siteKey={turnstileSiteKey} onToken={handleTurnstileToken} />
 
         <Button type="submit" className="w-full" size="lg" disabled={loading}>
           {loading ? <Loader2 className="size-4 animate-spin" /> : <ShieldCheck className="size-4" />}

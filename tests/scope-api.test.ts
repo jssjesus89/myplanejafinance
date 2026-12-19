@@ -38,6 +38,49 @@ vi.mock("@/lib/api", () => ({
       return null;
     }
   },
+  readJsonLimited: async (request: Request, maxBytes = 1_000_000) => {
+    const declared = Number(request.headers.get("content-length") ?? 0);
+    if (Number.isFinite(declared) && declared > maxBytes) {
+      return {
+        ok: false as const,
+        status: 413 as const,
+        code: "PAYLOAD_TOO_LARGE" as const,
+        message: "Payload excede o limite permitido.",
+      };
+    }
+    try {
+      const text = await request.text();
+      if (new TextEncoder().encode(text).length > maxBytes) {
+        return {
+          ok: false as const,
+          status: 413 as const,
+          code: "PAYLOAD_TOO_LARGE" as const,
+          message: "Payload excede o limite permitido.",
+        };
+      }
+      return { ok: true as const, data: JSON.parse(text) };
+    } catch {
+      return {
+        ok: false as const,
+        status: 400 as const,
+        code: "INVALID_BODY" as const,
+        message: "Corpo da requisição inválido.",
+      };
+    }
+  },
+  rateLimitError: (
+    result: { retryAfterSeconds: number; limit?: number },
+    message: string,
+    code = "RATE_LIMITED",
+    extra?: Record<string, unknown>,
+  ) =>
+    Response.json(
+      { ok: false, error: message, code, ...(extra ?? {}) },
+      {
+        status: 429,
+        headers: { "Retry-After": String(Math.max(1, result.retryAfterSeconds)) },
+      },
+    ),
   clientIpHash: () => "test-ip-hash",
 }));
 

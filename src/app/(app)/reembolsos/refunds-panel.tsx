@@ -74,28 +74,24 @@ export function RefundsPanel({
     }
   };
 
-  const updateStatus = async (tx: Transaction, status: ReimbursementStatus, creditPocket: boolean) => {
+  const updateStatus = async (tx: Transaction, status: ReimbursementStatus, _creditPocket: boolean) => {
     setBusyId(tx.id);
     setError(null);
     setNotice(null);
     try {
-      const data = await patchJson<{ transaction: Transaction }>(`/api/transactions/${tx.id}`, {
+      // O PATCH atualiza o status de forma condicional e credita/estorna o
+      // RefundPocket atomicamente no servidor (sem ajuste duplicado no cliente).
+      const data = await patchJson<{
+        transaction: Transaction;
+        pocketBalance?: number;
+      }>(`/api/transactions/${tx.id}`, {
         reimbursementStatus: status,
       });
       setTransactions((list) => list.map((item) => (item.id === tx.id ? data.transaction : item)));
 
-      if (creditPocket) {
-        const delta = status === "RECEIVED" && tx.reimbursementStatus !== "RECEIVED"
-          ? tx.amount
-          : status !== "RECEIVED" && tx.reimbursementStatus === "RECEIVED"
-            ? -tx.amount
-            : 0;
-        if (delta !== 0) {
-          const next = Math.max(0, Number((pocket + delta).toFixed(2)));
-          const pocketData = await patchJson<{ balance: number }>("/api/refunds", { balance: next });
-          setPocket(pocketData.balance);
-          setBalanceInput(String(pocketData.balance).replace(".", ","));
-        }
+      if (typeof data.pocketBalance === "number") {
+        setPocket(data.pocketBalance);
+        setBalanceInput(String(data.pocketBalance).replace(".", ","));
       }
 
       setNotice(

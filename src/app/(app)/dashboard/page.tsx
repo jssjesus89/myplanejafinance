@@ -19,13 +19,18 @@ import {
   getCreditCardStatements,
   getDashboardData,
   getPayslipForMonth,
+  hasRecentLoginFailuresBeforeCurrent,
 } from "@/lib/repository";
 import { AmountValue, MoneyColorLegend } from "@/components/ui/amount-value";
+import {
+  PrivacyDeltaText,
+  PrivacyTemplate,
+  PrivateMoney,
+} from "@/components/privacy/private-text";
 import type { AmountMode } from "@/lib/finance/amount-tone";
 import { getServerLocale } from "@/lib/i18n/server";
 import { getMessages } from "@/lib/i18n/messages";
 import {
-  formatCurrencyForLocale,
   formatDateForLocale,
   formatPercentForLocale,
   monthFullLabelForLocale,
@@ -33,7 +38,6 @@ import {
   periodLabelForLocale,
   translate,
   type MessageKey,
-  type Messages,
 } from "@/lib/i18n";
 import type { PeriodDelta } from "@/lib/types";
 import { cn, monthKey } from "@/lib/utils";
@@ -50,6 +54,7 @@ import { BankTransactionsTable } from "./bank-transactions-table";
 import { CategoryDrilldown } from "./category-drilldown";
 import { PayslipPanel } from "./payslip-panel";
 import { WorkExpensesPanel } from "./work-expenses-panel";
+import { LoginSecurityBanner } from "./login-security-banner";
 
 export const dynamic = "force-dynamic";
 
@@ -75,7 +80,7 @@ function MetricCard({
   title: string;
   value?: string;
   amount?: MetricAmount;
-  hint: string;
+  hint: React.ReactNode;
   icon: React.ElementType;
   tone?: "neutral" | "positive" | "negative" | "warning";
   footer?: React.ReactNode;
@@ -117,21 +122,6 @@ function MetricCard({
   );
 }
 
-function deltaText(
-  delta: PeriodDelta,
-  money: (value: number) => string,
-  percent: (value: number) => string,
-  t: (key: MessageKey, vars?: Record<string, string | number>) => string,
-) {
-  const sign = delta.absolute > 0 ? "+" : delta.absolute < 0 ? "−" : "";
-  const absolute = `${sign}${money(Math.abs(delta.absolute))}`;
-  if (delta.percent === null) {
-    return delta.absolute === 0 ? t("dashboard.metric.noChange") : `${absolute} ${t("dashboard.metric.noBase")}`;
-  }
-  const percentSign = delta.percent > 0 ? "+" : delta.percent < 0 ? "−" : "";
-  return `${absolute} (${percentSign}${percent(Math.abs(delta.percent))})`;
-}
-
 function deltaTone(delta: PeriodDelta, kind: "income" | "expenses") {
   if (Math.abs(delta.absolute) < 0.005) return "text-muted-foreground";
   const positive = kind === "income" ? delta.absolute > 0 : delta.absolute < 0;
@@ -149,7 +139,6 @@ export default async function DashboardPage({
   const locale = await getServerLocale();
   const messages = getMessages(locale);
   const t = (key: MessageKey, vars?: Record<string, string | number>) => translate(messages, key, vars);
-  const money = (value: number) => formatCurrencyForLocale(value, locale);
   const percent = (value: number, digits = 1) => formatPercentForLocale(value, locale, digits);
   const localDate = (value: string | Date) => formatDateForLocale(value, locale);
 
@@ -254,8 +243,11 @@ export default async function DashboardPage({
     payslipPanel = <PayslipPanel payslip={payslip} emptyMessage={emptyMessage} />;
   }
 
+  const hasLoginFailuresAlert = await hasRecentLoginFailuresBeforeCurrent(user.id);
+
   return (
     <div className="space-y-6">
+      <LoginSecurityBanner show={hasLoginFailuresAlert} />
       <div className="flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
         <div>
           <div className="flex flex-wrap items-center gap-2 text-[11px] font-medium uppercase tracking-[0.18em] text-muted-foreground">
@@ -360,7 +352,12 @@ export default async function DashboardPage({
             <MetricCard
               title={t("dashboard.metric.limitAvailable")}
               amount={{ value: overdraftAvailable, mode: "signed", showSign: true }}
-              hint={t("dashboard.metric.limitHint", { value: money(overdraftLimit) })}
+              hint={
+                <PrivacyTemplate
+                  messageKey="dashboard.metric.limitHint"
+                  vars={{ value: { kind: "money", value: overdraftLimit } }}
+                />
+              }
               icon={ShieldCheck}
               tone="positive"
               testId="metric-overdraft-available"
@@ -377,7 +374,7 @@ export default async function DashboardPage({
                   <p className="text-[10px] text-muted-foreground" data-testid="metric-period-income-mom">
                     {t("dashboard.metric.mom", { month: monthShortLabelForLocale(periodComparison.previousMonth, locale) })}{" "}
                     <strong className={deltaTone(periodComparison.income, "income")}>
-                      {deltaText(periodComparison.income, money, percent, t)}
+                      <PrivacyDeltaText delta={periodComparison.income} kind="income" />
                     </strong>
                   </p>
                 ) : undefined
@@ -396,12 +393,15 @@ export default async function DashboardPage({
                     <p className="text-[10px] text-muted-foreground" data-testid="metric-period-expenses-mom">
                       {t("dashboard.metric.mom", { month: monthShortLabelForLocale(periodComparison.previousMonth, locale) })}{" "}
                       <strong className={deltaTone(periodComparison.expenses, "expenses")}>
-                        {deltaText(periodComparison.expenses, money, percent, t)}
+                        <PrivacyDeltaText delta={periodComparison.expenses} kind="expenses" />
                       </strong>
                     </p>
                   ) : null}
                   <p className="text-[10px] text-muted-foreground">
-                    {t("dashboard.metric.receivable")} <strong>{money(periodPendingReimbursements)}</strong>
+                    {t("dashboard.metric.receivable")}{" "}
+                    <strong>
+                      <PrivateMoney value={periodPendingReimbursements} transactionType="EXPENSE" />
+                    </strong>
                   </p>
                 </div>
               }
@@ -496,7 +496,10 @@ export default async function DashboardPage({
                       <AmountValue value={displayBalance} mode="signed" showSign={false} className="text-lg" />
                     </div>
                     <p className="text-[10px] text-muted-foreground">
-                      {t("dashboard.overdraft.limit", { value: money(checking?.overdraftLimit ?? 0) })}
+                      <PrivacyTemplate
+                        messageKey="dashboard.overdraft.limit"
+                        vars={{ value: { kind: "money", value: checking?.overdraftLimit ?? 0 } }}
+                      />
                     </p>
                   </div>
                   <Progress
@@ -504,7 +507,16 @@ export default async function DashboardPage({
                     indicatorClassName={overdraftUsage > 70 ? "bg-red-500" : overdraftUsage > 40 ? "bg-amber-500" : "bg-emerald-500"}
                   />
                   <p className="text-[10px] text-muted-foreground">
-                    {t("dashboard.overdraft.note", { percent: percent(overdraftUsage / 100), cost: money(Math.abs(Math.min(0, displayBalance)) * 0.08) })}
+                    <PrivacyTemplate
+                      messageKey="dashboard.overdraft.note"
+                      vars={{
+                        percent: { kind: "percentRatio", value: overdraftUsage / 100, digits: 0 },
+                        cost: {
+                          kind: "money",
+                          value: Math.abs(Math.min(0, displayBalance)) * 0.08,
+                        },
+                      }}
+                    />
                   </p>
                 </CardContent>
               </Card>
@@ -586,7 +598,7 @@ export default async function DashboardPage({
                       </CardDescription>
                     </div>
                     <Badge variant={data.latestPayslip.isProvisional ? "warning" : "success"}>
-                      {money(data.latestPayslip.netTotal)}
+                      <PrivateMoney value={data.latestPayslip.netTotal} transactionType="INCOME" />
                     </Badge>
                   </CardHeader>
                   <CardContent className="space-y-2">
@@ -620,7 +632,15 @@ export default async function DashboardPage({
                     <CardDescription>{t("dashboard.recurring.desc")}</CardDescription>
                   </div>
                   <Badge variant="warning">
-                    {t("dashboard.recurring.month", { value: money(recurring.reduce((acc, r) => acc + r.amount, 0)) })}
+                    <PrivacyTemplate
+                      messageKey="dashboard.recurring.month"
+                      vars={{
+                        value: {
+                          kind: "money",
+                          value: recurring.reduce((acc, r) => acc + r.amount, 0),
+                        },
+                      }}
+                    />
                   </Badge>
                 </CardHeader>
                 <CardContent className="space-y-3">
@@ -649,7 +669,9 @@ export default async function DashboardPage({
                     <CardTitle>{t("dashboard.pending.title")}</CardTitle>
                     <CardDescription>{t("dashboard.pending.desc")}</CardDescription>
                   </div>
-                  <Badge variant="success">{money(refundPocket)}</Badge>
+                  <Badge variant="success">
+                    <PrivateMoney value={refundPocket} transactionType="INCOME" />
+                  </Badge>
                 </CardHeader>
                 <CardContent className="space-y-2.5">
                   {pending.slice(0, 4).map((tx) => (

@@ -1,4 +1,4 @@
-import { apiError, guardRequest, json, readJson, requireApiUser } from "@/lib/api";
+import { apiError, clientIpHash, guardRequest, json, readJson, requireApiUser } from "@/lib/api";
 import { decryptSensitive, encryptSensitive } from "@/lib/crypto";
 import { generateTotpSecret, totpUri, verifyTotp } from "@/lib/auth/totp";
 import { verifyPassword } from "@/lib/auth/password";
@@ -33,7 +33,7 @@ export async function GET() {
 }
 
 export async function POST(request: Request) {
-  const guard = guardRequest(request);
+  const guard = await guardRequest(request);
   if (guard) return guard;
 
   const auth = await requireApiUser();
@@ -66,7 +66,11 @@ export async function POST(request: Request) {
 
     const recoveryCodesRemaining = await countUnusedRecoveryCodes(user.id);
     await setTwoFactor(user.id, true, user.twoFactorSecret);
-    await addAuditLog({ userId: user.id, action: "security.2fa_enabled" });
+    await addAuditLog({
+      userId: user.id,
+      action: "security.2fa_enabled",
+      ipHash: clientIpHash(request),
+    });
 
     return json({
       ok: true,
@@ -82,7 +86,11 @@ export async function POST(request: Request) {
     const ok = await verifyPassword(body.password, user.passwordHash);
     if (!ok) return apiError("Senha incorreta.", 401, "INVALID_PASSWORD");
     await setTwoFactor(user.id, false, null);
-    await addAuditLog({ userId: user.id, action: "security.2fa_disabled" });
+    await addAuditLog({
+      userId: user.id,
+      action: "security.2fa_disabled",
+      ipHash: clientIpHash(request),
+    });
     const recoveryCodesRemaining = await countUnusedRecoveryCodes(user.id);
     return json({
       ok: true,

@@ -6,6 +6,9 @@ import { env } from "@/lib/env";
 import { IMPORT_DOCUMENT_TYPES } from "@/lib/types";
 import type { ImportDocumentType } from "@/lib/types";
 
+export const SMART_PARSE_MAX_TEXT_LENGTH = 32_768;
+export const SMART_PARSE_MAX_ROWS = 500;
+
 export const smartParseRowSchema = z
   .object({
     date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Data inválida."),
@@ -21,8 +24,8 @@ export const smartParseRowSchema = z
  */
 export const smartParseSchema = z
   .object({
-    text: z.string().max(200_000).optional(),
-    rows: z.array(smartParseRowSchema).max(500).optional(),
+    text: z.string().max(SMART_PARSE_MAX_TEXT_LENGTH).optional(),
+    rows: z.array(smartParseRowSchema).max(SMART_PARSE_MAX_ROWS).optional(),
     fileName: z.string().max(120).optional(),
   })
   .strict()

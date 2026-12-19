@@ -1,6 +1,6 @@
 # User Manual — Consultor Financeiro
 
-> Version 1.0 — Updated December 2026
+> Version 1.3 — Updated December 2026
 >
 > This manual is the official product usage source in English. The **User manual** page inside the
 > application (when the interface language is **English (US)**) renders exactly this file. In
@@ -28,6 +28,8 @@
 18. [Spending drill-down by category](#18-spending-drill-down-by-category)
 19. [Work expenses and expense reports](#19-work-expenses-and-expense-reports)
 20. [Language and semantic colors](#20-language-and-semantic-colors)
+21. [Visual Lab and chart privacy](#21-visual-lab-and-chart-privacy)
+22. [Install on mobile (Android & iPhone)](#22-install-on-mobile-android--iphone)
 
 ---
 
@@ -89,11 +91,18 @@ debts, wealth, foreign exchange and investments. Its key differentiator is **pri
 
 1. Enter email and password.
 2. If 2FA is enabled, enter the 6-digit code from your authenticator app.
-3. The session lasts **exactly 15 days** and is renewed only on a new sign-in.
+3. The session lasts **exactly 15 days**, stored in the hardened `__Host-cf_session` cookie in the
+   official environment (HttpOnly, Secure, SameSite=Strict, Path=/, no Domain), and is renewed only on
+   a new sign-in.
 
-After **5 invalid attempts**, the account is locked for **15 minutes**. The lock expires
-automatically: the message shows the actual remaining minutes and, at the end of the window, the
-counter resets without support intervention.
+The lockout is scoped to **email + device/IP**: after **5 invalid attempts** from the same device,
+only that pair is locked for **15 minutes**, so you can still sign in normally from another trusted
+device. The lock expires automatically and the message shows the remaining attempts and the actual
+waiting minutes. If many global failures hit your account from multiple devices (15 failures in 60
+minutes), the app applies an extra protection: it requires the anti-bot check (Cloudflare Turnstile)
+when enabled in the environment, or a short 5-minute backoff. You will see a notice on the Dashboard
+and the record under **Settings → Recent security activity** if someone tried to sign in to your
+account.
 
 ### 2.4 Recovering a forgotten password
 
@@ -122,7 +131,8 @@ The security policy requires a new password every **15 days**. When the period i
 
 In demo mode data lives in memory and is not persisted across restarts. The demo account is
 `demo@consultor.finance` / `Demo@12345`. The interface shows a **demo** badge and the settings screen
-marks the mode.
+marks the mode. In production (`VERCEL_ENV=production`) the app **refuses to start** with
+`DEMO_MODE=true` (fail-closed); demo mode is restricted to local development and evaluation.
 
 ---
 
@@ -132,19 +142,37 @@ marks the mode.
 
 - Strong password with bcrypt hash (cost 12) and history of the last 3 passwords.
 - Optional TOTP 2FA with 10 single-use recovery codes.
-- Session in an `HttpOnly`, `Secure`, `SameSite=Strict` cookie with 15-day expiration and
-  invalidation by session version.
-- Temporary lock after 5 invalid login attempts.
+- Session in the hardened `__Host-cf_session` cookie (`HttpOnly`, `Secure`, `SameSite=Strict`,
+  `Path=/`, no `Domain`) with 15-day expiration and invalidation by session version; legacy
+  `cf_session` is ignored in production and cleared on sign-out.
+- Temporary lock scoped to **email + device/IP**: 5 invalid attempts lock that pair for 15 minutes
+  (expires automatically); IP/email rate limits and a distributed global brake (Upstash Redis) are
+  enforced in production.
+- Optional **Cloudflare Turnstile** anti-bot check on sign-up, password recovery and sign-in after
+  repeated failures (`CAPTCHA_FAILED` when configured and missing/invalid).
 - AES-256-GCM encryption for sensitive fields (such as notes).
-- CSRF protection through Origin validation (`guardRequest`) and CSP with dynamic nonce in
-  `src/middleware.ts`.
+- CSRF protection through `Origin` + `Sec-Fetch-Site` validation (`guardRequest`) and CSP with dynamic
+  nonce in `src/middleware.ts` (no third-party OCR/PDF CDNs).
 - Strict per-user scoping (`userId`) on every query and API route (anti-IDOR).
+- **Local-only processing:** parsers, OCR and sanitization run in the browser; OCR assets are
+  self-hosted under `/ocr/` and `pdf.js` runs locally with `isEvalSupported: false`.
+- **Alerts:** a Dashboard banner and the **Recent security activity** card under Settings record
+  sign-ins, failed attempts, password changes, 2FA changes and LGPD exports.
+- **Visual privacy:** global **Privacy Bar** with Stealth Mode (`Ctrl+Shift+H` + auto-protection on
+  tab/focus/inactivity), Base 100 Index Mode, Privacy X-Ray and sanitized exports (CWE-1236/SVG).
+- **Shared session:** in-memory SWR cache is cleared on sign-out, sign-out all, account deletion and
+  financial reset.
 
 ### 3.2 LGPD
 
 You can export all your data and delete your account at any time in **Settings → Privacy and data
-(LGPD)**. Logs are pseudonymized, no banking credentials are requested and imported files never
-leave your device.
+(LGPD) → Delete account** by entering your current password and the confirmation word shown in the
+active language (`DELETE` in English, `EXCLUIR` in Portuguese). Deletion is immediate and cascades to
+all linked records, ending every session. Logs are pseudonymized (IP stored only as a salted hash),
+no banking credentials are requested and imported files never leave your device. Sensitive events
+(sign-in, failed attempts, password reset/change, 2FA, recovery code regeneration, sign-out all,
+financial reset and exports) are shown to you under **Recent security activity** without exposing the
+raw IP address.
 
 ### 3.3 Recommended practices
 
@@ -231,7 +259,14 @@ bulk actions.
 
 ### 5.2 Editing and deleting
 
-Use the pencil or trash icons on each row. Deleting asks for confirmation and cannot be undone.
+Use the pencil or trash icons on each row. Deleting opens a confirmation modal and cannot be undone.
+If the entry is a **Work expense already marked Received** (credited to the pocket), the modal shows a
+specific warning and a **Delete and reverse from pocket** confirmation: confirming deletes the entry
+and debits the amount from the pocket atomically (`max(0, balance - amount)`, never negative),
+recording the deletion and reversed amount in the audit log. Cancelling changes nothing. The deletion
+is conditional, preventing double reversals under concurrent requests. Calling the API without
+`confirmReversePocket=true` returns `409 CONFIRM_REVERSE_POCKET_REQUIRED`.
+
 The reimbursement badge can be confirmed as received directly from the table. If an edit changes a
 received **Work** expense to **Personal** (or changes its type), the app opens the **“Reverse from
 Refund Pocket?”** confirmation before saving: confirming reverses the amount atomically from the
@@ -307,11 +342,19 @@ the original file is never sent or stored.
 
 CSV, TSV, OFX, PDF (text or scanned with local OCR), XLSX, XLS, XLSM, XLSB, ODS, PNG, JPG and WebP,
 up to 8 MB. Text PDFs support up to 60 pages; local OCR has a configurable page limit (default 12).
+Server-side limits: import payloads up to **2 MB** and **5,000 rows** per batch (larger batches return
+`PAYLOAD_TOO_LARGE`); the smart classifier accepts up to **32 KB** of text and 500 rows.
 
 ### 6.3 Local reading and OCR
 
-The parser reconstructs text layout locally using pdf.js, SheetJS and tesseract.js. The file name is
-never sent. Progress is shown in the browser.
+The parser reconstructs text layout locally using pdf.js, SheetJS 0.20.3 and tesseract.js. The file
+name is never sent. Progress is shown in the browser.
+
+OCR is **self-hosted**: the worker, WASM core and trained `por`/`eng` models are loaded exclusively
+from `/ocr/` on the application's own origin, with SHA-256 integrity pinned at build time
+(`npm run ocr:vendor`). No third-party CDN is contacted at runtime; the browser downloads the models
+only from the app itself (the first run may take a few extra seconds). `pdf.js` also uses a local
+worker with `isEvalSupported: false`.
 
 ### 6.4 Sanitization
 
@@ -323,7 +366,8 @@ redactions were applied.
 ### 6.5 Five-step flow
 
 1. Select the document type and file.
-2. Review the automatic suggestion and sanitized preview.
+2. Review the automatic suggestion and sanitized preview (batches are limited to 5,000 rows and 2 MB;
+   split larger files).
 3. Adjust categories and scope. The **Scope** column shows the `<ScopeToggle />` (Personal | Work)
    together with the `<ScopeReasonBadge />` (*Memorized rule*, *Outside metro region*, *Rideshare /
    apps*, *Category* or *Manual*), with `TRANSFER` locked as **N/A**. Changing a row scope opens a local
@@ -531,6 +575,8 @@ insurance, fees or taxes. Results are educational.
 
 Open **Settings** (`/configuracoes`).
 
+At the top of Settings you also find the **Stealth Mode auto-protection** switch (enables masking on tab switch, window blur or after 3 minutes of inactivity; see section 21.1) and the **Recent security activity** card (section 11.7).
+
 ### 11.1 Change password
 
 Enter the current password and a new strong password confirmed twice. Changing the password
@@ -560,6 +606,19 @@ Export a full JSON copy of your data, sign out all sessions, reset financial dat
 **ZERAR** / **RESET**) or delete your account (confirmation **EXCLUIR** / **DELETE**). The
 confirmation word is always shown in the active language.
 
+### 11.7 Recent security activity and alerts
+
+The **Recent security activity** card lists the latest events on your account: successful sign-ins,
+failed sign-in attempts, sign-in with expired password, password change/reset, recovery code usage,
+2FA enable/disable, recovery code regeneration, sign-out all sessions, financial reset, LGPD export and
+account deletion. Each row shows date/time, success or failure and a **Another device/IP** badge when
+the event came from an IP hash different from the current one — the raw IP address is never shown. Use
+**Refresh** to reload.
+
+When failed sign-in attempts were recorded **before your latest successful sign-in**, the Dashboard
+shows a dismissible **Recent sign-in attempts** banner with a **View activity** shortcut. If you do not
+recognize an attempt, change your password and generate new recovery codes.
+
 ---
 
 ## 12. Frequently asked questions
@@ -580,11 +639,18 @@ After 15 days the dashboard and APIs are blocked until you renew the password.
 Yes, default categories are translated for display by their slug; custom categories keep the name
 you chose.
 
+**How do I delete my account?**
+Delete it yourself in **Settings → Privacy and data (LGPD) → Delete account**: enter your current
+password and type the confirmation word shown (`DELETE` in English, `EXCLUIR` in Portuguese). Deletion
+is immediate and final: linked data is removed in cascade and all sessions end. Export your data first
+if needed.
+
 ---
 
 ## 13. Troubleshooting
 
-- **Account locked:** wait 15 minutes; the lock expires automatically.
+- **Account locked (`ACCOUNT_LOCKED`):** wait the indicated minutes; the lock is scoped to email +
+  device/IP (5 failures/15 min) and expires automatically. Try another trusted device if needed.
 - **Password expired:** renew it at `/renovar-senha`.
 - **2FA code rejected:** check the device clock and try a recovery code if needed.
 - **Import found no valid transactions:** check that the document contains date, description and
@@ -593,6 +659,24 @@ you chose.
 - **Quotes unavailable:** the screen shows the latest available values and the fallback indicator.
 - **Language did not change:** reload the page; authenticated users have the preference saved in the
   account.
+- **`RATE_LIMITED`:** too many requests in a short period; wait for the time shown in `Retry-After`
+  (minutes remaining) before trying again.
+- **`PAYLOAD_TOO_LARGE`:** import above 2 MB/5,000 rows or classifier text above 32 KB; split the file
+  into smaller batches or shorten the text.
+- **`CAPTCHA_FAILED`:** the anti-bot (Turnstile) token was missing, expired or invalid; reload the
+  page, complete the check and try again.
+- **`CSRF_BLOCKED` / `CSRF_REJECTED`:** the request came from a different origin or a cross-site
+  `Sec-Fetch-Site`; use the official domain and reload the page.
+- **`CONFIRM_REVERSE_POCKET_REQUIRED`:** deleting/changing a received work expense requires confirming
+  the pocket reversal in the app modal.
+
+**Technical notes (administrators/developers):** the public `GET /api/health` check returns only
+`{ "status": "ok" }`; detailed diagnostics live in `GET /api/health/details`
+(`Authorization: Bearer <HEALTHCHECK_TOKEN>` or an authenticated session). The `reset-password`
+route (`POST /api/auth/reset-password`) uses dual rate limiting (IP + email). Recent activity is served by
+`GET /api/account/security-events`. In production, distributed rate limiting requires Upstash Redis
+(fail-closed). Quality: `npm run lint` via `eslint.config.mjs`; CI lives in `.github/workflows/`
+(`ci.yml`, `codeql.yml`) with Dependabot.
 
 ---
 
@@ -716,7 +800,10 @@ Open **Dashboard → Work expenses** (`/dashboard?view=work`).
   badge) to pending expenses whose total does not exceed the available credit.
 - **Export Reimbursement Report (CSV/PDF)** generates an **anonymized** report (no name, email, CPF,
   account or personal identifiers) in the active language, with localized headers, semantic signs
-  and print-safe colors.
+  and print-safe colors. For security, the CSV applies **automatic protection against spreadsheet
+  formulas (CSV Formula Injection / CWE-1236)**: if a description/merchant starts with `=`, `+`, `-`,
+  `@`, tab or line break, the text is prefixed with an apostrophe (`'`) so Excel/Sheets does not execute
+  the formula.
 
 ---
 
@@ -774,6 +861,167 @@ and reports:
 - Minimum contrast is **WCAG AA (≥ 4.5:1)** in light and dark themes; tones such as `emerald-500` are
   not used as text on white (the token uses `emerald-700`/`rose-700`/`blue-700` in light mode and
   `emerald-400`/`rose-400`/`blue-400` in dark mode).
+
+---
+
+## 21. Visual Lab and chart privacy
+
+Open **Intelligence → Visual Lab** (`/laboratorio`). It contains **10 interactive visualizations**
+built with Recharts 2.15 and pure SVG, rendered 100% in your browser, with no telemetry and no
+chart/analytics CDNs. Data reaches the browser only as aggregated, sanitized DTOs (numbers, enums,
+dates, colors and labels without PII): never CPF/CNPJ, account, branch, third-party names,
+`contractRef` or raw descriptions.
+
+> **Educational notice (CVM):** all Visual Lab and wealth gauge content is educational and
+> informational, based exclusively on your sanitized data. It is not investment advice, an offer or
+> consultancy under CVM rules.
+
+### 21.1 Global Privacy Bar
+
+At the top of every financial panel the **Privacy Bar** offers:
+
+- **Stealth Mode** (eye icon) — also toggled by **`Ctrl+Shift+H`** (**`⌘⇧H`** on Mac).
+- **Index Mode (Base 100)** — safe sharing mode.
+- **Export my data** shortcut (opens Settings → Privacy and data/LGPD).
+
+#### Stealth Mode (anti-shoulder surfing)
+
+- Replaces monetary values with **`R$ ••••.••`** (and numbers with **`•••`**) in cards, charts,
+  axes, tooltips, tables and screen-reader summaries — the real value is not present in the DOM,
+  `aria-label` or `title`.
+- Chart proportions, slices, bars, semantic colors and trends remain visible.
+- In **Settings** (`/configuracoes`), the **Stealth Mode auto-protection** switch automatically
+  enables masking when switching tabs (`visibilitychange`), losing window focus (`blur`) or after
+  **3 minutes of inactivity**. The preference is stored locally as a boolean only (no financial
+  data).
+- In the calendar heatmap, Stealth Mode replaces values with **intensity levels 1–5** (Low → High).
+
+#### Index Mode (Base 100)
+
+- Ideal to show a chart to a mentor, spouse or consultant **without revealing salaries, expenses or
+  debts in currency**.
+- Time series are renormalized to **index 100** at the first valid value; compositions become
+  **percentages**; account/merchant labels are replaced by generic ones (`Categoria #1`,
+  `Dívida N1 #1`).
+- Normalization happens **on the server**: the `/api/insights/charts?mode=index` response contains no
+  absolute currency values.
+- SVG/PNG/Print exports receive the watermark **“Visualização Protegida • Base 100 • Sem PII”** and
+  the `privacy.report_exported` event is recorded in the audit log (without financial values,
+  descriptions or PII).
+
+### 21.2 Privacy X-Ray and accessible table
+
+Every chart card includes:
+
+- **Shield icon (Privacy X-Ray):** opens a popover with **Origin** (aggregated sanitized data from
+  the authenticated user; for Selic/CDI indicators, a `live (BCB)` or `local fallback` badge),
+  **Purpose** (educational planning/personal diagnosis), **Excluded data** (CPF/CNPJ, account,
+  branch, contract, third parties, email, raw files), **Processing** (`100% local in browser
+  memory` for simulations or `server isolated by userId` for history) and **Data subject rights
+  (Art. 18)** with shortcuts to Privacy Settings and JSON export.
+- **View data table:** accessible tabular equivalent for every chart (headers and caption),
+  keyboard/screen-reader navigable; the chart summary is exposed in a dynamic `aria-label` (masked
+  in Stealth Mode).
+- **Exports:** **CSV** (cells protected against spreadsheet formulas, `CWE-1236`), **SVG** and
+  **PNG** (sanitized markup, no `<script>`, `<foreignObject>` or `on*` attributes) and
+  **Print/PDF** (with the seal “Relatório sanitizado — sem identificadores pessoais”).
+
+### 21.3 The 10 visualizations
+
+1. **Leak Vortex & “What if I cut it today?”** — bubbles in three severity rings: critical
+   (overdraft interest, revolving, IOF), costly (insurance, subscriptions, non-essential recurring
+   charges) and variable (dining out, mobility/apps, one-off shopping). Click a bubble or use
+   **Keep / 50% / Cut** to simulate, in memory only, monthly savings, annual savings compounded at
+   net CDI and days less in the red.
+2. **Installment Relief Tunnel** — projects 1 to 24 months of card and debt installments as stacked
+   bars + total line. **Relief cliffs** (amber markers) highlight months when installments end and
+   free up cash flow. Click a month/bar to open the side drawer with category, `XX/YY` installment,
+   type and amount (or index/percentage in Index Mode), with no personal data.
+3. **Corporate Float Bridge — Pocket vs. Company** — shows the anatomy between personal expenses,
+   pending/received work expenses and the protected pocket. The card highlights the **Mask Effect**
+   (how much of the negative balance/invoice belongs to the company). **Simulate reimbursements paid
+   today** animates, locally, the move to the pocket and zeroes the mask effect.
+4. **Debt Battle Map: CET × Net CDI** — bubble matrix with CET `% p.m.` on X, balance (or relative
+   index) on Y and income commitment as bubble size; reference lines for net CDI (`CDI × 0.85`) and
+   N1–N4 bands. The **Smart Swap vs. Bad Swap** comparator shows the spread and estimated
+   savings/loss when swapping two selected debts.
+5. **Liquidity Pulse — Calendar Heatmap** — each day of the month shows income (green), expenses
+   (red), neutral transfers (blue) and scheduled future outflows (dashed amber outline). Click a day
+   for details; in Stealth Mode it shows only levels 1–5.
+6. **Morph Lens: Personal × Work × Total** — **Total | Personal Life Only | Work Only** selector
+   synced to the URL (`?scopeView=all|personal|professional`). Switching recalculates indicators and
+   the monthly chart, comparing the **apparent budget** with the **real personal living cost**;
+   months without `MonthlySnapshot` are flagged as gaps, without inventing data.
+7. **Payslip Anatomy Waterfall** — Earnings → Effective Deductions → Biweekly Advance (neutral
+   transfer) → Net at closing, with an informative FGTS side bar (outside the sum) and a semicircular
+   **payroll margin gauge (35% limit)**. Click any block to see the labor legal basis
+   (`labor-law.ts`) in the active language, without registration, CPF, employer or contract.
+8. **3-Phase Wealth Compass** — radial gauge with stages: Phase 1 (stop N1 toxic debt and build a
+   1-month initial reserve), Phase 2 (ideal 3–6 month reserve and attack N2) and Phase 3
+   (diversification/wealth). Shows percentage progress, educational **next mathematical step** and
+   optional comparison with public BCB Selic/CDI, with a `live` or `fallback` badge.
+9. **“What-If” Scenario Simulator** — **100% local in-memory** laboratory (green banner “nothing is
+   sent to the server”): adjust extra monthly debt payment, percentage cut in non-essential
+   recurring expenses and variable expenses, and freeze new card installments. Compares the
+   **Current Trajectory** (dashed red) with the **Optimized Trajectory** (green) using the Avalanche
+   method, showing months saved, interest avoided, freed cash and estimated freedom date.
+   **Reset simulation** clears state immediately; no slider triggers any request.
+10. **Integrity & Accounting Reconciliation Panel** — shows how many invoice payments were
+    reconciled as `TRANSFER`, how many payroll credits were reconciled with the payslip, how many
+    entries are **To review**, months with complete `MonthlySnapshot` vs gaps, 2FA enabled, last
+    sanitized document and locally removed PII counter. It is a data-confidence indicator with no
+    PII.
+
+### 21.4 Session isolation
+
+When signing out, signing out all sessions, deleting the account or resetting financial data, the app
+clears the in-memory browser data cache (SWR) and session cookies, preventing previous financial
+information from remaining visible on shared devices.
+
+---
+
+## 22. Install on mobile (Android & iPhone)
+
+Consultor Financeiro is an **installable PWA**: you can add the app to your Home Screen and open it
+in **full screen (standalone mode)** with the **Finanças** icon, keeping exactly the same backend,
+authentication and security rules (15-day session, 2FA, CSRF, LGPD).
+
+### 22.1 Android (Chrome / Edge)
+
+1. Open `https://myplanejafinance.vercel.app` and sign in.
+2. Open **Settings → Install app**. If the browser offers installation, tap **Install app** and
+   confirm.
+3. Alternatively, use the browser menu **(⋮) → Install app** or **Add to Home screen**.
+4. The **Finanças** icon appears on the Home Screen and opens the app in full screen, starting at
+   `/dashboard` (if you are not signed in, the normal flow redirects to `/login`).
+
+### 22.2 iPhone / iPad (Safari)
+
+1. Open the site in **Safari** and sign in.
+2. Tap **Share** (square with arrow icon).
+3. Choose **Add to Home Screen**.
+4. Tap **Add**. The app opens in full screen with the **Finanças** icon.
+
+The **Install app** card in **Settings** shows these visual steps on iOS and the **App installed on
+this device** status when the app is already running in standalone mode — with no intrusive popups.
+
+### 22.3 LGPD privacy and offline usage
+
+- **Zero financial-data cache:** the PWA Service Worker stores only the `/offline` page and static
+  icons. It **never** caches `/api/*` responses, RSC payloads (`?_rsc=`), authenticated pages
+  (Dashboard, Transactions, Card, Refunds, Evolution, Advisor, Simulator, Import, Settings, Manual),
+  responses with `Set-Cookie` or `Cache-Control: private`/`no-store`, or any request with
+  `Authorization` or a method other than `GET`.
+- **Offline page:** if you lose connectivity while navigating, the app shows a lightweight public
+  page with **“You are offline”** and a **Try again** button — with no balances, transactions or
+  financial data. When you reconnect, sign in to your account as usual.
+- **Clean logout:** when signing out, signing out all sessions or deleting the account, the app sends
+  `CLEAR_ALL_CACHES` to the Service Worker and clears the device's `CacheStorage`, in addition to
+  session cookies and the in-memory cache.
+- **Security preserved:** the PWA uses the same strict CSP with `nonce`/`strict-dynamic`,
+  `manifest-src 'self'`, `worker-src 'self' blob:` and `img-src 'self' data: blob:`. The Service
+  Worker is registered only in production (or with an explicit test flag), without interfering with
+  development.
 
 ---
 

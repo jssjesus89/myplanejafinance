@@ -1,6 +1,19 @@
-import { apiError, clientIpHash, guardRequest, json, readJson, requireApiUser } from "@/lib/api";
+import {
+  apiError,
+  clientIpHash,
+  guardRequest,
+  json,
+  rateLimitError,
+  readJson,
+  requireApiUser,
+} from "@/lib/api";
 import { rateLimit } from "@/lib/auth/rate-limit";
-import { smartParse, smartParseSchema } from "@/lib/import/smart-parse";
+import {
+  SMART_PARSE_MAX_ROWS,
+  SMART_PARSE_MAX_TEXT_LENGTH,
+  smartParse,
+  smartParseSchema,
+} from "@/lib/import/smart-parse";
 import { addAuditLog } from "@/lib/repository";
 import { firstError } from "@/lib/validators";
 
@@ -12,23 +25,39 @@ export const dynamic = "force-dynamic";
  * estruturados. Usa Gemini quando configurado; heurística como fallback.
  */
 export async function POST(request: Request) {
-  const guard = guardRequest(request);
+  const guard = await guardRequest(request);
   if (guard) return guard;
 
   const auth = await requireApiUser();
   if (auth.response) return auth.response;
 
-  const limit = await rateLimit(`smart-parse:${auth.user.id}`, 20, 5 * 60 * 1000);
+  const limit = await rateLimit(`smart-parse:${auth.user.id}`, 20, 15 * 60 * 1000);
   if (!limit.success) {
-    return apiError(
-      "Limite de classificações atingido. Aguarde alguns minutos.",
-      429,
+    const minutes = Math.max(1, Math.ceil(limit.retryAfterSeconds / 60));
+    return rateLimitError(
+      limit,
+      `Limite de classificações atingido. Aguarde ${minutes} minuto(s).`,
       "RATE_LIMITED",
     );
   }
 
   const body = await readJson(request);
   if (!body) return apiError("Corpo da requisição inválido.", 400);
+
+  if (typeof body === "object" && body !== null) {
+    const candidate = body as { text?: unknown; rows?: unknown };
+    if (
+      (typeof candidate.text === "string" &&
+        candidate.text.length > SMART_PARSE_MAX_TEXT_LENGTH) ||
+      (Array.isArray(candidate.rows) && candidate.rows.length > SMART_PARSE_MAX_ROWS)
+    ) {
+      return apiError(
+        "Payload excede o limite permitido para classificação.",
+        413,
+        "PAYLOAD_TOO_LARGE",
+      );
+    }
+  }
 
   const parsed = smartParseSchema.safeParse(body);
   if (!parsed.success) return apiError(firstError(parsed.error), 422, "VALIDATION_ERROR");

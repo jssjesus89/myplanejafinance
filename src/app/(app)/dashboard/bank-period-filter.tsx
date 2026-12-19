@@ -15,33 +15,12 @@ import { Button } from "@/components/ui/button";
 import { Select } from "@/components/ui/input";
 import { DAY_WINDOWS } from "@/lib/finance/periods";
 import { shiftMonth } from "@/lib/finance/history";
-import { monthFullLabelForLocale, monthLongNameForLocale, monthShortLabelForLocale, monthShortNameForLocale, periodLabelForLocale } from "@/lib/i18n";
+import { monthLongNameForLocale, monthShortLabelForLocale, monthShortNameForLocale, periodLabelForLocale } from "@/lib/i18n";
 import { useI18n } from "@/lib/i18n/provider";
 import type { DashboardMonthHistory, SnapshotHealthStatus } from "@/lib/types";
 import { cn, monthKey } from "@/lib/utils";
 
 export type DashboardView = "current" | "card" | "work" | "payslip";
-
-const MONTH_NAMES = [
-  "Janeiro",
-  "Fevereiro",
-  "Março",
-  "Abril",
-  "Maio",
-  "Junho",
-  "Julho",
-  "Agosto",
-  "Setembro",
-  "Outubro",
-  "Novembro",
-  "Dezembro",
-];
-
-const STATUS_LABEL: Record<SnapshotHealthStatus, string> = {
-  SAUDAVEL: "Saudável",
-  ATENCAO: "Atenção",
-  CRITICO: "Crítico",
-};
 
 const STATUS_DOT: Record<SnapshotHealthStatus, string> = {
   SAUDAVEL: "bg-emerald-500",

@@ -1,20 +1,40 @@
-import { apiError, clientIpHash, guardRequest, json, readJson } from "@/lib/api";
-import { rateLimit } from "@/lib/auth/rate-limit";
+import {
+  apiError,
+  clientIpHash,
+  getClientIp,
+  guardRequest,
+  json,
+  rateLimitError,
+  readJson,
+} from "@/lib/api";
+import { rateLimit, resetRateLimit } from "@/lib/auth/rate-limit";
+import { isTurnstileConfigured, verifyTurnstileToken } from "@/lib/auth/turnstile";
 import { resetPasswordWithProof } from "@/lib/auth/reset-password";
 import { firstError, resetPasswordSchema } from "@/lib/validators";
 
+const RESET_IP_LIMIT = 5;
+const RESET_IP_WINDOW_MS = 15 * 60 * 1000;
+const RESET_EMAIL_LIMIT = 5;
+const RESET_EMAIL_WINDOW_MS = 60 * 60 * 1000;
+
+function emailRateLimitKey(email: string) {
+  return `reset-email:${email.trim().toLowerCase()}`;
+}
+
 export async function POST(request: Request) {
-  const guard = guardRequest(request);
+  const guard = await guardRequest(request);
   if (guard) return guard;
 
+  const ip = getClientIp(request);
   const ipHash = clientIpHash(request);
-  const limit = await rateLimit(`reset:${ipHash}`, 5, 15 * 60 * 1000);
-  if (!limit.success) {
-    const minutes = Math.max(1, Math.ceil(limit.retryAfterSeconds / 60));
-    return apiError(`Muitas tentativas. Aguarde ${minutes} minuto(s).`, 429, "RATE_LIMITED", {
-      retryAfter: limit.retryAfterSeconds,
-      minutesRemaining: minutes,
-    });
+  const ipLimit = await rateLimit(`reset:${ipHash}`, RESET_IP_LIMIT, RESET_IP_WINDOW_MS);
+  if (!ipLimit.success) {
+    const minutes = Math.max(1, Math.ceil(ipLimit.retryAfterSeconds / 60));
+    return rateLimitError(
+      ipLimit,
+      `Muitas tentativas. Aguarde ${minutes} minuto(s).`,
+      "RATE_LIMITED",
+    );
   }
 
   const body = await readJson(request);
@@ -23,10 +43,39 @@ export async function POST(request: Request) {
   const parsed = resetPasswordSchema.safeParse(body);
   if (!parsed.success) return apiError(firstError(parsed.error), 422, "VALIDATION_ERROR");
 
+  const email = parsed.data.email.trim().toLowerCase();
+  const emailKey = emailRateLimitKey(email);
+  // Rate limit duplo: além do IP, limita falhas por e-mail normalizado mesmo
+  // com IPs rotativos (força bruta distribuída de TOTP/códigos de recuperação).
+  const emailLimit = await rateLimit(emailKey, RESET_EMAIL_LIMIT, RESET_EMAIL_WINDOW_MS);
+  if (!emailLimit.success) {
+    const minutes = Math.max(1, Math.ceil(emailLimit.retryAfterSeconds / 60));
+    return rateLimitError(
+      emailLimit,
+      `Muitas tentativas para este e-mail. Aguarde ${minutes} minuto(s).`,
+      "RATE_LIMITED",
+    );
+  }
+
+  if (isTurnstileConfigured()) {
+    const captcha = await verifyTurnstileToken(
+      parsed.data.turnstileToken ?? parsed.data.captchaToken,
+      { remoteIp: ip },
+    );
+    if (!captcha.ok) {
+      return apiError(
+        "Verificação anti-bot inválida ou ausente. Tente novamente.",
+        403,
+        "CAPTCHA_FAILED",
+        { requiresCaptcha: true },
+      );
+    }
+  }
+
   try {
     const result = await resetPasswordWithProof({
       method: parsed.data.method,
-      email: parsed.data.email,
+      email,
       code: parsed.data.code,
       password: parsed.data.password,
       ipHash,
@@ -37,6 +86,10 @@ export async function POST(request: Request) {
         ...(result.issues ? { issues: result.issues } : {}),
       });
     }
+
+    // Sucesso zera o contador de falhas por e-mail (o lock por par também é
+    // limpo em updateUserPassword).
+    await resetRateLimit(emailKey);
 
     return json({
       ok: true,

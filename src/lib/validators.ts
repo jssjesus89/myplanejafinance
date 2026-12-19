@@ -14,12 +14,16 @@ const password = z
   .min(10, "A senha deve ter ao menos 10 caracteres.")
   .max(128, "Máximo de 128 caracteres.");
 
+const turnstileToken = z.string().trim().min(1).max(4096).optional();
+
 export const registerSchema = z
   .object({
     firstName: name,
     email,
     password,
     acceptedTerms: z.literal(true, { message: "Aceite os termos e a política de privacidade." }),
+    turnstileToken,
+    captchaToken: turnstileToken,
   })
   .strict();
 
@@ -29,6 +33,8 @@ export const loginSchema = z
     password: z.string().min(1, "Informe a senha.").max(128),
     totp: z.string().regex(/^\d{6}$/).optional(),
     recoveryCode: z.string().trim().min(8).max(24).optional(),
+    turnstileToken,
+    captchaToken: turnstileToken,
   })
   .strict();
 
@@ -38,6 +44,8 @@ export const resetPasswordSchema = z
     email,
     code: z.string().trim().min(6, "Informe o código.").max(24),
     password,
+    turnstileToken,
+    captchaToken: turnstileToken,
   })
   .strict()
   .superRefine((data, ctx) => {
@@ -246,6 +254,13 @@ export const importMetadataSchema = z
       .strict()
       .optional(),
     // Resumo agregado de escopo (apenas contadores/valores numéricos; sem PII).
+    privacy: z
+      .object({
+        /** Contador local de PII removida no navegador antes do envio. */
+        piiRedactedCount: z.number().int().min(0).max(100_000).optional(),
+      })
+      .strict()
+      .optional(),
     scopeSummary: z
       .object({
         personalCount: z.number().int().min(0).max(100_000).optional(),
@@ -454,13 +469,16 @@ export const importContractSchema = z
     }
   });
 
+export const MAX_IMPORT_ROWS = 5000;
+export const MAX_IMPORT_BYTES = 2 * 1024 * 1024;
+
 export const importBatchSchema = z
   .object({
     source: z.enum(["CSV", "OFX", "PDF", "IMAGE"]),
     documentType: importDocumentTypeSchema.optional(),
     metadata: importMetadataSchema.optional(),
     contracts: z.array(importContractSchema).max(20).optional(),
-    rows: z.array(importRowSchema).min(1).max(500),
+    rows: z.array(importRowSchema).min(1).max(MAX_IMPORT_ROWS),
   })
   .strict();
 
@@ -469,6 +487,18 @@ export const merchantRuleSchema = z
     merchantKey: z.string().trim().min(2).max(80),
     categorySlug: z.string().trim().min(2).max(60),
     reimbursable: z.boolean(),
+  })
+  .strict();
+
+export const merchantRuleDeleteSchema = z
+  .object({
+    merchantKey: z.string().trim().min(2).max(80),
+  })
+  .strict();
+
+export const deleteTransactionSchema = z
+  .object({
+    confirmReversePocket: z.boolean().optional(),
   })
   .strict();
 

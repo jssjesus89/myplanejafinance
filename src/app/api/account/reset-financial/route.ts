@@ -3,6 +3,7 @@ import {
   clientIpHash,
   guardRequest,
   json,
+  rateLimitError,
   readJson,
   requireApiUser,
 } from "@/lib/api";
@@ -21,7 +22,7 @@ export const dynamic = "force-dynamic";
  * segurança, categorias, sessões e auditoria.
  */
 export async function POST(request: Request) {
-  const guard = guardRequest(request);
+  const guard = await guardRequest(request);
   if (guard) return guard;
 
   const auth = await requireApiUser();
@@ -29,7 +30,7 @@ export async function POST(request: Request) {
 
   const limit = await rateLimit(`reset-financial:${auth.user.id}`, 5, 60 * 60 * 1000);
   if (!limit.success) {
-    return apiError("Limite de resets atingido. Aguarde uma hora.", 429, "RATE_LIMITED");
+    return rateLimitError(limit, "Limite de resets atingido. Aguarde uma hora.", "RATE_LIMITED");
   }
 
   const body = await readJson(request);

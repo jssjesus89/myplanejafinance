@@ -11,13 +11,24 @@ import { Label } from "@/components/ui/label";
 import { ApiError, postJson } from "@/lib/client";
 import { apiErrorMessage } from "@/lib/i18n";
 import { useI18n } from "@/lib/i18n/provider";
+import { TurnstileWidget } from "@/components/auth/turnstile-widget";
 
 type LoginResponse = {
   redirect?: string;
   message?: string;
 };
 
-export function LoginForm({ isDemo, reset, next }: { isDemo: boolean; reset: boolean; next: string }) {
+export function LoginForm({
+  isDemo,
+  reset,
+  next,
+  turnstileSiteKey = "",
+}: {
+  isDemo: boolean;
+  reset: boolean;
+  next: string;
+  turnstileSiteKey?: string;
+}) {
   const router = useRouter();
   const { t, locale } = useI18n();
   const [email, setEmail] = React.useState("");
@@ -26,9 +37,30 @@ export function LoginForm({ isDemo, reset, next }: { isDemo: boolean; reset: boo
   const [recoveryCode, setRecoveryCode] = React.useState("");
   const [showTotp, setShowTotp] = React.useState(false);
   const [useRecovery, setUseRecovery] = React.useState(false);
+  const [turnstileToken, setTurnstileToken] = React.useState("");
   const [loading, setLoading] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
   const [notice, setNotice] = React.useState<string | null>(null);
+  const handleTurnstileToken = React.useCallback((token: string) => {
+    setTurnstileToken(token);
+  }, []);
+
+  const loginErrorMessage = (err: ApiError) => {
+    const data = err.data as {
+      attemptsRemaining?: number;
+      minutesRemaining?: number;
+    };
+    if (err.code === "ACCOUNT_LOCKED" && typeof data.minutesRemaining === "number") {
+      return t("auth.loginLockedMinutes", { minutes: data.minutesRemaining });
+    }
+    if (err.code === "INVALID_CREDENTIALS" && typeof data.attemptsRemaining === "number") {
+      return t("auth.loginAttemptsRemaining", { count: data.attemptsRemaining });
+    }
+    if (err.code === "RATE_LIMITED" && typeof data.minutesRemaining === "number") {
+      return t("auth.loginRateLimited", { minutes: data.minutesRemaining });
+    }
+    return apiErrorMessage(err.code, locale, err.message);
+  };
 
   const submit = async (event?: React.FormEvent) => {
     event?.preventDefault();
@@ -40,6 +72,7 @@ export function LoginForm({ isDemo, reset, next }: { isDemo: boolean; reset: boo
         email,
         password,
         ...(useRecovery && recoveryCode ? { recoveryCode } : totp ? { totp } : {}),
+        ...(turnstileToken ? { turnstileToken } : {}),
       });
       const target = data.redirect ?? (next.startsWith("/") ? next : "/dashboard");
       setNotice(t("auth.loginSuccess"));
@@ -51,7 +84,7 @@ export function LoginForm({ isDemo, reset, next }: { isDemo: boolean; reset: boo
           setShowTotp(true);
           setError(t("auth.totpRequired"));
         } else {
-          setError(apiErrorMessage(err.code, locale, err.message));
+          setError(loginErrorMessage(err));
         }
       } else {
         setError(t("auth.connectionError"));
@@ -70,12 +103,13 @@ export function LoginForm({ isDemo, reset, next }: { isDemo: boolean; reset: boo
       const data = await postJson<LoginResponse>("/api/auth/login", {
         email: "demo@consultor.finance",
         password: "Demo@12345",
+        ...(turnstileToken ? { turnstileToken } : {}),
       });
       router.replace(data.redirect ?? "/dashboard");
       router.refresh();
     } catch (err) {
       setError(
-        err instanceof ApiError ? apiErrorMessage(err.code, locale, err.message) : t("auth.demoError"),
+        err instanceof ApiError ? loginErrorMessage(err) : t("auth.demoError"),
       );
     } finally {
       setLoading(false);
@@ -198,6 +232,8 @@ export function LoginForm({ isDemo, reset, next }: { isDemo: boolean; reset: boo
             {t("auth.useTotp")}
           </button>
         )}
+
+        <TurnstileWidget siteKey={turnstileSiteKey} onToken={handleTurnstileToken} />
 
         <Button type="submit" className="w-full" size="lg" disabled={loading}>
           {loading ? <Loader2 className="size-4 animate-spin" /> : <ArrowRight className="size-4" />}

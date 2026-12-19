@@ -18,11 +18,16 @@ import {
   ReceiptText,
   Settings,
   ShieldCheck,
+  Sparkles,
   TrendingUp,
   UploadCloud,
   X,
 } from "lucide-react";
 import { Logo } from "@/components/logo";
+import { PrivacyPreferencesProvider } from "@/components/privacy/privacy-provider";
+import { PrivacyShieldBar } from "@/components/privacy/privacy-shield-bar";
+import { clearSwrCache } from "@/lib/swr-cache";
+import { clearPwaCaches } from "@/lib/pwa-cache";
 import { LanguageSwitcher } from "@/components/language-switcher";
 import { ThemeToggle } from "@/components/theme";
 import { Badge } from "@/components/ui/badge";
@@ -54,6 +59,7 @@ const navigation: Array<{
   {
     labelKey: "nav.group.intelligence",
     items: [
+      { href: "/laboratorio", labelKey: "nav.insights", icon: Sparkles },
       { href: "/parecer", labelKey: "nav.advisory", icon: ClipboardList },
       { href: "/evolucao", labelKey: "nav.evolution", icon: CalendarRange },
       { href: "/cambio", labelKey: "nav.exchange", icon: RefreshCw },
@@ -93,6 +99,10 @@ export function AppShell({
     setLoggingOut(true);
     try {
       await fetch("/api/auth/logout", { method: "POST" });
+      // Isolamento de sessão em dispositivos compartilhados: nenhum dado
+      // financeiro anterior permanece no cache SWR/DOM após o logout.
+      clearSwrCache();
+      await clearPwaCaches();
       router.replace("/login");
       router.refresh();
     } finally {
@@ -184,7 +194,8 @@ export function AppShell({
   );
 
   return (
-    <div className="app-shell min-h-screen bg-muted/25">
+    <PrivacyPreferencesProvider>
+      <div className="app-shell min-h-screen bg-muted/25">
       <aside className="app-sidebar fixed inset-y-0 left-0 z-40 hidden w-64 border-r bg-card lg:block">
         {sidebar}
       </aside>
@@ -228,9 +239,11 @@ export function AppShell({
         </header>
 
         <main className="app-main mx-auto w-full max-w-[1400px] px-4 py-6 sm:px-6 lg:px-8 lg:py-8">
+          <PrivacyShieldBar />
           {children}
         </main>
       </div>
-    </div>
+      </div>
+    </PrivacyPreferencesProvider>
   );
 }

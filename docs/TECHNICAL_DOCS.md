@@ -1,7 +1,19 @@
 # Documentação Técnica — Consultor Financeiro
 
+> **Versão:** 1.3 · **Atualizado em:** 18/12/2026 · **Escopo desta revisão:** PWA instalável
+> (Android e iOS) com **zero cache de dados financeiros**: `src/app/manifest.ts`, ícones `any` e
+> `maskable` + `apple-icon.png` gerados localmente (`scripts/generate-pwa-icons.mjs`), `public/sw.js`
+> mínimo com pré-cache apenas de `/offline` + `/icons/*`, headers de `sw.js` em `next.config.mjs`,
+> exclusões no `middleware.ts`, CSP com `manifest-src`/`worker-src`/`img-src`, página offline
+> bilíngue, `<InstallAppCard />` discreto em Configurações e limpeza de `CacheStorage` no logout.
+> Inclui também o hardening das Fases 1 e 2 e o **Laboratório Visual** LGPD by design (DTOs estritos
+> `chart-dtos`, `PrivacyShieldBar`, Modo Discreto/anti-shoulder surfing, Modo Índice Base 100
+> server-side, Raio-X de Privacidade, 10 visualizações em `src/components/charts/studio/`, endpoints
+> `/api/insights/charts` e `/api/insights/export-audit`, exportações seguras CWE-1236/SVG XSS e
+> limpeza de cache SWR no logout).
+
 > Documento vivo. Partes geradas por `scripts/generate-docs.ts` são marcadas com
-> `<!-- BEGIN GENERATED -->
+> `<!-- BEGIN GENERATED -->` e `<!-- END GENERATED -->`; não edite esse bloco manualmente.
 
 <!-- Gerado automaticamente por scripts/generate-docs.ts em 2026-12-18. -->
 
@@ -89,35 +101,99 @@ são processados no navegador e apenas um payload sanitizado chega ao backend.
 | Framework | Next.js 15 (App Router) + React 19 |
 | Linguagem | TypeScript 5.7 estrito |
 | Estilo | Tailwind CSS 3.4 + componentes shadcn-style |
-| Gráficos | Recharts 2.15 |
+| Gráficos | Recharts 2.15 + SVG/React puro (sem CDNs/telemetria; `dynamic()` com skeletons e `prefers-reduced-motion`) |
+| Privacidade visual | `PrivacyShieldBar`, Modo Discreto (máscara/auto-blur), Modo Índice Base 100 server-side, `ChartPrivacyBadge`, DTOs Zod `.strict()` |
+| PWA | `src/app/manifest.ts` nativo (`MetadataRoute.Manifest`), `public/sw.js` sem cache financeiro, ícones PNG opacos `any`/`maskable` + `apple-icon.png`, página `/offline` estática, instalação discreta Android/iOS |
 | Banco | PostgreSQL (Neon/Supabase) + Prisma 6.19 |
-| Autenticação | JWT com `jose`, bcryptjs custo 12, TOTP próprio |
+| Autenticação | JWT com `jose` em cookie `__Host-cf_session`, bcryptjs custo 12, TOTP próprio, Turnstile opcional |
 | Recuperação de senha | Códigos de recuperação (SHA-256) + TOTP, sem provedor de e-mail |
+| Rate limit | Upstash Redis REST **obrigatório em produção** (fail-closed); fallback em memória apenas em dev/test/E2E local |
 | Dados remotos | AwesomeAPI (câmbio), BCB (Selic/CDI), SWR |
-| Parsers | Papaparse, SheetJS (`xlsx`), `pdfjs-dist` espacial, parser OFX próprio, `tesseract.js` (OCR) |
+| Parsers | Papaparse, SheetJS (`xlsx@0.20.3` via tarball oficial `cdn.sheetjs.com`), `pdfjs-dist` espacial com `isEvalSupported: false`, parser OFX próprio, `tesseract.js` 5.1.1 **self-hosted** em `public/ocr/` |
 | IA | Gemini 2.5 Flash (`@google/genai`, opcional via `GEMINI_API_KEY`) |
-| Deploy | Vercel + GitHub Actions |
+| Qualidade | ESLint CLI 9 (flat config `eslint.config.mjs`: TypeScript, React Hooks, Next.js e regras de segurança), Vitest 4, Playwright |
+| Deploy | Vercel + GitHub Actions (`.github/workflows/ci.yml`, `codeql.yml`) + Dependabot (`.github/dependabot.yml`) |
 
 ## 3. Arquitetura
 
 ```text
 Navegador
 ├── Leitura e sanitização local (CSV/OFX/PDF/OCR)
+├── Assets OCR self-hosted (/ocr/worker.min.js, core WASM, por/eng traineddata)
 ├── Parsers por tipo de documento + reconciliação local
 ├── Pré-visualização + selo de privacidade
 └── Envio apenas do payload limpo
-        │ HTTPS + cookie SameSite=Strict
+        │ HTTPS + cookie __Host-cf_session (SameSite=Strict)
         ▼
 Next.js (Vercel)
-├── Middleware de sessão
-├── Route Handlers /api/*
-├── Validação Zod + guardRequest (CSRF)
-├── Repositório (Prisma ou demo em memória)
-└── Integrações externas (AwesomeAPI, BCB)
+├── Middleware de sessão + CSP por nonce (sem CDNs de OCR/PDF)
+├── Route Handlers /api/* (guardRequest async: Origin + Sec-Fetch-Site)
+├── Validação Zod estrita + readJsonLimited (limites de payload)
+├── Rate limit distribuído fail-closed (Upstash Redis) + Turnstile opcional
+├── Repositório (Prisma ou demo em memória) com cofre atômico
+└── Integrações externas (AwesomeAPI, BCB; Turnstile só se configurado)
         │
         ▼
-PostgreSQL (Neon/Supabase)
+PostgreSQL (Neon/Supabase) — Prisma 6.19
 ```
+
+Helpers centrais do hardening:
+
+- `src/lib/env.ts` — `assertProductionSecrets(source)` fail-closed, `getAllowedOrigins(request)`
+  (unifica `APP_URL` e `NEXT_PUBLIC_APP_URL`), `isDemoModeEnabled`, `getUpstashConfig`,
+  `getTurnstileSiteKey/SecretKey`, `getHealthcheckToken`.
+- `src/lib/auth/cookies.ts` — nome/atributos do cookie (`__Host-cf_session` em HTTPS/produção,
+  `cf_session` em HTTP local/E2E), limpeza dupla em logout/logout-all/exclusão de conta.
+- `src/lib/auth/turnstile.ts` — verificação server-side opcional (`siteverify`, timeout 5 s).
+- `src/lib/security/audit.ts` e `src/lib/security/events.ts` — auditoria com throttle anti-flood e
+  projeção pública dos eventos de segurança (sem IP bruto/PII).
+- `src/lib/markdown.ts` — `safeMarkdownUrl` / `isExternalMarkdownUrl` para o `/manual`.
+- `src/lib/import/ocr.ts` — `OCR_ASSET_BASE = "/ocr"` e paths locais de worker/core/lang.
+- `GET /api/account/security-events` e cartão **Atividade recente de segurança** em `/configuracoes`.
+- **Laboratório Visual (Fases 1 e 2 de visualização):**
+  - `src/lib/finance/chart-dtos.ts` — projeção pura + schemas Zod `.strict()` (impede
+    over-serialization/PII no RSC Flight payload), sanitização de rótulos e `findSensitiveKeysDeep`.
+  - `src/lib/finance/normalize-index.ts` — Base 100 (primeiro valor válido), percentuais/composições,
+    tratamento de zero, negativos, `NaN`/`Infinity`/`-0` e preservação de lacunas `null`.
+  - `src/lib/finance/scenario-engine.ts` — amortização Price, Avalanche, projeção de parcelas
+    (penhascos de alívio), cortes de vazamentos e consistência `Pessoal + Profissional = Total`.
+  - `src/lib/finance/export-safe.ts` — sanitização CSV (`CWE-1236`), remoção de `<script>`/
+    `<foreignObject>`/atributos `on*`/`javascript:` em SVG, nomes de arquivo e selos/watermark.
+  - `src/lib/insights-service.ts` + `src/lib/finance/insights-query.ts` — orquestração server-side
+    escopada por `userId` (nunca aceita `userId` na query) e query params estritos.
+  - `src/lib/swr-cache.ts` — `clearSwrCache()` (`mutate(() => true, undefined, { revalidate: false })`)
+    chamado em logout, logout-all, exclusão de conta e reset financeiro.
+  - `src/components/privacy/` — `PrivacyPreferencesProvider` (atalho `Ctrl/Cmd+Shift+H`, auto-blur em
+    `visibilitychange`/`blur`/inatividade 3 min, persistência local apenas de booleanos), 
+    `PrivacyShieldBar`, `PrivacyAutoBlurPreference`, `PrivateMoney`/`PrivacyTemplate`/`PrivacyDeltaText`.
+  - `src/components/charts/studio/` — `ChartCard` (tabela acessível + exportações CSV/SVG/PNG/Print),
+    `ChartPrivacyBadge` (Raio-X LGPD), `useStudioFormat`, `export-utils` e as 10 visualizações.
+  - `src/app/(app)/laboratorio/` — rota `/laboratorio` com os 10 componentes em `dynamic(..., { ssr: false })`
+    e skeletons `aria-busy`; `GET /api/insights/charts` e `POST /api/insights/export-audit`.
+- **PWA instalável (Android + iOS, zero cache financeiro):**
+  - `src/app/manifest.ts` — `MetadataRoute.Manifest` nativo (`/manifest.webmanifest`): `name`
+    "Consultor Financeiro", `short_name` "Finanças", `start_url: "/dashboard"`, `scope: "/"`,
+    `display: "standalone"`, `orientation: "portrait-primary"`, `background_color: "#f8fafc"`
+    (`--background` claro), `theme_color: "#0b836b"` (`--primary` claro) e 4 ícones com `purpose`
+    separado (`any` 192/512 e `maskable` 192/512).
+  - `scripts/generate-pwa-icons.mjs` (`npm run pwa:icons`) — gera localmente PNGs opacos RGB
+    quadrados (`public/icons/icon-192.png`, `icon-512.png`, `icon-192-maskable.png`,
+    `icon-512-maskable.png` e `src/app/apple-icon.png` 180×180); nas variantes maskable o símbolo
+    fica centralizado dentro da zona segura circular de 80% de diâmetro (40% de raio).
+  - `src/app/layout.tsx` — `viewport` com `themeColor` claro/escuro via `media` e
+    `viewportFit: "cover"`, safe areas CSS `env(safe-area-inset-top/bottom)` em `.app-header`,
+    `.app-sidebar` e `.app-main`; `metadata.appleWebApp` (`capable`, `title: "Finanças"`,
+    `statusBarStyle: "default"`), `formatDetection: { telephone: false }`, `icons.apple` e
+    `<PwaRegister />`.
+  - `src/components/pwa/install-app-card.tsx` — `<InstallAppCard />` em `/configuracoes`, sem popups
+    intrusivos: status instalado (`display-mode: standalone`/`navigator.standalone`), botão
+    **Instalar app** via `beforeinstallprompt` (Android/Chrome/Edge) e passo a passo visual no iOS
+    Safari (**Compartilhar → Adicionar à Tela de Início → Adicionar**).
+  - `src/app/offline/page.tsx` (`force-static`, sem banco/dados financeiros) e `offline-content.tsx`
+    — mensagem localizada pelo cookie `cf_locale` (fallback `pt-BR`), botão **Tentar novamente**
+    (`window.location.reload()`), selo de privacidade LGPD.
+  - `src/lib/pwa-cache.ts` — `clearPwaCaches()` envia `{ type: "CLEAR_ALL_CACHES" }` ao Service Worker
+    ativo e limpa o `CacheStorage` em logout, logout-all e exclusão de conta.
 
 ### Estrutura de diretórios
 
@@ -126,21 +202,47 @@ src/
   app/
     (auth)/            login, cadastro, recuperação, renovação
     (app)/             dashboard, transações, importar, parecer, reembolsos,
-                       câmbio, investimentos, simulador, configurações, manual
-    api/               route handlers
+                       câmbio, investimentos, simulador, configurações, manual,
+                       laboratorio (Laboratório Visual)
+    api/               route handlers (inclui insights/charts e insights/export-audit)
+    manifest.ts        Web App Manifest nativo (/manifest.webmanifest)
+    apple-icon.png     ícone iOS 180×180 (convenção App Router)
+    offline/           página pública offline estática
   components/
     ui/                primitivos shadcn-style
-    charts/            gráficos Recharts
+    charts/            gráficos Recharts + charts/studio/ (10 visualizações e ChartCard)
+    privacy/           PrivacyPreferencesProvider, PrivacyShieldBar e textos mascarados
+    pwa/               PwaRegister e InstallAppCard
   lib/
-    auth/              sessão, senha, tokens, TOTP, rate limit, e-mail
-    finance/           motor financeiro e classificador de dívidas
-    import/            parsers client-side, OCR e reconciliação
+    auth/              cookies, sessão, senha, TOTP, rate limit, Turnstile, e-mail (legado)
+    security/          auditoria com throttle e eventos públicos de segurança
+    finance/           motor financeiro, classificador de dívidas, chart-dtos,
+                       normalize-index, scenario-engine, export-safe, insights-query
+    import/            parsers client-side, OCR self-hosted e reconciliação
+    insights-service.ts orquestração server-side do Laboratório Visual
+    swr-cache.ts       limpeza de cache SWR em logout/reset/troca de conta
+    pwa-cache.ts       limpeza do CacheStorage + CLEAR_ALL_CACHES no logout
+    markdown.ts        sanitização de URLs para o manual
     repository.ts      camada de dados (Prisma + demo)
 prisma/
   schema.prisma
   seed.ts
+  migrations/          migrações idempotentes (inclui 20261222000000_login_failure_lock)
+public/
+  sw.js                Service Worker mínimo (zero cache de dados financeiros)
+  icons/               icon-192/512.png (any) + icon-192/512-maskable.png
+  ocr/                 worker WASM + modelos treinados self-hosted (manifest.json com SHA-256)
+.github/
+  workflows/ci.yml     typecheck, lint, unit-tests, build, security-audit, e2e
+  workflows/codeql.yml análise estática JavaScript/TypeScript
+  dependabot.yml       atualizações semanais (npm + github-actions)
 docs/
+  ci/                  cópias de referência dos workflows/Dependabot
 scripts/
+  vendor-ocr.mjs       vendoriza/verifica assets OCR (SHA-256)
+  generate-pwa-icons.mjs gera ícones PWA locais (Playwright/SVG)
+  generate-docs.ts     Apêndice A / REFERENCE.md
+  generate-pdf.mjs     PDFs oficiais (Playwright)
 ```
 
 ## 4. Modelo de dados
@@ -149,8 +251,13 @@ scripts/
 
 - **User** — credenciais, 2FA, versão de sessão. O campo `emailVerified` é mantido por
   compatibilidade, mas não bloqueia o acesso.
-- **EmailToken** — token + OTP legado, mantido para compatibilidade; não participa mais da
-  recuperação de senha.
+- **LoginFailureLock** — lockout por par `(email normalizado, ipHash)` com `failedAttempts`,
+  `lockedUntil` e `lastFailedAt` (`@@unique([email, ipHash])`, índice `(email, lastFailedAt)`).
+  O IP bruto nunca é persistido — apenas o hash SHA-256 com sal. Migração idempotente
+  `20261222000000_login_failure_lock`.
+- **EmailToken** — **DEPRECIADO/INATIVO**: token + OTP legado, mantido apenas por compatibilidade de
+  migrations. Nenhuma rota pública de recuperação ou reset de senha depende dele (o fluxo usa
+  `RecoveryCode` + TOTP).
 - **RecoveryCode** — 10 códigos de uso único gerados no cadastro. Apenas o hash SHA-256 com escopo
   do usuário é persistido; `usedAt` marca o consumo atômico.
 - **PasswordHistory** — hashes das últimas senhas.
@@ -188,12 +295,18 @@ scripts/
   contrato de consignado) alimentam o classificador N1–N4 e a transição de contratos antigos
   (encerrados/refinanciados) para o contrato ativo.
 - **RecurringExpense** — despesas recorrentes com nível de alerta.
-- **RefundPocket** — cofre blindado de reembolsos; o crédito é revertido atomicamente em
-  `prisma.$transaction` (`max(0, saldo - valor)`) quando uma despesa `PROFESSIONAL` `RECEIVED` volta a
-  ser `PERSONAL` (individual ou em lote), sempre com `confirmReversePocket: true`.
+- **RefundPocket** — cofre blindado de reembolsos. Todas as mutações são atômicas em
+  `prisma.$transaction` com lock de linha (`SELECT ... FOR UPDATE`) e `updateMany` condicional:
+  crédito apenas em `PENDING → RECEIVED` (`count === 1`), estorno apenas em `RECEIVED → PERSONAL`/status
+  não recebido (`count === 1`) e em `DELETE` de despesa `PROFESSIONAL RECEIVED` com
+  `confirmReversePocket: true`. O saldo é atualizado por SQL atômico
+  (`balance = balance + delta` / `GREATEST(0, balance - delta)`), nunca por leitura-e-escrita no cliente.
 - **MerchantRule** — aprendizado de categoria e escopo por comerciante (`reimbursable: true` para
   `PROFESSIONAL` e override explícito `reimbursable: false` para `PERSONAL`, impedindo que a heurística
-  volte a marcar como profissional um estabelecimento definido como pessoal).
+  volte a marcar como profissional um estabelecimento definido como pessoal). A regra é isolada por
+  tipo: regra de categoria `INCOME` só se aplica a `INCOME`; regra de saída (`EXPENSE`/`REFUND`) só se
+  aplica a saídas. O autoaprendizado de importação grava regras apenas para `EXPENSE`; a memorização
+  explícita do usuário pode criar regra `INCOME`.
 - **ImportBatch** — auditoria de importações com `documentType` e `metadata` (JSONB agregado, incluindo
   `scopeSummary` estrito com apenas contadores/valores numéricos: `personalCount`, `professionalCount`,
   `personalExpenseTotal`, `professionalExpenseTotal`, `professionalIncomeTotal`).
@@ -205,7 +318,9 @@ scripts/
 - **MonthlySnapshot** — consolidado mensal (`YYYY-MM`) com receitas, despesas, fluxo, poupança,
   dívida, investimentos, patrimônio e meses de reserva; saldos históricos são `null` quando não há
   snapshot, nunca inventados.
-- **AuditLog** — eventos sensíveis com IP em hash.
+- **AuditLog** — eventos sensíveis com IP em hash e metadados não sensíveis (nunca descrição,
+  estabelecimento, corpo de requisição ou PII). Alimenta `GET /api/account/security-events` e o cartão
+  **Atividade recente de segurança**.
 
 ### Importação multi-documentos
 
@@ -251,14 +366,19 @@ create policy "own debts" on "Debt"
 
 ### Cadastro
 
-1. Validação Zod (nome, e-mail, senha forte, aceite dos termos).
-2. Hash bcrypt custo 12.
-3. Criação do usuário já verificada (a verificação por e-mail foi removida para eliminar custos).
-4. Provisionamento das categorias, conta e dívida iniciais.
-5. Geração de **10 códigos de recuperação** de uso único (`XXXXX-XXXXX`); somente os hashes SHA-256
+1. `guardRequest` (CSRF) + rate limit por IP (**5 tentativas / 60 min**; excedente → `429 RATE_LIMITED`
+   com `Retry-After`).
+2. Validação Zod `.strict()` (nome, e-mail, senha forte, aceite dos termos, `turnstileToken` opcional).
+3. Se Turnstile estiver configurado (`NEXT_PUBLIC_TURNSTILE_SITE_KEY` + `TURNSTILE_SECRET_KEY`),
+   verifica o token server-side; ausente/inválido → `403 CAPTCHA_FAILED`.
+4. Hash bcrypt custo 12.
+5. Criação do usuário já verificada (a verificação por e-mail foi removida para eliminar custos).
+6. Provisionamento das categorias, conta e dívida iniciais.
+7. Geração de **10 códigos de recuperação** de uso único (`XXXXX-XXXXX`); somente os hashes SHA-256
    são gravados em `RecoveryCode`.
-6. Sessão criada na hora. Antes de liberar o dashboard, a UI exibe um modal obrigatório com os 10
-   códigos, botões **Copiar todos** / **Baixar .txt** e o checkbox de confirmação.
+8. Sessão criada na hora com o cookie do ambiente (`__Host-cf_session` em produção HTTPS). Antes de
+   liberar o dashboard, a UI exibe um modal obrigatório com os 10 códigos, botões **Copiar todos** /
+   **Baixar .txt** e o checkbox de confirmação.
 
 ### Verificação de e-mail
 
@@ -268,24 +388,35 @@ create policy "own debts" on "Debt"
 
 ### Login
 
-1. Rate limit por e-mail + IP (5 tentativas).
-2. **Bloqueio temporário (UTC):** após 5 falhas, `lockedUntil = Date.now() + 15 min`. Enquanto o
-   bloqueio está ativo, a API responde `429 ACCOUNT_LOCKED` **sem** validar a senha, **sem** somar
-   novas falhas e **sem** estender a janela. Os minutos restantes são calculados com
-   `Math.ceil((lockedUntil - now) / 60000)`.
-3. **Expiração automática:** na primeira tentativa após `now >= lockedUntil`, o contador
-   (`failedLoginAttempts`) é zerado e `lockedUntil` é limpo antes da validação da senha.
-4. Verificação bcrypt.
-5. Se 2FA ativo, exige TOTP válido **ou** um código de recuperação não utilizado.
-6. Emite JWT HS256 com `sub`, `sv` (sessionVersion) e `jti`.
-7. Cookie `cf_session`: `HttpOnly`, `Secure` em produção, `SameSite=Strict`, `maxAge` 15 dias.
-8. Em caso de sucesso (login ou redefinição de senha), o contador de falhas e o bloqueio são
-   zerados.
+1. Rate limits por IP (**20 / 15 min**) e por e-mail (**10 / 15 min**), com `429 RATE_LIMITED` +
+   `Retry-After`.
+2. **Lockout escopado a `(emailNormalizado, ipHash)`** persistido em `LoginFailureLock` (paridade no
+   `demo-store`): após **5 falhas em 15 min** do mesmo par, a API responde `429 ACCOUNT_LOCKED` com
+   `Retry-After` e `minutesRemaining` exatos, **sem** validar bcrypt, **sem** somar novas falhas e
+   **sem** estender a janela. Falhas de outro IP não bloqueiam o dono legítimo (mitiga account lockout
+   DoS). A expiração é automática (`lockedUntil <= now` zera o contador na próxima tentativa).
+3. **Freio secundário distribuído por conta:** após **15 falhas globais em 60 min** (somando pares de
+   IPs distintos), se Turnstile estiver configurado o login passa a exigi-lo; caso contrário aplica
+   backoff curto de **5 min** (`429 ACCOUNT_LOCKED`) e audita `security.login_global_throttle`. A janela
+   expira sozinha e nunca é estendida por novas tentativas durante o bloqueio.
+4. **Turnstile opcional:** exigido em `register` e `reset-password` quando configurado, e em `login`
+   após 2 falhas do par `(email, ipHash)` ou 15 falhas globais. Ausente/inválido → `403 CAPTCHA_FAILED`.
+   Sem as chaves (dev local / E2E) o controle degrada graciosamente sem bloquear.
+5. Verificação bcrypt (com hash dummy para equalização de tempo quando o e-mail não existe).
+6. Se 2FA ativo, exige TOTP válido **ou** um código de recuperação não utilizado.
+7. Emite JWT HS256 com `sub`, `sv` (sessionVersion) e `jti`.
+8. Cookie de sessão: em produção HTTPS `__Host-cf_session` (`HttpOnly`, `Secure`, `SameSite=Strict`,
+   `Path=/`, **sem `Domain`**, `maxAge` 15 dias); em dev/E2E local HTTP mantém `cf_session` sem
+   `Secure`. O cookie legado `cf_session` é ignorado como credencial em produção e limpo no login.
+9. Sucesso limpa todos os pares do e-mail (`LoginFailureLock`), o contador legado do usuário e o freio
+   global; a resposta inclui `attemptsRemaining` nas falhas (4, 3, 2, 1) e `minutesRemaining` no
+   bloqueio, refletidos dinamicamente na UI (`auth.loginAttemptsRemaining`,
+   `auth.loginLockedMinutes`, `auth.loginRateLimited`).
 
-O endpoint de login aceita `totp` (6 dígitos) ou `recoveryCode`. Códigos de recuperação são
-normalizados, comparados por SHA-256 com escopo do usuário e consumidos de forma atômica
-(`usedAt`), impedindo reutilização. A UI de `/login` exibe a mensagem dinâmica devolvida pela API e
-limpa alertas antigos ao reenviar o formulário.
+O endpoint de login aceita `totp` (6 dígitos), `recoveryCode`, `turnstileToken` (ou alias
+`captchaToken`). Códigos de recuperação são normalizados, comparados por SHA-256 com escopo do usuário
+e consumidos de forma atômica (`usedAt`), impedindo reutilização. A UI de `/login` exibe a mensagem
+dinâmica localizada e limpa alertas antigos ao reenviar o formulário.
 
 ### Recuperação de senha sem e-mail
 
@@ -296,8 +427,14 @@ abas:
 2. **App autenticador (2FA)** — e-mail + código TOTP de 6 dígitos + nova senha. Disponível apenas
    quando `twoFactorEnabled === true`.
 
-O endpoint `POST /api/auth/reset-password` aplica `guardRequest` (CSRF), `Zod.strict()` e rate
-limit de **5 tentativas / 15 min** por IP (com auto-reset da janela). Regras:
+O endpoint `POST /api/auth/reset-password` aplica `guardRequest` (CSRF), `Zod.strict()`, Turnstile
+quando configurado e **rate limit duplo**:
+- **por IP:** 5 tentativas / 15 min;
+- **por e-mail normalizado:** 5 falhas / 60 min (bloqueia força bruta distribuída de TOTP/códigos com
+  IPs rotativos).
+
+Excedente → `429 RATE_LIMITED` com `Retry-After`. Após redefinição bem-sucedida o contador por e-mail é
+zerado via `resetRateLimit` (`DEL` no Redis / remoção do bucket em memória). Regras:
 
 - `recovery_code`: localiza `usedAt: null` pelo hash SHA-256, valida a prova e marca `usedAt`
   atomicamente (`updateMany` com `usedAt: null`), garantindo uso único mesmo em requisições
@@ -335,49 +472,76 @@ limit de **5 tentativas / 15 min** por IP (com auto-reset da janela). Regras:
 
 ### Sessões e privacidade (LGPD)
 
+- `POST /api/auth/logout`, `POST /api/auth/logout-all` e `DELETE /api/account` usam
+  `clearSessionCookie()`, que em produção limpa **`__Host-cf_session` e o legado `cf_session`**
+  (`Max-Age=0`, mesmos atributos `HttpOnly`/`Secure`/`SameSite=Strict`/`Path=/`).
 - `POST /api/auth/logout-all` incrementa `sessionVersion`, invalidando todos os JWTs emitidos.
-- `GET /api/account` exporta todos os dados do usuário em JSON (`Content-Disposition: attachment`).
-- `DELETE /api/account` exige senha + confirmação literal `EXCLUIR` e remove a conta em cascata.
-- O evento `privacy.account_deleted` é auditado antes da exclusão.
+- `GET /api/account` exporta todos os dados do usuário em JSON (`Content-Disposition: attachment`) e
+  audita `privacy.account_exported` com IP em hash.
+- `DELETE /api/account` exige senha + confirmação literal `EXCLUIR`/`DELETE` e remove a conta em
+  cascata; o evento `privacy.account_deleted` é auditado antes da exclusão.
+- `GET /api/account/security-events` (`requireApiUser`) retorna os últimos 30 eventos de segurança do
+  próprio usuário (`action`, `createdAt`, `success`, `status`, `fromDifferentIp` booleano) — nunca IP
+  bruto, hash, metadata ou PII. Alimenta o cartão **Atividade recente de segurança** em
+  `/configuracoes`; o Dashboard exibe banner dispensável quando há `auth.login_failed` entre o login
+  anterior e o atual (`hasRecentLoginFailuresBeforeCurrent`).
 
 ## 6. Segurança
 
-### Cabeçalhos
+### Cabeçalhos e CSP
 
-Configurados em `next.config.mjs` e `src/middleware.ts`:
+Configurados em `next.config.mjs` e `src/middleware.ts` (`buildCsp`, exportado e testável):
 
-- `Content-Security-Policy` gerada por requisição com `nonce` e `strict-dynamic`; o middleware
-  injeta o nonce no header da requisição para o Next propagar aos scripts inline.
+- `Content-Security-Policy` gerada por requisição com `nonce`, `strict-dynamic` e
+  `'wasm-unsafe-eval'` (exigido para compilar o núcleo WASM do OCR self-hosted sem habilitar `eval` de
+  JavaScript); o middleware injeta o nonce no header da requisição para o Next propagar aos scripts
+  inline.
+- **Sem CDNs de OCR/PDF**: `default-src 'self'`, `img-src 'self' data: blob:`,
+  `worker-src 'self' blob:`, `script-src` com `'wasm-unsafe-eval'`, `connect-src 'self'` (acrescido apenas de `ws:`/`wss:` em dev e de
+  `https://challenges.cloudflare.com` quando Turnstile estiver configurado). `frame-src 'self'`
+  recebe a origem do Turnstile somente quando ativo; `script-src` idem.
 - `Strict-Transport-Security` com `preload`.
 - `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`.
 - `Referrer-Policy`, `Permissions-Policy`, `Cross-Origin-Opener-Policy`,
   `Cross-Origin-Resource-Policy` e `X-Permitted-Cross-Domain-Policies`.
-- `Cache-Control: no-store` em `/api/*`.
+- `Cache-Control: no-store` em `/api/*` (inclusive `/api/health`).
 
 ### CSRF
 
-- `SameSite=Strict` no cookie de sessão.
-- `guardRequest` valida `Origin` contra a origem da requisição e `APP_URL` em todo método mutante.
-- Requisições sem `Origin` são rejeitadas.
+- `SameSite=Strict` no cookie de sessão (`__Host-cf_session` em produção).
+- `guardRequest` (async) valida em todo método mutante:
+  - `Origin` obrigatório e normalizado contra `getAllowedOrigins(request)`, que unifica
+    `APP_URL`, `NEXT_PUBLIC_APP_URL` e a origem da própria requisição (incluindo
+    `x-forwarded-host/proto`); ausente/divergente → `403 CSRF_BLOCKED`;
+  - `Sec-Fetch-Site`, quando presente, só aceita `same-origin` ou `none`; `cross-site` e `same-site`
+    → `403 CSRF_REJECTED`.
+- Bloqueios registram `security.csrf_rejected` no `AuditLog` (`code`, `method`, `path`, IP em hash;
+  throttle de 1/min por chave em produção, sempre em `NODE_ENV=test`).
+- Erros de CSRF são bilíngues (`errors.CSRF_BLOCKED`, `errors.CSRF_REJECTED`).
 
-### XSS
+### XSS e Markdown
 
 - React escapa conteúdo por padrão.
-- Markdown do manual é renderizado com `react-markdown` (sem `dangerouslySetInnerHTML`).
-- Nenhum HTML arbitrário do usuário é injetado.
+- `/manual` renderiza `react-markdown` com **`skipHtml`**, sem `rehype-raw` e com `urlTransform`
+  restritivo (`safeMarkdownUrl` em `src/lib/markdown.ts`) permitindo apenas `http:`, `https:`,
+  `mailto:`, caminhos relativos seguros (`/...`, exceto `//`) e âncoras (`#`); bloqueia
+  `javascript:`, `data:`, `vbscript:`, caracteres de controle e URLs protocol-relative.
+- Links externos recebem `target="_blank"` + `rel="noopener noreferrer"`.
 
 ### IDOR
 
-- `requireApiUser` resolve o usuário a partir da sessão.
+- `requireApiUser` resolve o usuário a partir da sessão e registra `authz.denied` (throttled).
 - Repositório sempre filtra por `userId`.
 - Atualizações e exclusões usam `where: { id, userId }`.
+- `GET /api/account/security-events` ignora qualquer parâmetro de usuário e retorna somente o
+  `userId` da sessão.
 
 ### Senhas
 
 - bcrypt custo 12.
 - Requisitos: 10+ caracteres, maiúscula, minúscula, número e símbolo.
 - Histórico das 3 últimas.
-- Rate limit e bloqueio temporário.
+- Rate limits (IP + e-mail), lockout por par `(email, ipHash)`, freio global e Turnstile opcional.
 
 ### Criptografia
 
@@ -385,19 +549,195 @@ Configurados em `next.config.mjs` e `src/middleware.ts`:
 - Chave em `ENCRYPTION_KEY` (base64 de 32 bytes).
 - IV aleatório por operação; tag de autenticação verificada.
 
+### `DEMO_MODE` fail-closed
+
+`assertProductionSecrets(source)` roda no boot (`src/instrumentation.ts`) e é testável por injeção de
+ambiente:
+
+- Em `VERCEL_ENV === "production"` lança erro para: `DEMO_MODE=true`,
+  `ALLOW_LOCAL_DEMO_MODE=true`, `E2E_DISABLE_RATE_LIMIT=true`, ausência de
+  `AUTH_SECRET`/`ENCRYPTION_KEY`/`DATABASE_URL`/`UPSTASH_REDIS_REST_URL`/`UPSTASH_REDIS_REST_TOKEN`,
+  URL pública (`APP_URL`/`NEXT_PUBLIC_APP_URL`) ausente, inválida ou não-HTTPS.
+- Em `NODE_ENV === "production"` local (build/E2E na porta 3100) exige
+  `ALLOW_LOCAL_DEMO_MODE=true` para `DEMO_MODE=true` — allowlist **nunca** aceita com
+  `VERCEL_ENV=production`.
+- Em `development`/`test` o modo demo continua permitido.
+
+### Rate limit distribuído e Turnstile
+
+- `src/lib/auth/rate-limit.ts` usa Upstash Redis REST (`/eval` com script Lua atômico `INCR`+`PEXPIRE`)
+  quando `UPSTASH_REDIS_REST_URL`/`TOKEN` estão configurados.
+- Em produção (`VERCEL_ENV=production`, ou `NODE_ENV=production` sem bypass local), Redis ausente ou
+  falha de rede/HTTP resulta em **fail-closed** (`success: false`, backend `"unavailable"`,
+  `Retry-After`), com log JSON estruturado. O fallback em memória fica restrito a dev/test/E2E local
+  (`E2E_DISABLE_RATE_LIMIT=true` é proibido em produção).
+- Cobertura: login (IP/e-mail), register (5/60 min por IP), reset-password (IP 5/15 min + e-mail
+  5/60 min), smart-parse (20/15 min por usuário), reconcile (10/15 min por usuário), import
+  (10/5 min), reset-financial (5/h), recovery-codes (5/15 min).
+- Turnstile opcional: verificação server-side via `https://challenges.cloudflare.com/turnstile/v0/siteverify`
+  (timeout 5 s); sem chaves configuradas degrada graciosamente.
+
+### Limites de payload e anti-ReDoS
+
+- `readJsonLimited(request, maxBytes)` verifica `Content-Length` e o tamanho real em bytes do corpo,
+  retornando `413 PAYLOAD_TOO_LARGE`.
+- `POST /api/import`: `MAX_IMPORT_BYTES = 2 * 1024 * 1024` (2 MB) e `MAX_IMPORT_ROWS = 5000`;
+  acima de 5000 linhas → `400 PAYLOAD_TOO_LARGE`.
+- `POST /api/import/smart-parse`: `SMART_PARSE_MAX_TEXT_LENGTH = 32768` (32 KB) e
+  `SMART_PARSE_MAX_ROWS = 500`; excedente → `413 PAYLOAD_TOO_LARGE`.
+- `PATCH /api/transactions/bulk-category` e `bulk-scope`: `transactionIds` com `.min(1).max(500)` em
+  Zod `.strict()`.
+- `src/lib/sanitizer.ts`: teto `MAX_SANITIZE_INPUT_LENGTH = 500_000` antes de qualquer regex; regra de
+  telefone com `(?<!\d)` e substituição em passada única (sem backtracking quadrático em sequências
+  numéricas longas). Testes cobrem strings adversariais de 50 KB em < 200 ms.
+
+### `RefundPocket` atômico e exclusão
+
+- Mutações usam `prisma.$transaction` com `SELECT ... FOR UPDATE` no lançamento (e em lote com
+  `ORDER BY ... FOR UPDATE`), `updateMany` condicional pelo estado de origem e débito/crédito apenas
+  quando `count === 1`:
+  - crédito somente em `PENDING → RECEIVED`;
+  - estorno somente em `RECEIVED → PERSONAL`/status não recebido (individual ou lote);
+  - saldo via SQL atômico (`balance = balance + delta` ou `GREATEST(0, balance - delta)`).
+- `DELETE /api/transactions/[id]` de `EXPENSE` `PROFESSIONAL` `RECEIVED` exige
+  `confirmReversePocket=true` (query string e/ou body JSON validado por `deleteTransactionSchema`
+  `.strict()`): sem confirmação → `409 CONFIRM_REVERSE_POCKET_REQUIRED` sem excluir nem tocar no
+  cofre; com confirmação, `deleteMany` condicional e estorno somente se `deleted.count === 1`.
+  `AuditLog` `transaction.delete` recebe `{ id, reversedPocketAmount }` (sem descrição/PII) e
+  `revalidateFinancialPaths()` é chamado.
+- UI de `/transacoes` usa modal acessível (`delete-tx-dialog`, `delete-tx-reverse-warning`,
+  `delete-tx-cancel`, `delete-tx-confirm`) com aviso e confirmação explícita; os painéis de trabalho e
+  reembolsos sincronizam o saldo retornado pelo `PATCH`, sem segundo ajuste via `/api/refunds`.
+
+### CSV Formula Injection (`CWE-1236`)
+
+`buildReimbursementCsv` sanitiza toda célula de texto antes das aspas CSV: se o valor (ou o valor após
+whitespace/NBSP inicial) começar com `=`, `+`, `-`, `@`, `\t` ou `\r`, prefixa `'` (apóstrofo simples).
+Colunas numéricas/formatadas como número e cabeçalhos/rodapé bilíngues permanecem inalterados.
+
+### Dependências client-side e OCR self-hosted
+
+- **SheetJS:** `xlsx@0.20.3` instalado do tarball oficial `https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz`
+  (fora do registro npm vulnerável). Leituras multi-aba `.xlsx/.xls/.xlsm/.xlsb/.ods`, datas seriais e
+  valores negativos permanecem cobertas por testes.
+- **`pdfjs-dist`:** `getDocument({ data, isEvalSupported: false })` em `parse.ts` e `ocr.ts`; worker
+  local do bundle (nunca CDN).
+- **`tesseract.js` self-hosted:** `scripts/vendor-ocr.mjs` copia/baixa com SHA-256 fixado para
+  `public/ocr/` (`worker.min.js`, `tesseract-core-simd-lstm.wasm[.js]`, `por.traineddata.gz`,
+  `eng.traineddata.gz`, `manifest.json`). `ocr.ts` usa exclusivamente `OCR_ASSET_BASE = "/ocr"` com
+  `workerPath`, `corePath`, `langPath`, `workerBlobURL: false` e `gzip: true`; nenhuma requisição de
+  OCR sai do domínio.
+
+### Privacidade visual, gráficos e LGPD by design
+
+- **Barra de Privacidade Global (`<PrivacyShieldBar />`)** no topo dos painéis financeiros
+  (renderizada no `AppShell`): alterna **Modo Discreto** (ícone de olho / `Ctrl/Cmd+Shift+H`) e
+  **Modo Índice (Base 100)**. Preferências persistidas no `localStorage` apenas como booleanos
+  (`cf_privacy_stealth_v1`, `cf_privacy_index_v1`, `cf_privacy_autoblur_v1`), sem dados sensíveis.
+- **Modo Discreto (anti-shoulder surfing):** `<AmountValue />`, `PrivateMoney`, `PrivacyTemplate`,
+  `PrivacyDeltaText`, tooltips (`ChartTooltip`), eixos, tabelas e resumos `aria-label` passam a exibir
+  `R$ ••••,••`/`•••` (ou o texto localizado equivalente), sem valor monetário no DOM, `aria-label`,
+  `title` ou tooltip. O `PrivacyPreferencesProvider` limpa resíduos de medição do Recharts
+  (`#recharts_measurement_span`) que poderiam reter um rótulo em R$ após a ativação.
+- **Auto-proteção:** opção em `/configuracoes` (`privacy-autoblur-toggle`) ativa o Modo Discreto em
+  `document.visibilitychange` (`hidden`), `window.blur` e inatividade > 3 minutos.
+- **Modo Índice (Base 100):** o servidor já aplica `normalize-index` quando `mode=index` — nenhum
+  valor absoluto em reais trafega em `/api/insights/charts?mode=index`. Séries temporais são
+  renormalizadas para 100 no primeiro valor válido; composições viram percentuais; rótulos de
+  contas/estabelecimentos são substituídos por genéricos (`Categoria #n`, `Dívida N1 #n`). Valores
+  negativos preservam sinal; zero/divisão por zero viram `0`/`null`; lacunas permanecem explícitas.
+- **Raio-X de Privacidade (`<ChartPrivacyBadge />`):** popover acessível (Escape fecha) em cada card
+  informando origem (dados agregados sanitizados ou Selic/CDI público com selo `ao vivo`/`fallback`),
+  finalidade educativa, dados excluídos (CPF/CNPJ, conta, agência, contrato, terceiros, arquivo
+  bruto), processamento (`100% local` em simulações ou `servidor isolado por userId`) e atalhos para
+  Configurações de Privacidade/Exportação JSON (LGPD Art. 6º, VI e Art. 9º; direitos Art. 18).
+- **DTOs estritos e RSC:** `src/lib/finance/chart-dtos.ts` projeta somente números, enums, datas
+  (`YYYY-MM-DD`/`YYYY-MM`), cores e rótulos sanitizados (até 56 caracteres; PII/identificadores
+  removidos). Todos os objetos usam Zod `.strict()` e o RSC passa apenas o DTO validado — nunca
+  entidades Prisma, `userId`, e-mail, `contractRef`, descrição crua ou `AuditLog`.
+- **Exportações seguras:** `ChartCard` oferece CSV, SVG, PNG e Impressão/PDF, além de tabela
+  equivalente acessível (`Ver tabela de dados`, `aria-expanded`/`aria-controls`) e resumo
+  `aria-label` dinâmico. CSV aplica `sanitizeCsvText`/`buildSafeCsv` (`CWE-1236`, prefixo `'` em
+  `= + - @ \t \r`); SVG remove `<script>`, `<foreignObject>`, `<iframe>/<object>/<embed>`,
+  atributos `on*` e URLs `javascript:`/`data:text/html`; PNG desenha apenas o SVG sanitizado em
+  `<canvas>`; em Modo Índice os arquivos recebem a marca d'água
+  `Visualização Protegida • Base 100 • Sem PII` e a impressão exibe
+  `Relatório sanitizado — sem identificadores pessoais`. Toda exportação chama
+  `POST /api/insights/export-audit` (`privacy.report_exported`, sem valores/descrições).
+- **Cache e sessão:** respostas de API usam `Cache-Control: private, no-store, max-age=0`,
+  `Vary: Cookie` e `X-Content-Type-Options: nosniff`; no logout/logout-all/exclusão/reset o
+  `clearSwrCache()` limpa o cache SWR em memória (`mutate(() => true, undefined, { revalidate: false })`)
+  para evitar vazamento visual em dispositivos compartilhados.
+- **10 visualizações** em `src/components/charts/studio/`: `LeakVortexChart` (vórtice de vazamentos
+  + simulação local), `InstallmentCliffChart` (túnel de alívio 1–24 meses + drawer), 
+  `CorporateFloatBridge` (Sankey SVG puro + Efeito Máscara), `DebtTerrainMatrix` (CET × CDI líquido
+  + comparador de troca), `CashflowHeartbeatMap` (heatmap calendário com níveis 1–5 no Modo
+  Discreto), `ScopeMorphHeader` (Total/Pessoal/Profissional sincronizado a `?scopeView=`),
+  `PayslipWaterfallChart` (cachoeira + fundamentação via `labor-law.ts` + margem consignável 35%),
+  `WealthCompassGauge` (3 fases + Selic/CDI público + aviso CVM), `ScenarioSandbox` (simulador
+  client-side em memória, zero rede, Price/Avalanche) e `ReconciliationPulseWidget` (saúde de
+  conciliação/privacidade sem PII). `prefers-reduced-motion` desativa animações Recharts/CSS;
+  nenhum CDN/telemetria é usado.
+- **Aviso CVM:** aviso educativo/informativo exibido no laboratório e no gauge patrimonial; nenhuma
+  recomendação de investimento é gerada.
+
+### PWA instalável e política de zero cache financeiro (LGPD)
+
+- **Manifest nativo:** `src/app/manifest.ts` publica `/manifest.webmanifest` (estático, público, sem
+  redirecionar para `/login`, `display: "standalone"`) e o Next injeta `<link rel="manifest">`.
+  Metadados em `src/app/layout.tsx`: `appleWebApp` (título "Finanças", `capable`), `formatDetection`
+  com `telephone: false`, `mobile-web-app-capable`/`apple-mobile-web-app-capable` e `theme-color`
+  claro/escuro via `Viewport`.
+- **Ícones:** `public/icons/icon-192.png` e `icon-512.png` (`any`), `icon-192-maskable.png` e
+  `icon-512-maskable.png` (`maskable`, desenho dentro da zona segura de 80% de diâmetro) e
+  `src/app/apple-icon.png` 180×180 — todos PNG RGB opacos (sem canal alfa), quadrados, sem cantos
+  pré-arredondados, gerados por `scripts/generate-pwa-icons.mjs` (Playwright + SVG inline, sem
+  serviço externo).
+- **Headers de `sw.js`** em `next.config.mjs`: `Content-Type: application/javascript; charset=utf-8`,
+  `Cache-Control: no-cache, no-store, must-revalidate`, `Service-Worker-Allowed: /` e
+  `X-Content-Type-Options: nosniff`.
+- **Middleware:** `config.matcher` exclui explicitamente `/manifest.webmanifest`, `/sw.js`,
+  `/icons/*`, `/apple-icon*`, `/favicon.ico` e `/offline` do fluxo de sessão/CSP dinâmico. A CSP das
+  demais rotas preserva `nonce` + `'strict-dynamic'` e inclui `manifest-src 'self'`,
+  `worker-src 'self' blob:` e `img-src 'self' data: blob:`.
+- **Service Worker (`public/sw.js`, JS puro sem `eval`):**
+  - `CACHE_NAME = "cf-static-v1"`; `install` pré-cacheia **somente** `/offline` e os 4 ícones
+    `/icons/*`, chamando `skipWaiting()`; `activate` remove caches antigos e chama `clients.claim()`.
+  - `fetch` ignora (sem `respondWith`) requisições não-`GET`, cross-origin, `/api/*`, `?_rsc=`,
+    `Authorization` e qualquer resposta com `Set-Cookie`/`Cache-Control: private`/`no-store`.
+  - Navegação (`request.mode === "navigate"`) é **network-only** (`fetch(event.request)`); apenas em
+    falha de rede devolve `/offline` do cache. Nunca grava HTML/RSC/páginas autenticadas
+    (`/dashboard`, `/transacoes`, `/cartao`, `/reembolsos`, `/evolucao`, `/parecer`, `/simulador`,
+    `/importar`, `/configuracoes`, `/manual`) no Cache Storage.
+  - Ícones estáticos (`/icons/*`, `/apple-icon*`, `/favicon.ico`) usam cache-first com validação de
+    resposta cacheável; qualquer outro recurso dinâmico passa direto pela rede.
+  - `message` aceita `{ type: "CLEAR_ALL_CACHES" }` somente de clientes da mesma origem e apaga todos
+    os caches; o cliente chama `clearPwaCaches()` no logout, logout-all e exclusão de conta.
+- **Registro:** `PwaRegister` registra `/sw.js` com `scope: "/"` somente quando
+  `NODE_ENV === "production"` (ou `NEXT_PUBLIC_ENABLE_SW=true`), evitando interferir no `next dev`.
+
 ### Auditoria
 
-Eventos registrados em `AuditLog`:
+Eventos registrados em `AuditLog` (metadados não sensíveis; IP sempre em hash SHA-256 com sal):
 
-- `auth.login_success`, `auth.login_failed`
-- `auth.password_changed`, `auth.password_reset`, `auth.password_reset_failed`
-- `auth.recovery_code_used`, `auth.logout_all`
-- `security.2fa_enabled`, `security.2fa_disabled`, `security.recovery_codes_regenerated`
-- `privacy.account_deleted`
-- `import.confirmed`
+- Autenticação: `auth.register`, `auth.login_success`, `auth.login_password_expired`,
+  `auth.login_failed`, `auth.logout_all`, `auth.password_changed`, `auth.password_reset`,
+  `auth.password_reset_failed`, `auth.recovery_code_used`
+- Segurança: `security.2fa_enabled`, `security.2fa_disabled`,
+  `security.recovery_codes_regenerated`, `security.login_global_throttle`,
+  `security.csrf_rejected`, `authz.denied`
+- Privacidade/LGPD: `privacy.account_exported`, `privacy.account_deleted`,
+  `privacy.financial_data_reset`, `privacy.report_exported` (apenas `chartId`, `format`,
+  `anonymizedIndex` — sem valores financeiros/descrições)
+- Financeiro: `transaction.create`, `transaction.update`, `transaction.delete`,
+  `transaction.bulk_category`, `transaction.bulk_scope`, `import.confirmed`,
+  `refund_pocket.adjust`
+- Regras e categorias: `merchant_rule.create`, `merchant_rule.update`, `merchant_rule.delete`,
+  `category.create`, `category.update`, `category.delete`, `account.locale_update`
 
-IPs são armazenados como hash SHA-256 com sal do servidor. Logs de aplicação usam JSON
-estruturado em `src/lib/logger.ts`, com redação automática de campos sensíveis.
+Logs de aplicação usam JSON estruturado em `src/lib/logger.ts`, com redação automática de campos
+sensíveis. O envio de eventos de segurança usa `recordSecurityAudit` com throttle anti-flood em
+produção.
 
 ## 7. Sanitização client-side
 
@@ -428,6 +768,13 @@ A ordem das regras importa: identificadores específicos (boleto, CPF, CNPJ, Pix
 contrato) são aplicados **antes** da regra genérica de telefone, para que sequências longas não sejam
 capturadas pelo padrão de telefone. O pipeline de documento também usa `redactDocumentText` (sem o
 limite de 120 caracteres) antes de qualquer chamada externa.
+
+**Mitigação de ReDoS e teto de entrada:** `boundSanitizeInput` limita qualquer entrada a
+`MAX_SANITIZE_INPUT_LENGTH = 500_000` caracteres antes de qualquer regex; todas as regras foram
+auditadas para evitar quantificadores aninhados/backtracking catastrófico, a regra de telefone usa
+`(?<!\d)` e as substituições são feitas em passada única (`replaceWithCount`), sem varrer o texto duas
+vezes. A suíte `tests/security-core.test.ts` valida strings adversariais de 50 KB finalizando em menos
+de 200 ms e o teto de 500.000 caracteres.
 
 **Holerites:** o parser em `src/lib/import/payslip.ts` nunca coloca no payload nome do funcionário,
 matrícula, CNPJ do empregador, banco/agência/conta salarial nem o número completo do contrato. Saem do
@@ -484,7 +831,10 @@ Para holerites, o bloco `metadata.payslip` inclui `referenceMonth`, `referenceLa
 `amount`, `quantity`, `kind`) e `loans` (`bank`, `contractRef`, `totalAmount`, `discountedAmount`,
 `outstandingReported`). O schema `importMetadataSchema` é `.strict()` e rejeita campos extras.
 
-O endpoint `/api/import` usa Zod `.strict()`: qualquer campo extra (arquivo, CPF, conta, nome) é
+O endpoint `/api/import` usa Zod `.strict()` e limites estritos: corpo máximo de **2 MB**
+(`MAX_IMPORT_BYTES`, checando `Content-Length` e tamanho real antes do parse → `413 PAYLOAD_TOO_LARGE`)
+e no máximo **5.000 linhas** por lote (`MAX_IMPORT_ROWS`; excedente → `400 PAYLOAD_TOO_LARGE`), além de
+rate limit de 10 importações/5 min por usuário. Qualquer campo extra (arquivo, CPF, conta, nome) é
 rejeitado. `metadata` é validado por `importMetadataSchema` — apenas números, enums e slugs, sem PII.
 Cada linha sanitizada aceita `scope` opcional (compatível com `isReimbursable` legado em `EXPENSE`),
 aplicado no servidor com as mesmas regras determinísticas de `INCOME`/`EXPENSE`/`REFUND`/`TRANSFER`
@@ -519,8 +869,9 @@ arquivo → parseDocument
   **total desta fatura** (não o anterior) em cartões, incluindo CET mensal/anual.
 - `syncEntitiesFromImport` também converte pagamentos de fatura já lançados no extrato em `TRANSFER`
   quando o valor coincide com a fatura importada, evitando duplicar a despesa.
-- `src/lib/import/spreadsheet.ts` lê `.xlsx`, `.xls`, `.xlsm`, `.xlsb` e `.ods` via SheetJS, com
-  múltiplas abas, datas seriais, valores `(100,00)`/`100,00-`/`D`/`C` e cabeçalho abaixo de resumos.
+- `src/lib/import/spreadsheet.ts` lê `.xlsx`, `.xls`, `.xlsm`, `.xlsb` e `.ods` via SheetJS 0.20.3
+  (tarball oficial `cdn.sheetjs.com`), com múltiplas abas, datas seriais, valores
+  `(100,00)`/`100,00-`/`D`/`C` e cabeçalho abaixo de resumos.
 - `src/lib/import/reconcile.ts` detecta pagamento de fatura/parcela já cadastrada; o lançamento vira
   `TRANSFER` para não duplicar despesa.
 - `src/lib/import/payslip.ts` interpreta o layout tabular real (`CONTA QTDE VENCIMENTOS DESCONTOS`),
@@ -538,11 +889,19 @@ arquivo → parseDocument
 - `src/lib/finance/work-expenses.ts` calcula o drill-down de categorias (`buildCategoryDrilldown`,
   com `Subtotal Pessoal + Subtotal Profissional = Total da Categoria`), a consolidação da aba
   “Despesas de trabalho” (`buildWorkExpensesSummary`), créditos candidatos a reembolso e o CSV
-  anonimizado (`buildReimbursementCsv`).
+  anonimizado (`buildReimbursementCsv`, com sanitização anti Formula Injection `CWE-1236`: prefixo `'`
+  em células iniciadas por `= + - @ \t \r` ou após whitespace).
 - `src/lib/import/ocr.ts` usa `tesseract.js` (`por+eng`) para imagens e PDFs escaneados, 100% no
-  navegador, com limite configurável (padrão: 12 páginas).
+  navegador, com limite configurável (padrão: 12 páginas), **self-hosted** em `/ocr/`
+  (`OCR_WORKER_PATH`, `OCR_CORE_PATH`, `OCR_LANG_PATH`, `workerBlobURL: false`, `gzip: true`) e
+  `pdfjs.getDocument({ isEvalSupported: false })`. Nenhuma requisição sai do domínio.
+- `src/lib/import/parse.ts` também usa `pdfjs.getDocument({ data, isEvalSupported: false })` com worker
+  local do bundle.
 - `src/lib/import/smart-parse.ts` classifica o documento (`AI` ou `heuristic`) e devolve linhas
-  estruturadas; a IA só recebe texto já sanitizado.
+  estruturadas; a IA só recebe texto já sanitizado, limitado no servidor a **32 KB**
+  (`SMART_PARSE_MAX_TEXT_LENGTH = 32_768`) e **500 linhas** (`SMART_PARSE_MAX_ROWS`), com rate limit de
+  20 req/15 min por usuário. Excedente → `413 PAYLOAD_TOO_LARGE`; limite → `429 RATE_LIMITED` +
+  `Retry-After`.
 - `syncEntitiesFromImport` sincroniza conta, dívidas e recorrências a partir de `documentType` +
   `metadata` (saldo/limite do extrato, fatura do cartão, financiamento, consignado) e roda em
   transação no Prisma. Em seguida `rebuildMonthlySnapshots` recalcula os meses afetados.
@@ -608,7 +967,9 @@ O escopo é unificado para `INCOME` e `EXPENSE`/`REFUND` na mesma fonte de verda
 - Em `POST /api/import` e no wizard `/importar`, `INCOME` só aceita categoria `kind === "INCOME"`
   (fallback `outras-receitas`/`salario`); `EXPENSE`/`REFUND` só aceitam categorias de saída (fallback
   `outros`); `TRANSFER` fica sem categoria. Um `categorySlug` incompatível enviado na linha é ignorado.
-  Regras aprendidas automaticamente (`MerchantRule`) continuam sendo gravadas apenas para `EXPENSE`.
+  Regras aprendidas automaticamente (`MerchantRule`) continuam sendo gravadas apenas para `EXPENSE`;
+  a memorização explícita do usuário pode criar regra `INCOME` (sempre isolada por tipo na aplicação:
+  regra de `INCOME` não afeta saídas e regra de saída não afeta `INCOME`).
 - Os canais de importação (`/importar`) agrupam o seletor em lote em `optgroup` Entradas/Saídas e
   filtram o seletor de cada linha pelo tipo do lançamento.
 - `CategoryMenu` recebe `transactionType` e exibe primeiro as categorias compatíveis (Entradas/Receitas
@@ -692,37 +1053,45 @@ O escopo é unificado para `INCOME` e `EXPENSE`/`REFUND` na mesma fonte de verda
 
 | Método | Rota | Descrição |
 | --- | --- | --- |
-| POST | `/api/auth/register` | Cria conta, provisiona dados, gera 10 códigos de recuperação e inicia sessão. |
-| POST | `/api/auth/login` | Autentica e cria sessão (TOTP ou código de recuperação). |
-| POST | `/api/auth/logout` | Encerra sessão. |
-| POST | `/api/auth/logout-all` | Invalida todas as sessões do usuário. |
+| POST | `/api/auth/register` | Rate limit 5/60 min por IP, Turnstile opcional, cria conta, provisiona dados, gera 10 códigos de recuperação e inicia sessão (`201`). |
+| POST | `/api/auth/login` | Rate limits IP/e-mail, lockout por `(email, ipHash)` (5/15 min), freio global (15/60 min), Turnstile opcional após 2 falhas; `429 ACCOUNT_LOCKED`/`429 RATE_LIMITED` com `Retry-After`; cookie `__Host-cf_session` em produção. |
+| POST | `/api/auth/logout` | Encerra sessão limpando `__Host-cf_session` e o legado `cf_session` em produção. |
+| POST | `/api/auth/logout-all` | Invalida todas as sessões do usuário e limpa ambos os cookies. |
 | GET | `/api/auth/session` | Estado da sessão e idade da senha. |
-| POST | `/api/auth/reset-password` | Redefine com código de recuperação **ou** TOTP. |
+| POST | `/api/auth/reset-password` | Redefine com código de recuperação **ou** TOTP; rate limit duplo (IP 5/15 min + e-mail normalizado 5/60 min), Turnstile opcional, `Retry-After`, limpa contador de falhas no sucesso. |
 | POST | `/api/auth/recovery-codes` | Regenera os 10 códigos (exige senha atual). |
 | POST | `/api/auth/change-password` | Troca autenticada. |
 | GET/POST | `/api/auth/2fa` | Status/contagem e `start`, `enable`, `disable`. |
-| GET/DELETE | `/api/account` | Exportação (LGPD) e exclusão definitiva. |
-| POST | `/api/account/reset-financial` | Zera os dados financeiros do usuário (senha + `ZERAR`) preservando conta, categorias e segurança. |
+| GET | `/api/account/security-events` | `requireApiUser`; últimos 30 eventos de segurança do próprio usuário (`action`, `createdAt`, `success`, `status`, `fromDifferentIp`) sem IP bruto/PII; anti-IDOR por `userId`. |
+| GET/DELETE | `/api/account` | Exportação LGPD (audita `privacy.account_exported`) e exclusão definitiva (limpa ambos os cookies de sessão). |
+| POST | `/api/account/reset-financial` | Zera os dados financeiros do usuário (senha + `ZERAR`/`RESET`) preservando conta, categorias e segurança; rate limit 5/h com `Retry-After`. |
 | GET/POST | `/api/transactions` | Lista e cria lançamentos (`scope?`, `isReimbursable?`, `memorizeScopeRule?`, `confirmReversePocket?`; Zod `.strict()`). |
-| PATCH/DELETE | `/api/transactions/[id]` | Atualiza (inclui `scope?`, `isReimbursable?`, `memorizeScopeRule?`, `confirmReversePocket?`, `categoryId`, `memorizeRule?` e `type: "TRANSFER"` para conciliar pagamento de fatura com vínculo automático à `CreditCardStatement` e reconstrução dos snapshots; `PROFESSIONAL` `RECEIVED` → `PERSONAL` exige `confirmReversePocket: true` para estorno atômico do `RefundPocket`) e exclui. |
-| PATCH | `/api/transactions/bulk-category` | Reclassifica vários lançamentos de uma vez (`transactionIds`, `categoryId`, `memorizeRules?`) com escopo por `userId`. |
-| PATCH | `/api/transactions/bulk-scope` | Atualiza escopo Pessoal/Profissional em lote (`transactionIds`, `scope`, `memorizeRules?`, `confirmReversePocket?`; Zod `.strict()`), ignora `TRANSFER`, valida todos os IDs por `userId` sem atualização parcial, estorna o cofre atomicamente quando confirmado, grava regras distintas e audita `transaction.bulk_scope`. |
-| POST | `/api/transactions/reconcile` | Saneamento retroativo idempotente (`reconcileExistingUserDuplicates`): converte pagamentos de fatura `EXPENSE` que casam com `CreditCardStatement` em `TRANSFER` vinculados e reconstrói os `MonthlySnapshot`; exige `guardRequest` + `requireApiUser`. |
+| PATCH | `/api/transactions/[id]` | Atualiza (inclui `scope?`, `isReimbursable?`, `memorizeScopeRule?`, `confirmReversePocket?`, `categoryId`, `memorizeRule?`, `type: "TRANSFER"`). Crédito/estorno do `RefundPocket` é atômico (lock + update condicional `count === 1`); `PROFESSIONAL` `RECEIVED` → `PERSONAL` exige `confirmReversePocket: true` (`409 CONFIRM_REVERSE_POCKET_REQUIRED`). Retorna `transaction`, `pocketReversed`, `pocketCredited` e `pocketBalance`. |
+| DELETE | `/api/transactions/[id]` | Exclui lançamento. Para `EXPENSE` `PROFESSIONAL` `RECEIVED` exige `confirmReversePocket=true` (query string e/ou body JSON `{ confirmReversePocket: boolean }` validado por Zod `.strict()`): sem confirmação → `409 CONFIRM_REVERSE_POCKET_REQUIRED`; com confirmação estorna `max(0, saldo - valor)` atomicamente, audita `transaction.delete` (`id`, `reversedPocketAmount`) e chama `revalidateFinancialPaths()`. |
+| PATCH | `/api/transactions/bulk-category` | Reclassifica vários lançamentos de uma vez (`transactionIds` min 1 / **max 500**, `categoryId`, `memorizeRules?`) com escopo por `userId`. |
+| PATCH | `/api/transactions/bulk-scope` | Atualiza escopo Pessoal/Profissional em lote (`transactionIds` min 1 / **max 500**, `scope`, `memorizeRules?`, `confirmReversePocket?`; Zod `.strict()`), ignora `TRANSFER`, valida todos os IDs por `userId` sem atualização parcial, estorna o cofre atomicamente apenas para transições efetivas (`RECEIVED → NONE`, sem double reversal), grava regras distintas e audita `transaction.bulk_scope`. |
+| POST | `/api/transactions/reconcile` | Saneamento retroativo idempotente (`reconcileExistingUserDuplicates`) com rate limit 10/15 min por usuário (`429 RATE_LIMITED` + `Retry-After`). |
 | GET/POST | `/api/categories` | Lista (com provisionamento idempotente de `outros`/`outras-receitas` e backfill de keywords) e cria categorias (`name`, `kind` obrigatório `INCOME`/`EXPENSE`, `color?`, `keywords?`; 409 `DUPLICATE_CATEGORY` em duplicidade). |
 | PATCH/DELETE | `/api/categories/[id]` | Edita nome/cor/palavras-chave preservando slug e tipo; exclui apenas categorias customizadas migrando transações e regras para `Outras Receitas` (INCOME) ou `Outros` (EXPENSE). |
-| POST | `/api/import` | Recebe lote sanitizado multi-documento (`documentType`, `metadata` estrito com `scopeSummary` numérico, `contracts`, `rows` com `scope?` por linha) com reconciliação, normalização de escopo no servidor e persistência de dívidas; sem texto livre/PII em `ImportBatch.metadata`. |
-| POST | `/api/import/smart-parse` | Classifica texto/linhas sanitizados (`BANK_STATEMENT`, `PAYSLIP`, `CREDIT_CARD`, financiamentos ou `OTHER_EXPENSE`) via Gemini 2.5 Flash ou heurística. |
-| GET | `/api/refunds` | Cofre de reembolsos. |
-| GET/POST | `/api/merchant-rules` | Regras de categorização. |
+| POST | `/api/import` | Recebe lote sanitizado multi-documento (`documentType`, `metadata` estrito com `scopeSummary` numérico, `contracts`, `rows` com `scope?` por linha). Limites: **2 MB** (`413 PAYLOAD_TOO_LARGE`) e **5.000 linhas** (`400 PAYLOAD_TOO_LARGE`); rate limit 10/5 min com `Retry-After`; reconciliação, normalização de escopo no servidor e persistência de dívidas. |
+| POST | `/api/import/smart-parse` | Classifica texto/linhas sanitizados via Gemini 2.5 Flash ou heurística. Limites: **32 KB** de texto e **500 linhas** (`413 PAYLOAD_TOO_LARGE`); rate limit 20/15 min por usuário (`429 RATE_LIMITED` + `Retry-After`). |
+| GET/PATCH | `/api/refunds` | Lê/ajusta manualmente o cofre de reembolsos; ajustes auditam `refund_pocket.adjust` (direção e delta, sem PII). |
+| GET/POST/DELETE | `/api/merchant-rules` | Lista, cria/atualiza (`merchant_rule.create`/`merchant_rule.update`) e remove (`DELETE` com `{ merchantKey }` em Zod `.strict()`, audita `merchant_rule.delete`) regras de categorização/escopo. |
 | GET | `/api/rates` | Câmbio USD/EUR. |
 | GET | `/api/indicators` | Selic/CDI. |
 | GET/POST | `/api/investments` | Motor de três fases + carteira de posições (lista e cadastro). |
 | PATCH/DELETE | `/api/investments/[id]` | Atualiza ou remove uma posição da carteira. |
 | GET | `/api/evolution` | Evolução mensal: série, comparações MoM/3m/12m, status e dicas. |
 | GET | `/api/advisory` | Parecer do consultor: diagnóstico, vazamentos, plano de dívidas e investimentos. |
-| GET | `/api/health` | Saúde e modo de operação. |
+| GET | `/api/health` | Health público minimizado: retorna somente `{ "status": "ok" }` (HTTP 200, `Cache-Control: no-store`), sem `mode`, `version` ou status de banco. |
+| GET | `/api/health/details` | Diagnóstico protegido: `Authorization: Bearer <HEALTHCHECK_TOKEN>` (comparação com `crypto.timingSafeEqual` sobre SHA-256) **ou** sessão autenticada. Retorna `{ status, mode, version, db: { configured } }`; sem credencial → `401 UNAUTHENTICATED`. |
+| GET | `/api/insights/charts` | `requireApiUser` + rate limit **60 req/min por usuário** + query Zod `.strict()` (`month`, `range=current|last`, `days` 1–365, `scopeView=all|personal|professional`, `mode=nominal|index`; rejeita `userId` e extras com `422`). Retorna somente `InsightsDataset` estrito (DTOs agregados sanitizados). Em `mode=index` a normalização Base 100 é feita no servidor — nenhum valor absoluto em reais trafega na resposta. Headers: `Cache-Control: private, no-store, max-age=0`, `Vary: Cookie`, `X-Content-Type-Options: nosniff`. `429 RATE_LIMITED` + `Retry-After` ao exceder. |
+| POST | `/api/insights/export-audit` | `guardRequest` (CSRF `Origin` + `Sec-Fetch-Site`) + `requireApiUser` + Zod `.strict()` `{ chartId: enum(10), format: "CSV"\|"PNG"\|"SVG"\|"PRINT", anonymizedIndex: boolean }`. Grava `AuditLog` `privacy.report_exported` com IP em hash e apenas esses três metadados (sem valores financeiros/descrições/PII). |
 
-Todas as rotas mutantes usam `guardRequest` (CSRF) e `requireApiUser` (autenticação + escopo).
+Todas as rotas mutantes usam `await guardRequest(request)` (CSRF `Origin` + `Sec-Fetch-Site`) e
+`requireApiUser` (autenticação + escopo). Respostas `429` incluem `Retry-After` e códigos
+`RATE_LIMITED`/`ACCOUNT_LOCKED`; payload acima do limite retorna `413 PAYLOAD_TOO_LARGE`; falha de
+Turnstile retorna `403 CAPTCHA_FAILED`; origem inválida retorna `403 CSRF_BLOCKED`/`CSRF_REJECTED`.
 
 ## 10. Motor financeiro
 
@@ -1004,40 +1373,65 @@ produção, mascara o e-mail no output e nunca registra `DATABASE_URL` nem valor
 | --- | --- | --- |
 | AwesomeAPI | USD/BRL e EUR/BRL | USD 5,47 / EUR 5,92 |
 | BCB SGS 11/12 | Selic e CDI | Selic 15% / CDI 14,9% |
+| Cloudflare Turnstile | Verificação anti-bot opcional (`siteverify`) | Desabilitado quando as chaves não estão configuradas; nenhuma requisição é feita |
+| Upstash Redis REST | Rate limit distribuído em produção | Fail-closed em produção; fallback em memória apenas em dev/test/E2E local |
 
 A recuperação de senha não usa serviço externo de e-mail: os códigos de recuperação e o TOTP são
-validados localmente, sem custo por mensagem.
+validados localmente, sem custo por mensagem. Parse/OCR/PDF/Excel são 100% locais: nenhum CDN de
+terceiros é usado em runtime (assets OCR em `/ocr/`).
 
 Chamadas usam `fetch` com `cache: "no-store"` e timeout. O campo `source` indica a origem do dado.
 
 ## 12. Variáveis de ambiente
 
 ```env
-DATABASE_URL=postgresql://...
-AUTH_SECRET=...            # >= 32 bytes
-ENCRYPTION_KEY=...         # base64 de 32 bytes
-NEXT_PUBLIC_APP_URL=https://myplanejafinance.vercel.app
-DEMO_MODE=false
-UPSTASH_REDIS_REST_URL=    # opcional para rate limit distribuído
-UPSTASH_REDIS_REST_TOKEN=
-GEMINI_API_KEY=            # opcional: classificação por Gemini 2.5 Flash
+DATABASE_URL=postgresql://...            # obrigatória em produção
+AUTH_SECRET=...                          # >= 32 bytes, obrigatória em produção
+ENCRYPTION_KEY=...                       # base64 de 32 bytes, obrigatória em produção
+APP_URL=https://myplanejafinance.vercel.app          # unificada com NEXT_PUBLIC_APP_URL
+NEXT_PUBLIC_APP_URL=https://myplanejafinance.vercel.app  # HTTPS válida obrigatória em produção
+UPSTASH_REDIS_REST_URL=                  # OBRIGATÓRIA em produção (rate limit fail-closed)
+UPSTASH_REDIS_REST_TOKEN=                # OBRIGATÓRIA em produção
+HEALTHCHECK_TOKEN=                       # opcional: Bearer token de /api/health/details
+NEXT_PUBLIC_TURNSTILE_SITE_KEY=          # opcional: Cloudflare Turnstile
+TURNSTILE_SECRET_KEY=                    # opcional: Cloudflare Turnstile (server-side)
+DEMO_MODE=false                          # proibido true em VERCEL_ENV=production
+ALLOW_LOCAL_DEMO_MODE=                   # apenas E2E local; proibido em produção
+E2E_DISABLE_RATE_LIMIT=                  # apenas E2E local; proibido em produção
+GEMINI_API_KEY=                          # opcional: classificação por Gemini 2.5 Flash
+IP_HASH_SALT=                            # sal do hash de IP na auditoria
+RESEND_API_KEY=                          # opcional/legado (sem uso no fluxo atual)
+EMAIL_FROM=                              # opcional/legado
 ```
 
-`assertProductionSecrets()` impede o boot em produção sem `AUTH_SECRET` e `ENCRYPTION_KEY`.
-Sem `DATABASE_URL`, a aplicação só inicia com `DEMO_MODE=true` (dados em memória).
+`assertProductionSecrets()` (fail-closed) impede o boot quando `VERCEL_ENV=production` sem
+`AUTH_SECRET`, `ENCRYPTION_KEY`, `DATABASE_URL`, `UPSTASH_REDIS_REST_URL`/`UPSTASH_REDIS_REST_TOKEN`
+ou URL pública HTTPS válida (`APP_URL`/`NEXT_PUBLIC_APP_URL`), e também rejeita `DEMO_MODE=true`,
+`ALLOW_LOCAL_DEMO_MODE=true` e `E2E_DISABLE_RATE_LIMIT=true` nesse ambiente. Em produção local
+(`NODE_ENV=production` sem `VERCEL_ENV=production`), `DEMO_MODE=true` exige
+`ALLOW_LOCAL_DEMO_MODE=true` (usado apenas pelo Playwright na porta 3100).
+Sem `DATABASE_URL`, a aplicação só inicia em dev/test ou com a allowlist local acima (dados em memória).
 Sem `GEMINI_API_KEY`, o `smart-parse` usa o classificador heurístico universal (sem chamadas externas).
+Sem `HEALTHCHECK_TOKEN`, `/api/health/details` só responde a usuário autenticado.
+Sem as chaves Turnstile, a proteção anti-bot degrada graciosamente (dev/test/E2E).
 
 ## 13. Deploy
 
 ### Vercel
 
 1. Importe o repositório `jssjesus89/myplanejafinance`.
-2. Configure as variáveis de ambiente (`AUTH_SECRET`, `ENCRYPTION_KEY`,
-   `NEXT_PUBLIC_APP_URL=https://myplanejafinance.vercel.app`).
-3. Provisione PostgreSQL (Neon via Marketplace da Vercel) e mantenha `DEMO_MODE=false`.
+2. Configure as variáveis de ambiente obrigatórias (`AUTH_SECRET`, `ENCRYPTION_KEY`, `DATABASE_URL`,
+   `UPSTASH_REDIS_REST_URL`, `UPSTASH_REDIS_REST_TOKEN`,
+   `APP_URL`/`NEXT_PUBLIC_APP_URL=https://myplanejafinance.vercel.app`) e opcionais
+   (`HEALTHCHECK_TOKEN`, `NEXT_PUBLIC_TURNSTILE_SITE_KEY`, `TURNSTILE_SECRET_KEY`).
+3. Provisione PostgreSQL (Neon via Marketplace da Vercel) e mantenha `DEMO_MODE=false`. O boot é
+   fail-closed: qualquer ausência acima ou `DEMO_MODE=true`/`ALLOW_LOCAL_DEMO_MODE=true`/
+   `E2E_DISABLE_RATE_LIMIT=true` em `VERCEL_ENV=production` derruba a inicialização.
 4. Build command: `npm run build`.
-5. Aplique as migrações: `npm run db:deploy` (job separado ou local).
+5. Aplique as migrações: `npm run db:deploy` (job separado ou local), incluindo
+   `20261221000000_transaction_scope` e `20261222000000_login_failure_lock`.
 6. O seed é opcional e cria apenas dados fictícios (`npm run db:seed`, exige `SEED_PASSWORD` forte).
+7. Confirme `npm audit --audit-level=high` limpo (0 vulnerabilidades) antes do deploy.
 
 `vercel.json` define região, headers e função de health.
 
@@ -1046,7 +1440,9 @@ Sem `GEMINI_API_KEY`, o `smart-parse` usa o classificador heurístico universal 
 Não é necessário registrar domínio no Registro.br. A URL `https://myplanejafinance.vercel.app` é o
 endereço oficial: a Vercel já emite e renova o certificado TLS automaticamente.
 
-- Configure `NEXT_PUBLIC_APP_URL=https://myplanejafinance.vercel.app` para links e validação de `Origin`.
+- Configure `APP_URL` e/ou `NEXT_PUBLIC_APP_URL=https://myplanejafinance.vercel.app` (o helper
+  `getAllowedOrigins` unifica ambos na validação de `Origin`; URLs inválidas/não-HTTPS falham no boot
+  em produção).
 - O domínio antigo `myplanejafinancejua.com.br` não deve permanecer anexado ao projeto.
 - Para um domínio próprio no futuro, adicione-o em **Project → Settings → Domains**, crie o DNS
   indicado pela Vercel e atualize `NEXT_PUBLIC_APP_URL`.
@@ -1067,23 +1463,46 @@ O projeto está conectado ao **GitHub App da Vercel**:
 - Antes de qualquer deploy que inclua migração, aplique no banco de produção:
   `npx prisma migrate deploy` (com `DATABASE_URL` de produção).
 
-Os workflows em `docs/ci/` permanecem como **checks opcionais** (typecheck, testes, build, audit e
-Playwright). Eles não são necessários para o deploy automático e podem ser ativados copiando para
-`.github/workflows/` com um token que tenha o escopo `workflow`.
+### GitHub Actions e Dependabot
+
+Os workflows estão **ativos em `.github/workflows/`** (com cópias de referência em `docs/ci/`):
+
+- `.github/workflows/ci.yml` — em `push` para `main` e `pull_request`: jobs `typecheck`, `lint`
+  (ESLint CLI flat config), `unit-tests` (`npm test`), `build`, `security-audit`
+  (`npm audit --audit-level=high` + varredura de segredos acidentalmente versionados) e `e2e`
+  (`npx playwright install --with-deps chromium` + `npm run test:e2e`, publicando
+  `playwright-report/` e `test-results/` como artifact em falha).
+- `.github/workflows/codeql.yml` — CodeQL `javascript-typescript` com `security-extended` em push,
+  pull request e agenda semanal.
+- `.github/dependabot.yml` — atualizações semanais para `npm` (agrupadas em dev/prod) e
+  `github-actions`.
+
+`npm run lint` roda de forma não interativa via `eslint .` usando `eslint.config.mjs` (ESLint 9 flat
+config com TypeScript, React Hooks, plugin Next.js e regras de segurança como
+`security/detect-eval-with-expression`).
+
+Regra de `DEMO_MODE` no CI/deploy: o job de build fornece `AUTH_SECRET` e `ENCRYPTION_KEY` de CI e não
+define `VERCEL_ENV`; o runtime de produção na Vercel (`VERCEL_ENV=production`) é fail-closed para
+`DEMO_MODE=true`, `ALLOW_LOCAL_DEMO_MODE=true` e `E2E_DISABLE_RATE_LIMIT=true`. O E2E roda localmente
+na porta 3100 com `DEMO_MODE=true` e `ALLOW_LOCAL_DEMO_MODE=true`, allowlist que nunca é aceita em
+`VERCEL_ENV=production`.
 
 ## 14. Testes e qualidade
 
-- `npm run typecheck` — TypeScript estrito.
-- `npm test` — testes unitários com Vitest (sanitizador, importadores, reconciliação, classificador,
-  parecer, evolução mensal, reset financeiro, investimentos, categorizador, motor financeiro,
-  bloqueio de login e recuperação de senha).
+- `npm run typecheck` — TypeScript estrito (`tsc --noEmit`).
+- `npm run lint` — ESLint CLI (`eslint .`) com flat config `eslint.config.mjs` (Next.js 15,
+  TypeScript 5.7, React Hooks e regras de segurança), não interativo, exit code 0.
+- `npm test` — testes unitários/integração com Vitest.
 - `npm run test:watch` — Vitest em modo watch.
-- `npm run build` — build de produção.
-- `npm run test:e2e` — Playwright E2E (login, proteção de rotas, importação multi-documento, parecer,
-  evolução mensal, investimentos, reset financeiro, CSRF, cadastro com códigos de recuperação, reset
-  por código/TOTP, ciclo 2FA e páginas legais).
-- `npm run lint` — **pendente**: `next lint` está depreciado e exige configuração interativa. A
-  migração para ESLint CLI (`eslint.config.mjs`) está no roadmap; até lá, não é gate obrigatório.
+- `npm run build` — `prisma generate && next build`.
+- `npm run test:e2e` — Playwright E2E (sobe o app em `DEMO_MODE=true` na porta 3100 com
+  `ALLOW_LOCAL_DEMO_MODE=true` e `E2E_DISABLE_RATE_LIMIT=true`).
+- `npm audit --audit-level=high` — 0 vulnerabilidades high/critical (SheetJS 0.20.3 oficial;
+  overrides `deepmerge-ts@8.0.2` e `effect@3.22.1`).
+- `npm run ocr:vendor` — copia/baixa e verifica SHA-256 dos assets OCR em `public/ocr/`.
+- `npm run docs:generate` — regenera `docs/REFERENCE.md` e o Apêndice A de `docs/TECHNICAL_DOCS.md`.
+- `npm run docs:pdf` — regenera `docs/Documentacao-Tecnica.pdf` e `docs/Manual-do-Usuario.pdf`
+  (Playwright `page.pdf()`, versão 1.1).
 
 ### Vitest
 
@@ -1091,7 +1510,31 @@ Playwright). Eles não são necessários para o deploy automático e podem ser a
 npm test
 ```
 
-A suíte cobre 234 casos em `tests/` (28 arquivos), incluindo paridade de dicionários i18n, detecção/normalização de locale, categorias padrão x customizadas, métodos de pagamento, códigos de erro de API, `labor-law` bilíngue, matriz de `resolveAmountTone`, renderização SSR de `<AmountValue />` em pt-BR/en-US, schemas bilíngues e `PATCH /api/account/locale` (CSRF, auth, `Zod.strict`, persistência e cookie): remoção de
+A suíte cobre **338 casos em 36 arquivos** em `tests/`, incluindo `pwa.test.ts` (10) — manifest
+standalone/ícones `any` e `maskable` separados, verificação física dos PNGs (`180×180`, `192×192`,
+`512×512`, RGB opaco), análise estática do `public/sw.js` (bypass de `/api/`, `?_rsc=`, não-`GET`,
+`Authorization`, ausência de rotas autenticadas, `CLEAR_ALL_CACHES` same-origin), headers de `sw.js`
+em `next.config.mjs`, exclusões/CSP (`manifest-src`, `worker-src`, `img-src`) no `middleware.ts`,
+paridade i18n das chaves de instalação/offline e SSR da página offline — além de
+`insights-core.test.ts` (24) —
+DTOs estritos sem PII/over-serialization, `findSensitiveKeysDeep`, modo índice sem valores absolutos,
+`normalize-index` (zero/negativos/`null`/divisão por zero/precisão), motor de cenários
+(Price/Avalanche/penhascos/consistência de escopo), sanitização CSV/SVG (`CWE-1236`/anti-XSS),
+endpoints `/api/insights/charts` (401, anti-IDOR, `Zod.strict`, headers privados, `mode=index`,
+rate limit 60/min com `Retry-After`) e `/api/insights/export-audit` (CSRF `CSRF_BLOCKED`/
+`CSRF_REJECTED`, `AuditLog` `privacy.report_exported` sem PII), além de paridade i18n e SSR do
+`<AmountValue />`/`PrivacyShieldBar` em Modo Discreto — e os novos `security-core.test.ts`
+(22), `session-cookie.test.ts` (3), `security-api.test.ts` (11) e `refund-pocket-atomic.test.ts` (5) —
+`DEMO_MODE` fail-closed, `__Host-cf_session`/fallback/limpeza, `Sec-Fetch-Site`/`CSRF_REJECTED` +
+auditoria, `getAllowedOrigins`, CSV Formula Injection (`CWE-1236`), limites de payload (`bulk-category`
+> 500 IDs, import > 2 MB/5000 linhas, smart-parse > 32 KB), anti-ReDoS (< 200 ms em 50 KB),
+  concorrência/estorno atômico do `RefundPocket` (duplo crédito/estorno, PATCH + bulk, DELETE com
+  `confirmReversePocket`, `409 CONFIRM_REVERSE_POCKET_REQUIRED` e auditoria), `/api/health` minimizado +
+  `/api/health/details` com `timingSafeEqual`, hardening de Markdown (`skipHtml`/`urlTransform`),
+  rate limit distribuído fail-closed, reset-password com bloqueio duplo IP+e-mail, rate limits de
+  register/smart-parse/reconcile, lockout por `(email, ipHash)` com fake timers/Turnstile,
+  `security-events` anti-IDOR sem PII, `AuditLog` (`privacy.account_exported`, `transaction.delete`,
+  `merchant_rule.*`, `security.csrf_rejected`) e paridade i18n — além de paridade de dicionários i18n, detecção/normalização de locale, categorias padrão x customizadas, métodos de pagamento, códigos de erro de API, `labor-law` bilíngue, matriz de `resolveAmountTone`, renderização SSR de `<AmountValue />` em pt-BR/en-US, schemas bilíngues e `PATCH /api/account/locale` (CSRF, auth, `Zod.strict`, persistência e cookie): remoção de
 CPF/CNPJ/cartão/conta/endereço/PIS/matrícula/contrato/chave Pix aleatória, cartão mascarado, linha
 digitável de boleto, raiz de CNPJ de MEI, homoglyphs, titular dinâmico sem rótulo e terceiros em
 Pix/TED, preservação de descrições comerciais, parsers de extrato/holerite/fatura/financiamento/outras
@@ -1143,15 +1586,33 @@ npx playwright install chromium
 npm run test:e2e
 ```
 
-A suíte sobe o app em modo demo na porta `3100` (`DEMO_MODE=true`). Em CI, o workflow instala o
-Chromium e publica o relatório em caso de falha. Os testes cobrem o cadastro com confirmação dos 10
+A suíte sobe o app em modo demo na porta `3100` (`DEMO_MODE=true`, `ALLOW_LOCAL_DEMO_MODE=true`,
+`E2E_DISABLE_RATE_LIMIT=true`, `NEXT_PUBLIC_APP_URL=http://localhost:3100`). Em CI, o workflow instala o
+Chromium e publica o relatório em caso de falha. São **61 cenários E2E** (42 existentes + 8 de
+`e2e/security-hardening.spec.ts` + 6 de `e2e/insights-studio.spec.ts` + 5 de `e2e/pwa.spec.ts`:
+`/manifest.webmanifest` público 200/standalone sem redirect; headers de `/sw.js` e ícones/apple-touch-icon
+200 `image/png`; `/offline` em desktop/mobile 390×844 pt-BR/en-US sem erros/CSP; Service Worker em
+produção cacheando apenas `/offline` + `/icons/*`, nunca `/api/*`/`?_rsc=`/páginas autenticadas, com
+logout limpando o `CacheStorage`; `<InstallAppCard />` com botão Android via
+`beforeinstallprompt` e passo a passo iOS Safari. Os 6 cenários de `e2e/insights-studio.spec.ts`: renderização dos 10 gráficos
+em desktop sem erros de console/CSP e sem requisições externas; Modo Discreto por atalho/botão sem
+valores em DOM/`aria-label`/`title` + auto-proteção por blur; Modo Índice com `GET
+/api/insights/charts?mode=index` sem valores absolutos + exportação CSV/SVG com auditoria e marca
+d'água; lente de escopo, drawer sanitizado, simulador local com zero rede, Raio-X, tabela acessível
+e CSV sem fórmula; mobile 390px em en-US/dark sem overflow; logout limpando DOM/cache e encerrando
+acesso. Os 8 cenários de `e2e/security-hardening.spec.ts`: exclusão de despesa `PROFESSIONAL RECEIVED` com modal/cancelamento/
+estorno no cofre; tentativas inválidas com mensagens dinâmicas + banner do Dashboard + cartão
+**Atividade recente de segurança** em pt-BR/en-US; bloqueio `ACCOUNT_LOCKED` em en-US; `/api/health`
+minimizado e `/api/health/details` 401; `/manual` pt/en sem HTML/links perigosos e sem violação de CSP;
+`/importar` + OCR sem requisições externas (assets `/ocr/`); CSV com `=HYPERLINK(...)` neutralizado por
+`'`; `CSRF_REJECTED` para `Sec-Fetch-Site: cross-site`/`same-site`). Os testes cobrem o cadastro com confirmação dos 10
 códigos, a recuperação de senha por código e por TOTP, o ciclo completo de 2FA (start, enable, TOTP,
 código de recuperação, reutilização e disable), a importação multi-documento (lote com metadata, rejeição
 de texto livre, wizard e seleção de tipo), a sincronização de conta/dívidas e o Dashboard saindo de
 `R$ 0,00` após extrato + cartão + financiamento, o seletor de mês, o parecer (quatro seções, exportação
 e API), a evolução mensal (página, API e estado vazio), a carteira de investimentos
 (criar/atualizar/remover), o reset financeiro (senha + `ZERAR`, preservação da conta e estado vazio) e
-o acesso às páginas `/termos` e `/privacidade`. Os 39 testes E2E incluem também o seletor de idioma
+o acesso às páginas `/termos` e `/privacidade`. Os testes E2E incluem também o seletor de idioma
 (`PT | EN`) em `/login` e no fluxo autenticado (dashboard nas 4 abas, `/transacoes`, `/evolucao`,
 `/configuracoes` e `/manual`), persistência de `cf_locale`/`User.locale` após reload, formatação BRL
 em `en-US`, tons semânticos `in`/`out`/`transfer`/`neutral`, preservação de `Category.color` nos
@@ -1193,30 +1654,83 @@ Efetivos** x **Adiantamento Quinzenal (Transferência neutra)** na aba Holerite.
 
 ## 15. Observabilidade
 
-- `/api/health` retorna status, modo (demo/produção) e versão.
-- `src/lib/logger.ts` centraliza logs JSON com redação de campos sensíveis.
+- `/api/health` é público e **minimizado**: retorna somente `{ "status": "ok" }` com
+  `Cache-Control: no-store`, sem modo, versão, banco ou configuração.
+- `/api/health/details` concentra o diagnóstico: exige `Authorization: Bearer <HEALTHCHECK_TOKEN>`
+  (comparado em tempo constante via `crypto.timingSafeEqual` sobre SHA-256) **ou** sessão
+  autenticada, retornando `{ status, mode, version, db: { configured } }`; sem credencial → `401`.
+- `src/lib/logger.ts` centraliza logs JSON com redação de campos sensíveis; falhas de Redis no rate
+  limit e falhas de auditoria geram log JSON estruturado sem PII.
 - `global-error.tsx` registra erros de UI com `digest`, sem dados financeiros.
-- Alertas sugeridos: falhas de login, erros 5xx, latência de APIs externas.
+- Alertas sugeridos: `security.csrf_rejected`, `security.login_global_throttle`, `auth.login_failed`,
+  falhas de Redis (`rate_limit_redis_failed`/`rate_limit_unavailable`), erros 5xx e latência de APIs.
 
 ## 16. Roadmap técnico
 
-- Adicionar WebAuthn/passkeys.
-- OpenTelemetry + Sentry.
-- Suporte a múltiplas moedas e cartões.
-- Integração Open Finance para importação automática.
-- Banco gerenciado (Neon/Supabase) com migrações versionadas.
+Itens das Fases 1 e 2 concluídos nesta revisão (detalhados nas seções 5–9): `DEMO_MODE` fail-closed,
+cookie `__Host-cf_session`, CSRF `Sec-Fetch-Site` + `APP_URL` unificado, anti CSV Formula Injection,
+limites/anti-ReDoS, cofre atômico + estorno em `DELETE`, health minimizado, hardening de Markdown/
+`pdfjs-dist`/OCR self-hosted/CSP, `xlsx` seguro, rate limit distribuído fail-closed com Redis, lockout
+por `(email, ipHash)` + freio global, Turnstile opcional, Atividade recente de segurança, ESLint CLI flat
+config, CI/CodeQL/Dependabot e testes/docs/PDFs atualizados.
+
+Concluído também o **Laboratório Visual LGPD by design**: `PrivacyShieldBar`, Modo Discreto com
+auto-blur, Modo Índice Base 100 server-side, Raio-X de Privacidade, DTOs estritos `chart-dtos`,
+10 visualizações interativas em `charts/studio/`, endpoints `/api/insights/*` com rate limit e cache
+privado, exportações seguras CSV/SVG/PNG/Print, limpeza de cache SWR e testes Vitest/E2E dedicados.
+
+Concluído também o **PWA instalável Android/iOS** com manifest nativo, ícones `any`/`maskable` +
+`apple-icon.png`, Service Worker mínimo sem cache de dados financeiros, página `/offline`
+bilíngue, `<InstallAppCard />` discreto e limpeza de `CacheStorage` no logout.
+
+Próximos passos planejados:
+
+- WebAuthn/passkeys como segundo fator resistente a phishing.
+- Checagem de senhas vazadas (HIBP) no cadastro/troca (k-anonymity).
+- `RefundPocketLedger` (livro-razão imutável de créditos/estornos) para auditoria financeira completa.
+- Reavaliar expiração de sessão/senha (15 dias) com opção de "lembrar dispositivo".
+- Opt-in explícito de Gemini (consentimento por usuário) e revisão de privacidade do provedor.
+- HMAC com pepper gerenciado (KMS/Vercel Secrets) para campos sensíveis.
+- Tabela `Session` (revogação individual por dispositivo) e RLS no Neon.
+- OpenTelemetry + Sentry com scrubbing de PII.
+- Suporte a múltiplas moedas e cartões e integração Open Finance.
 
 ## 17. Limitações conhecidas
 
-- O OCR é executado no navegador e depende da qualidade da imagem; PDFs escaneados usam as 12
-  primeiras páginas por padrão (configurável no wizard).
+- O OCR é executado no navegador (assets self-hosted em `/ocr/`) e depende da qualidade da imagem;
+  PDFs escaneados usam as 12 primeiras páginas por padrão (configurável no wizard). O download inicial
+  dos modelos `por`/`eng` (~4,3 MB gzip) ocorre uma vez a partir da própria origem.
 - A reconstrução espacial cobre a maioria dos layouts de 1 e 2 colunas, mas PDFs com tabelas muito
   irregulares podem exigir revisão manual.
 - O parser de financiamento depende de rótulos textuais reconhecíveis no contrato.
-- A classificação por IA depende de `GEMINI_API_KEY`; sem ela o fallback heurístico é usado.
+- A classificação por IA depende de `GEMINI_API_KEY`; sem ela o fallback heurístico é usado. O texto
+  enviado é sanitizado e limitado a 32 KB / 500 linhas.
 - Cotações e indicadores dependem de APIs públicas.
-- O modo demo não persiste dados.
+- O modo demo não persiste dados e é proibido em `VERCEL_ENV=production`.
+- Rate limit distribuído e lockout dependem de Upstash Redis em produção; indisponibilidade do Redis
+  faz as rotas protegidas falharem fechado (`429 RATE_LIMITED` com `Retry-After`) em vez de degradar.
+- O lockout por `(email, ipHash)` usa o IP do cabeçalho `x-forwarded-for` confiado pela Vercel; proxies
+  mal configurados fora da Vercel podem exigir ajuste de confiança.
+- Turnstile é opcional; sem as chaves configuradas não há desafio anti-bot (apenas rate limit/lockout).
 - Seed usa dados anonimizados de referência; não representa uma pessoa real.
+- O Laboratório Visual depende de dados agregados (transações até o limite do dashboard, dívidas
+  ativas, recorrências e holerite mais recente). Em modo demo sem holerite importado, a cachoeira do
+  holerite exibe estado vazio acessível.
+- O Modo Índice (Base 100) é uma renormalização matemática para compartilhamento seguro: percentuais e
+  índices não substituem os valores originais para fins contábeis/fiscais. A simulação "E-Se" é
+  educativa, roda em memória e não persiste cenários; o `newInstallmentMonthly` considera apenas
+  compras parceladas recentes do cartão.
+- O Modo Discreto oculta valores no DOM/eixos/tooltips/aria-labels dos componentes compatíveis; valores
+  em texto livre previamente importado (descrições/notas) não são renderizados nos gráficos (rótulos
+  são sanitizados), mas capturas de tela externas do dispositivo não são bloqueadas pelo navegador.
+- A exportação PNG desenha o SVG sanitizado em `<canvas>`; navegadores sem suporte a SVG em canvas
+  podem falhar silenciosamente nesse formato (CSV/SVG/Impressão continuam disponíveis).
+- O Service Worker é registrado apenas em produção/HTTPS (ou localhost) e não oferece uso offline de
+  dados financeiros: a página `/offline` é estática e sem PII; o app instalado exige conexão para
+  autenticar e carregar qualquer tela/API. No iOS, a instalação é manual via Safari
+  (Compartilhar → Adicionar à Tela de Início), pois o sistema não expõe `beforeinstallprompt`.
+- O ícone Apple é servido pela convenção `src/app/apple-icon.png` (rota estática `/apple-icon.png`,
+  sem hash de conteúdo no caminho); os ícones Android são servidos de `public/icons/`.
 
 ## 18. Internacionalização (i18n) e cores semânticas
 
@@ -1286,6 +1800,26 @@ Efetivos** x **Adiantamento Quinzenal (Transferência neutra)** na aba Holerite.
 - **Confirmações bilíngues**: `deleteAccountSchema` aceita `EXCLUIR` ou `DELETE`;
   `resetFinancialSchema` aceita `ZERAR` ou `RESET`. Os modais em Configurações exibem a palavra
   esperada no idioma ativo (`confirmWord.delete` / `confirmWord.reset`).
+- **Chaves de segurança (Fases 1 e 2)**: erros `errors.CSRF_REJECTED`, `errors.PAYLOAD_TOO_LARGE`,
+  `errors.CAPTCHA_FAILED` (além de `CSRF_BLOCKED`, `RATE_LIMITED`, `ACCOUNT_LOCKED`,
+  `CONFIRM_REVERSE_POCKET_REQUIRED`); login dinâmico (`auth.loginLockedMinutes`,
+  `auth.loginAttemptsRemaining`, `auth.loginRateLimited`); exclusão/estorno (`transactions.deleteTitle`,
+  `transactions.deleteReverseTitle`, `transactions.deleteReverseWarning`,
+  `transactions.deleteConfirmReverse`, `transactions.deleteConfirmAction`, `transactions.deleteDone`,
+  `transactions.deleteReverseDone`); cartão de atividade (`settings.securityEvents.*`, incluindo uma
+  chave por ação auditada); banner do Dashboard (`dashboard.securityAlert.*`); textos de políticas
+  (`settings.policy.session/rateLimit/csrf.text`). Paridade validada em `tests/security-core.test.ts` e
+  `tests/i18n-and-tones.test.ts` (sem chaves vazias, `enUS satisfies Messages`).
+- **Laboratório Visual (pt-BR/en-US):** `nav.insights`, `meta.insights`, `privacy.*` (barra de
+  privacidade, Modo Discreto/Índice, Raio-X, auto-proteção, unidade de índice/máscaras),
+  `amount.aria.masked`, `insights.*` (títulos, descrições, sumários acessíveis, colunas de tabela,
+  severidades, decisões, níveis de dívida, fases, tipos de holerite, passo seguinte, estados vazios
+  e aviso CVM) e `dashboard.securityAlert.dismiss`. `tests/insights-core.test.ts` valida paridade
+  estrita e ausência de valores vazios.
+- **PWA (pt-BR/en-US):** `settings.pwa.*` (título, descrição, status instalado, botão
+  "Instalar app", dica Android/Chrome/Edge, passo a passo iOS Safari e nota de privacidade LGPD) e
+  `offline.*` (status, título, descrição, botão "Tentar novamente" e aviso de privacidade), com
+  paridade estrita validada em `tests/pwa.test.ts`.
 
 ### 18.2 Tokens semânticos e fonte única de verdade
 
@@ -1343,4 +1877,82 @@ Efetivos** x **Adiantamento Quinzenal (Transferência neutra)** na aba Holerite.
   permitir o render SSR de componentes TSX nos testes unitários.
 
 <!-- BEGIN GENERATED -->
+
+<!-- Gerado automaticamente por scripts/generate-docs.ts em 2026-12-18. -->
+
+### Categorias padrão
+
+| Categoria | Slug | Tipo | Cor |
+| --- | --- | --- | --- |
+| Salário e Proventos | `salario` | INCOME | `#16a34a` |
+| Reembolsos Corporativos | `reembolsos` | INCOME | `#0d9488` |
+| Outras Receitas | `outras-receitas` | INCOME | `#10b981` |
+| Manutenção carro | `manutencao-carro` | EXPENSE | `#f97316` |
+| Combustível | `combustivel` | EXPENSE | `#eab308` |
+| Deslocamento Uber | `deslocamento-uber` | EXPENSE | `#0ea5e9` |
+| Refeição | `refeicao` | EXPENSE | `#ec4899` |
+| Alimentação | `alimentacao` | EXPENSE | `#22c55e` |
+| Viagens e Hospedagem | `viagens-hospedagem` | EXPENSE | `#8b5cf6` |
+| Saúde e Farmácia | `saude-farmacia` | EXPENSE | `#10b981` |
+| Seguros, Taxas e Assinaturas | `seguros-taxas-assinaturas` | EXPENSE | `#64748b` |
+| Compras e Outros | `compras-outros` | EXPENSE | `#a855f7` |
+| Outros | `outros` | EXPENSE | `#94a3b8` |
+
+### Valores financeiros de referência (seed anonimizado)
+
+| Item | Valor | Observação |
+| --- | --- | --- |
+| Salário líquido | R$ 5.929,94 | Receita mensal de referência |
+| Adiantamento salarial | R$ 2.501,66 | Receita quinzenal |
+| Cheque especial (saldo) | -R$ 4.222,06 | Saldo devedor da conta |
+| Limite do cheque especial | R$ 14.220,00 | Crédito disponível |
+| Cheque especial (taxa) | 8,00% | Ao mês |
+| Parcela do veículo | R$ 1.390,06 | Financiamento |
+| Taxa do veículo | 1,71% | Ao mês |
+| Taxa anual do veículo | 22,56% | Ao ano |
+| Parcelas pagas | 38/60 | Financiamento do veículo |
+| Quitação do veículo | R$ 25.637,87 | Saldo para quitar hoje |
+| Veículo em dia | R$ 30.581,32 | Saldo mantendo as parcelas |
+| Consignado (mín.) | R$ 21.067,15 | Saldo devedor mínimo |
+| Consignado (máx.) | R$ 27.510,48 | Saldo devedor máximo |
+| Fatura do cartão | R$ 3.894,54 | Fatura atual |
+| Parcelas futuras | R$ 1.397,44 | Compromisso futuro |
+| Seguros | R$ 249,39 | Recorrente mensal |
+| Doações | R$ 175,00 | Recorrente mensal |
+
+### Políticas de segurança
+
+| Política | Valor |
+| --- | --- |
+| Duração da sessão | 15 dias |
+| Validade da senha | 15 dias |
+| Histórico de senhas | 3 últimas |
+| Tentativas de login | 5 por (e-mail + dispositivo/IP) antes do bloqueio |
+| Bloqueio temporário | 15 minutos por (e-mail normalizado + ipHash), sem estender a janela |
+| Freio secundário global | 15 falhas/60 min por conta → Turnstile (se configurado) ou backoff de 5 min |
+| Rate limit distribuído | Upstash Redis obrigatório em produção (fail-closed); fallback em memória só em dev/test/E2E local |
+| Reset de senha | 5 tentativas/15 min por IP + 5 tentativas/60 min por e-mail normalizado; sucesso zera contadores |
+| Proteção anti-bot | Cloudflare Turnstile opcional (CAPTCHA_FAILED quando configurado) |
+| Códigos de recuperação | 10 de uso único gerados no cadastro |
+| Validade de tokens de e-mail (legado) | 24 horas |
+| Hash de senha | bcrypt custo 12 |
+| Criptografia de campos | AES-256-GCM |
+| Cookie de sessão | `__Host-cf_session` (HttpOnly, Secure, SameSite=Strict, Path=/, sem Domain) em produção; fallback `cf_session` local |
+| CSRF | Origin obrigatório + `Sec-Fetch-Site` (`same-origin`/`none`); `APP_URL`/`NEXT_PUBLIC_APP_URL` unificados |
+| Limites de payload | Importação: 2 MB / 5.000 linhas; smart-parse: 32 KB / 500 linhas; bulk: 500 IDs |
+| Sanitização client-side | Teto de 500.000 caracteres; CSV de reembolso imune a Formula Injection (CWE-1236) |
+| Dependências client-side | SheetJS 0.20.3 (tarball oficial), `pdfjs-dist` com `isEvalSupported: false`, OCR self-hosted em `/ocr/` |
+| Modo demonstração | Fail-closed: `DEMO_MODE=true` proibido em `VERCEL_ENV=production` |
+| Privacidade visual | Modo Discreto (Ctrl/Cmd+Shift+H + auto-blur por aba/foco/inatividade 3 min) e Modo Índice Base 100 normalizado no servidor |
+| DTOs de visualização | `chart-dtos.ts` com Zod `.strict()`, rótulos sanitizados, sem PII/userId/entidades Prisma no RSC |
+| Endpoints de insights | `GET /api/insights/charts` (60 req/min, `Cache-Control: private, no-store`, `Vary: Cookie`) e `POST /api/insights/export-audit` (`privacy.report_exported`) |
+| Exportações de gráficos | CSV anti Formula Injection (`CWE-1236`), SVG sem `<script>`/`<foreignObject>`/`on*`, PNG via SVG sanitizado, watermark Base 100 e selo de impressão |
+| PWA instalável | `/manifest.webmanifest` nativo (`display: standalone`), ícones opacos `any`/`maskable` 192/512 + `apple-icon.png` 180×180, `public/sw.js` sem cache de `/api/*`/`?_rsc=`/páginas autenticadas, `/offline` estática e `CLEAR_ALL_CACHES` no logout |
+
+### Modelos do banco
+
+Modelos: `User`, `LoginFailureLock`, `EmailToken`, `PasswordHistory`, `RecoveryCode`, `Category`, `Transaction`, `Account`, `Debt`, `RecurringExpense`, `RefundPocket`, `MerchantRule`, `ImportBatch`, `Investment`, `MonthlySnapshot`, `CreditCardStatement`, `Payslip`, `PayslipItem`, `PayslipLoan`, `AuditLog`.
+
+Enums: `EmailTokenPurpose`, `CategoryKind`, `TransactionType`, `ReimbursementStatus`, `TransactionScope`, `ImportSource`, `ImportDocumentType`, `DebtKind`, `PaymentMethod`, `PayslipKind`, `PayslipItemKind`, `InvestmentKind`.
+
 <!-- END GENERATED -->

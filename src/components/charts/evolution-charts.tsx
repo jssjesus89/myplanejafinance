@@ -13,6 +13,7 @@ import {
   YAxis,
 } from "recharts";
 import { ChartTooltip } from "@/components/charts/chart-tooltip";
+import { usePrivacy } from "@/components/privacy/privacy-provider";
 import { useI18n } from "@/lib/i18n/provider";
 import { FINANCE_CHART_COLORS } from "@/lib/finance/amount-tone";
 
@@ -31,17 +32,9 @@ type WealthPoint = {
   netWorth: number | null;
 };
 
-function compact(value: number, locale: "pt-BR" | "en-US") {
-  return new Intl.NumberFormat(locale, {
-    style: "currency",
-    currency: "BRL",
-    notation: "compact",
-    maximumFractionDigits: 1,
-  }).format(value);
-}
-
 export function EvolutionCashflowChart({ data }: { data: CashflowPoint[] }) {
-  const { t, locale } = useI18n();
+  const { t } = useI18n();
+  const privacy = usePrivacy();
   return (
     <div className="h-72 w-full">
       <ResponsiveContainer width="100%" height="100%">
@@ -57,7 +50,7 @@ export function EvolutionCashflowChart({ data }: { data: CashflowPoint[] }) {
             tickLine={false}
             axisLine={false}
             tick={{ fontSize: 10, fill: "hsl(var(--muted-foreground))" }}
-            tickFormatter={(value) => compact(Number(value), locale)}
+            tickFormatter={(value) => privacy.formatCompactMoney(Number(value))}
             width={64}
           />
           <Tooltip
@@ -112,7 +105,8 @@ export function EvolutionCashflowChart({ data }: { data: CashflowPoint[] }) {
 }
 
 export function EvolutionWealthChart({ data }: { data: WealthPoint[] }) {
-  const { t, locale } = useI18n();
+  const { t } = useI18n();
+  const privacy = usePrivacy();
   return (
     <div className="h-72 w-full">
       <ResponsiveContainer width="100%" height="100%">
@@ -128,7 +122,7 @@ export function EvolutionWealthChart({ data }: { data: WealthPoint[] }) {
             tickLine={false}
             axisLine={false}
             tick={{ fontSize: 10, fill: "hsl(var(--muted-foreground))" }}
-            tickFormatter={(value) => compact(Number(value), locale)}
+            tickFormatter={(value) => privacy.formatCompactMoney(Number(value))}
             width={64}
           />
           <Tooltip

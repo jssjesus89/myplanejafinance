@@ -9,6 +9,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { useI18n } from "@/lib/i18n/provider";
+import { isExternalMarkdownUrl, safeMarkdownUrl } from "@/lib/markdown";
 import { cn } from "@/lib/utils";
 
 type Heading = {
@@ -185,6 +186,8 @@ export function ManualViewer({
             <div ref={contentRef} className="prose-manual">
               <ReactMarkdown
                 remarkPlugins={[remarkGfm]}
+                skipHtml
+                urlTransform={(url) => safeMarkdownUrl(url) ?? ""}
                 components={{
                   h1: ({ children }) => (
                     <h1 className="mb-4 text-2xl font-semibold tracking-tight">{children}</h1>
@@ -228,11 +231,24 @@ export function ManualViewer({
                       {children}
                     </pre>
                   ),
-                  a: ({ href, children }) => (
-                    <a href={href} className="font-medium text-primary underline-offset-4 hover:underline">
-                      {children}
-                    </a>
-                  ),
+                  a: ({ href, children }) => {
+                    const safeHref = safeMarkdownUrl(href);
+                    if (!safeHref) {
+                      return <span>{children}</span>;
+                    }
+                    const external = isExternalMarkdownUrl(safeHref);
+                    return (
+                      <a
+                        href={safeHref}
+                        className="font-medium text-primary underline-offset-4 hover:underline"
+                        {...(external
+                          ? { target: "_blank", rel: "noopener noreferrer" }
+                          : {})}
+                      >
+                        {children}
+                      </a>
+                    );
+                  },
                   table: ({ children }) => (
                     <div className="scroll-thin mt-4 overflow-x-auto rounded-xl border">
                       <table className="w-full border-collapse text-left text-sm">{children}</table>

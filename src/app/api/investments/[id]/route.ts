@@ -16,7 +16,7 @@ type Params = { params: Promise<{ id: string }> };
 
 /** Atualiza uma posição de investimento existente (escopo por usuário). */
 export async function PATCH(request: Request, { params }: Params) {
-  const guard = guardRequest(request);
+  const guard = await guardRequest(request);
   if (guard) return guard;
 
   const auth = await requireApiUser();
@@ -51,7 +51,7 @@ export async function PATCH(request: Request, { params }: Params) {
 
 /** Remove uma posição de investimento existente. */
 export async function DELETE(request: Request, { params }: Params) {
-  const guard = guardRequest(request);
+  const guard = await guardRequest(request);
   if (guard) return guard;
 
   const auth = await requireApiUser();

@@ -1,11 +1,19 @@
-import { apiError, guardRequest, json, readJson, requireApiUser } from "@/lib/api";
+import {
+  apiError,
+  clientIpHash,
+  guardRequest,
+  json,
+  rateLimitError,
+  readJson,
+  requireApiUser,
+} from "@/lib/api";
 import { rateLimit } from "@/lib/auth/rate-limit";
 import { verifyPassword } from "@/lib/auth/password";
 import { addAuditLog, findUserById, issueRecoveryCodes } from "@/lib/repository";
 import { firstError, recoveryCodesSchema } from "@/lib/validators";
 
 export async function POST(request: Request) {
-  const guard = guardRequest(request);
+  const guard = await guardRequest(request);
   if (guard) return guard;
 
   const auth = await requireApiUser();
@@ -14,9 +22,11 @@ export async function POST(request: Request) {
   const limit = await rateLimit(`recovery-codes:${auth.user.id}`, 5, 15 * 60 * 1000);
   if (!limit.success) {
     const minutes = Math.max(1, Math.ceil(limit.retryAfterSeconds / 60));
-    return apiError(`Muitas solicitações. Aguarde ${minutes} minuto(s).`, 429, "RATE_LIMITED", {
-      retryAfter: limit.retryAfterSeconds,
-    });
+    return rateLimitError(
+      limit,
+      `Muitas solicitações. Aguarde ${minutes} minuto(s).`,
+      "RATE_LIMITED",
+    );
   }
 
   const body = await readJson(request);
@@ -36,6 +46,7 @@ export async function POST(request: Request) {
   await addAuditLog({
     userId: user.id,
     action: "security.recovery_codes_regenerated",
+    ipHash: clientIpHash(request),
     metadata: { count: recoveryCodes.length },
   });
 

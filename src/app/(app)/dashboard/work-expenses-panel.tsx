@@ -188,23 +188,22 @@ export function WorkExpensesPanel({
     }
   }, [linkOpen, creditsWithAvailability, selectedCreditId]);
 
-  const adjustPocket = async (delta: number) => {
-    if (!delta) return;
-    const next = round2(Math.max(0, pocket + delta));
-    const data = await patchJson<{ balance: number }>("/api/refunds", { balance: next });
-    setPocket(data.balance);
-  };
-
   const confirmReceipt = async (transaction: Transaction) => {
     setBusyId(transaction.id);
     setError(null);
     setNotice(null);
     try {
-      await patchJson(`/api/transactions/${transaction.id}`, {
+      // O servidor faz o update condicional PENDING→RECEIVED e credita o
+      // RefundPocket atomicamente (sem duplo crédito no cliente).
+      const data = await patchJson<{
+        transaction?: Transaction;
+        pocketBalance?: number;
+        pocketCredited?: boolean;
+      }>(`/api/transactions/${transaction.id}`, {
         reimbursementStatus: "RECEIVED",
       });
-      if (transaction.reimbursementStatus !== "RECEIVED") {
-        await adjustPocket(transaction.amount);
+      if (typeof data.pocketBalance === "number") {
+        setPocket(data.pocketBalance);
       }
       setOverrides((current) => ({
         ...current,
@@ -386,13 +385,22 @@ export function WorkExpensesPanel({
     setNotice(null);
     try {
       const marker = `Reembolso vinculado ao crédito ${selectedCredit.credit.id}`;
+      let latestPocketBalance: number | undefined;
       for (const id of selectedExpenseIds) {
-        await patchJson(`/api/transactions/${id}`, {
+        const data = await patchJson<{
+          transaction?: Transaction;
+          pocketBalance?: number;
+        }>(`/api/transactions/${id}`, {
           reimbursementStatus: "RECEIVED",
           notes: marker,
         });
+        if (typeof data.pocketBalance === "number") {
+          latestPocketBalance = data.pocketBalance;
+        }
       }
-      await adjustPocket(selectedTotal);
+      if (typeof latestPocketBalance === "number") {
+        setPocket(latestPocketBalance);
+      }
       setOverrides((current) => {
         const next = { ...current };
         for (const id of selectedExpenseIds) {

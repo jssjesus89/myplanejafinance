@@ -7,7 +7,7 @@ export const dynamic = "force-dynamic";
 
 /** Atualiza a preferência de idioma do usuário autenticado e renova o cookie cf_locale. */
 export async function PATCH(request: Request) {
-  const guard = guardRequest(request);
+  const guard = await guardRequest(request);
   if (guard) return guard;
 
   const auth = await requireApiUser();

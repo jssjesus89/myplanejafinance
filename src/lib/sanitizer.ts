@@ -1,5 +1,18 @@
 import { normalizeText } from "@/lib/utils";
 
+/**
+ * Teto defensivo de entrada para o pipeline client-side de sanitização. Entradas
+ * maiores são truncadas antes de qualquer regex (mitiga ReDoS/consumo excessivo).
+ */
+export const MAX_SANITIZE_INPUT_LENGTH = 500_000;
+
+function boundSanitizeInput(input: string | null | undefined): string {
+  const value = typeof input === "string" ? input : "";
+  return value.length > MAX_SANITIZE_INPUT_LENGTH
+    ? value.slice(0, MAX_SANITIZE_INPUT_LENGTH)
+    : value;
+}
+
 export type RedactionFinding = {
   type: string;
   count: number;
@@ -153,7 +166,9 @@ const RULES: Rule[] = [
   },
   {
     type: "Telefone",
-    pattern: /(?:\+?55\s*)?(?:\(?\d{2}\)?\s*)?9?\d{4}[-\s]?\d{4}\b/g,
+    // `(?<!\d)` evita varredura quadrática em sequências numéricas longas
+    // (sem ele, cada posição interna tenta novamente os prefixos opcionais).
+    pattern: /(?<!\d)(?:\+?55\s*)?(?:\(?\d{2}\)?\s*)?9?\d{4}[-\s]?\d{4}\b/g,
     replacement: "[TELEFONE REMOVIDO]",
   },
   {
@@ -200,7 +215,7 @@ function looksLikePersonName(value: string) {
  * Executado apenas localmente; o nome nunca é enviado.
  */
 export function detectHolderName(text: string): string | null {
-  const lines = (text ?? "")
+  const lines = boundSanitizeInput(text)
     .split(/\r?\n/)
     .map((line) => line.replace(/\s+/g, " ").trim())
     .filter(Boolean)
@@ -294,9 +309,23 @@ export function redactTransferCounterparty(input: string): { text: string; count
 // API principal
 // ---------------------------------------------------------------------------
 
-function countMatches(text: string, pattern: RegExp) {
-  const matches = text.match(pattern);
-  return matches ? matches.length : 0;
+function replaceWithCount(
+  text: string,
+  pattern: RegExp,
+  replacement: string,
+): { text: string; count: number } {
+  let count = 0;
+  // Substituição em passada única (evita varrer o texto duas vezes por regra).
+  // Regras com referência de grupo (`$1`) recebem o grupo capturado.
+  const replaced = text.replace(pattern, (...args: unknown[]) => {
+    count += 1;
+    if (replacement === "$1") {
+      const group = args[1];
+      return typeof group === "string" ? group : "";
+    }
+    return replacement;
+  });
+  return count > 0 ? { text: replaced, count } : { text, count: 0 };
 }
 
 export function redactPII(input: string, options?: SanitizeOptions): RedactionResult {
@@ -316,7 +345,7 @@ function applyRedaction(
   options: SanitizeOptions | undefined,
   maxLength: number | null,
 ): RedactionResult {
-  let text = normalizeHomoglyphs(input ?? "");
+  let text = normalizeHomoglyphs(boundSanitizeInput(input));
   const findings: RedactionFinding[] = [];
 
   if (options?.holderName) {
@@ -328,10 +357,10 @@ function applyRedaction(
   }
 
   for (const rule of RULES) {
-    const count = countMatches(text, rule.pattern);
-    if (count > 0) {
-      findings.push({ type: rule.type, count });
-      text = text.replace(rule.pattern, rule.replacement);
+    const result = replaceWithCount(text, rule.pattern, rule.replacement);
+    if (result.count > 0) {
+      findings.push({ type: rule.type, count: result.count });
+      text = result.text;
     }
   }
 
@@ -344,10 +373,14 @@ function applyRedaction(
   }
 
   // Remove sequências numéricas longas remanescentes (protocolos internos).
-  const longNumbers = text.match(/\b\d{8,}\b/g)?.length ?? 0;
-  if (longNumbers > 0) {
-    findings.push({ type: "Identificador numérico", count: longNumbers });
-    text = text.replace(/\b\d{8,}\b/g, "[IDENTIFICADOR REMOVIDO]");
+  const longNumbers = replaceWithCount(
+    text,
+    /\b\d{8,}\b/g,
+    "[IDENTIFICADOR REMOVIDO]",
+  );
+  if (longNumbers.count > 0) {
+    findings.push({ type: "Identificador numérico", count: longNumbers.count });
+    text = longNumbers.text;
   }
 
   text = text

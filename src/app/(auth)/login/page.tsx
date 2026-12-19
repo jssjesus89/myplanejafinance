@@ -20,6 +20,7 @@ export default async function LoginPage({
       isDemo={env.demoMode}
       reset={params.reset === "1"}
       next={params.next?.startsWith("/") ? params.next : "/dashboard"}
+      turnstileSiteKey={process.env.NEXT_PUBLIC_TURNSTILE_SITE_KEY ?? ""}
     />
   );
 }

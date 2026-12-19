@@ -130,6 +130,24 @@ model User {
   @@index([email])
 }
 
+/// Lockout por par (email normalizado, ipHash) — o IP bruto nunca é persistido.
+/// Substitui o bloqueio global da conta (anti-DoS de terceiros contra um e-mail).
+model LoginFailureLock {
+  id             String    @id @default(cuid())
+  email          String
+  ipHash         String
+  failedAttempts Int       @default(0)
+  lockedUntil    DateTime?
+  lastFailedAt   DateTime  @default(now())
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  @@unique([email, ipHash])
+  @@index([email, lastFailedAt])
+}
+
+/// DEPRECIADO/INATIVO: mantido apenas por compatibilidade de migrations.
+/// Nenhuma rota pública de recuperação/reset depende deste modelo.
 model EmailToken {
   id        String            @id @default(cuid())
   userId    String

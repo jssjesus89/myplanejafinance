@@ -1,5 +1,12 @@
-import { apiError, guardRequest, json, readJson, requireApiUser } from "@/lib/api";
-import { getRefundPocket, setRefundPocket } from "@/lib/repository";
+import {
+  apiError,
+  clientIpHash,
+  guardRequest,
+  json,
+  readJson,
+  requireApiUser,
+} from "@/lib/api";
+import { addAuditLog, getRefundPocket, setRefundPocket } from "@/lib/repository";
 import { firstError, refundPocketSchema } from "@/lib/validators";
 
 export const dynamic = "force-dynamic";
@@ -12,7 +19,7 @@ export async function GET() {
 }
 
 export async function PATCH(request: Request) {
-  const guard = guardRequest(request);
+  const guard = await guardRequest(request);
   if (guard) return guard;
 
   const auth = await requireApiUser();
@@ -24,6 +31,17 @@ export async function PATCH(request: Request) {
   const parsed = refundPocketSchema.safeParse(body);
   if (!parsed.success) return apiError(firstError(parsed.error), 422, "VALIDATION_ERROR");
 
+  const previous = await getRefundPocket(auth.user.id);
   const balance = await setRefundPocket(auth.user.id, parsed.data.balance);
+  const delta = Number((balance - previous).toFixed(2));
+  await addAuditLog({
+    userId: auth.user.id,
+    action: "refund_pocket.adjust",
+    ipHash: clientIpHash(request),
+    metadata: {
+      direction: delta > 0 ? "increase" : delta < 0 ? "decrease" : "same",
+      delta: Math.abs(delta),
+    },
+  });
   return json({ ok: true, balance });
 }

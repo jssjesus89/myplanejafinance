@@ -28,6 +28,11 @@ import { Label } from "@/components/ui/label";
 import { Progress } from "@/components/ui/progress";
 import { PasswordField } from "@/components/auth/password-field";
 import { LanguageSwitcher } from "@/components/language-switcher";
+import { SecurityEventsCard } from "@/components/security-events-card";
+import { InstallAppCard } from "@/components/pwa/install-app-card";
+import { PrivacyAutoBlurPreference } from "@/components/privacy/privacy-preferences-card";
+import { clearSwrCache } from "@/lib/swr-cache";
+import { clearPwaCaches } from "@/lib/pwa-cache";
 import { ApiError, deleteJson, postJson } from "@/lib/client";
 import { useI18n } from "@/lib/i18n/provider";
 import { evaluatePassword } from "@/lib/password-strength";
@@ -128,7 +133,7 @@ export function SecurityPanel({
 
     setChanging(true);
     try {
-      const data = await postJson<{ message: string }>("/api/auth/change-password", {
+      await postJson<{ message: string }>("/api/auth/change-password", {
         currentPassword,
         newPassword,
       });
@@ -299,6 +304,8 @@ export function SecurityPanel({
     setPrivacyNotice(null);
     try {
       await postJson("/api/auth/logout-all", {});
+      clearSwrCache();
+      await clearPwaCaches();
       router.replace("/login");
       router.refresh();
     } catch (err) {
@@ -327,6 +334,8 @@ export function SecurityPanel({
       setResetNotice(`${t("settings.privacy.resetSuccess")} (${total} ${t("settings.resetSuccessSuffix")})`);
       setResetPassword("");
       setResetConfirmation("");
+      // Reset financeiro invalida qualquer cache de gráficos/dashboards em memória.
+      clearSwrCache();
       router.refresh();
     } catch (err) {
       setResetError(
@@ -348,6 +357,8 @@ export function SecurityPanel({
         confirmation: deleteConfirmation,
       });
       setPrivacyNotice(data.message);
+      clearSwrCache();
+      await clearPwaCaches();
       router.replace(data.redirect ?? "/");
       router.refresh();
     } catch (err) {
@@ -370,6 +381,7 @@ export function SecurityPanel({
         <p className="mt-1.5 max-w-2xl text-sm text-muted-foreground">
           {t("settings.securitySubtitle")}
         </p>
+        <PrivacyAutoBlurPreference />
       </div>
 
       <Card data-testid="settings-language-card">
@@ -386,6 +398,8 @@ export function SecurityPanel({
           <LanguageSwitcher testId="settings-language-switcher" />
         </CardContent>
       </Card>
+
+      <InstallAppCard />
 
       <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
         <Card>
@@ -850,6 +864,8 @@ export function SecurityPanel({
           </details>
         </CardContent>
       </Card>
+
+      <SecurityEventsCard />
 
       <Card>
         <CardHeader>

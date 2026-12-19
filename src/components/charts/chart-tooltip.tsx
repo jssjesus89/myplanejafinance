@@ -2,6 +2,7 @@
 
 import * as React from "react";
 import { useI18n } from "@/lib/i18n/provider";
+import { usePrivacy } from "@/components/privacy/privacy-provider";
 import { amountTonePrefix, resolveAmountTone, type AmountTone } from "@/lib/finance/amount-tone";
 import { cn } from "@/lib/utils";
 
@@ -32,6 +33,7 @@ export function ChartTooltip({
   labelFormatter?: (label: string) => string;
 }) {
   const { formatCurrency } = useI18n();
+  const privacy = usePrivacy();
   if (!active || !payload?.length) return null;
   const safe = payload.filter((item) => {
     if (item.value === null || item.value === undefined) return false;
@@ -75,7 +77,7 @@ export function ChartTooltip({
               )}
             >
               {prefix ? <span aria-hidden="true">{prefix}</span> : null}
-              {formatCurrency(Math.abs(numeric))}
+              {privacy.maskAmounts ? privacy.maskedValue : formatCurrency(Math.abs(numeric))}
             </span>
           </p>
         );

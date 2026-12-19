@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { Prisma } from "@prisma/client";
 import { DEFAULT_CATEGORIES, MONTHLY_REFERENCE } from "@/lib/constants";
 import { decryptSensitive, encryptSensitive } from "@/lib/crypto";
 import {
@@ -19,7 +20,7 @@ import {
   buildPeriodComparison,
   isRetroactiveMonth,
 } from "@/lib/finance/history";
-import { getLaborLawForRubric, payslipDeductionCategorySlug } from "@/lib/finance/labor-law";
+import { payslipDeductionCategorySlug } from "@/lib/finance/labor-law";
 import { isAdvanceRubric, summarizePayslipItems } from "@/lib/finance/payslip";
 import { normalizePaymentMethod } from "@/lib/finance/payment-method";
 import {
@@ -28,7 +29,6 @@ import {
   resolveScopeFields,
 } from "@/lib/finance/scope";
 import {
-  isCardPaymentCandidate,
   isCardPaymentDescription,
   matchCardPaymentToStatement,
   type CardPaymentStatementMatch,
@@ -37,7 +37,11 @@ import {
 import { SALARY_RECONCILED_NOTE } from "@/lib/reconciliation-display";
 import { sanitizeDescription } from "@/lib/sanitizer";
 import { env } from "@/lib/env";
-import { clearExpiredLock, isLockActive, nextFailureState } from "@/lib/auth/login-lock";
+import {
+  clearExpiredLock,
+  isLockActive,
+  nextFailureState,
+} from "@/lib/auth/login-lock";
 import { generateRecoveryCodes, hashRecoveryCode } from "@/lib/auth/recovery";
 import { getPrisma } from "@/lib/prisma";
 import type { DocumentMetadata } from "@/lib/import/types";
@@ -445,6 +449,204 @@ export async function markLoginFailure(userId: string) {
   };
 }
 
+// ---------------------------------------------------------------------------
+// Lockout por par (email normalizado, ipHash) — anti account lockout DoS
+// ---------------------------------------------------------------------------
+
+export type LoginPairFailureState = {
+  attempts: number;
+  lockedUntil: string | null;
+  lastFailedAt: string | null;
+};
+
+function normalizeLoginEmail(email: string) {
+  return email.trim().toLowerCase();
+}
+
+export async function getLoginPairFailure(
+  email: string,
+  ipHash: string,
+): Promise<LoginPairFailureState | null> {
+  const normalizedEmail = normalizeLoginEmail(email);
+  if (isDemoMode()) {
+    const state = await getDemoState();
+    const row = state.loginFailureLocks.find(
+      (item) => item.email === normalizedEmail && item.ipHash === ipHash,
+    );
+    if (!row) return null;
+    return {
+      attempts: row.failedAttempts,
+      lockedUntil: row.lockedUntil,
+      lastFailedAt: row.lastFailedAt,
+    };
+  }
+  const row = await db().loginFailureLock.findUnique({
+    where: { email_ipHash: { email: normalizedEmail, ipHash } },
+  });
+  if (!row) return null;
+  return {
+    attempts: row.failedAttempts,
+    lockedUntil: iso(row.lockedUntil),
+    lastFailedAt: iso(row.lastFailedAt),
+  };
+}
+
+export async function markLoginPairFailure(
+  email: string,
+  ipHash: string,
+  now = Date.now(),
+): Promise<{ attempts: number; lockedUntil: string | null; newlyLocked: boolean }> {
+  const normalizedEmail = normalizeLoginEmail(email);
+  if (isDemoMode()) {
+    const state = await getDemoState();
+    const existing = state.loginFailureLocks.find(
+      (item) => item.email === normalizedEmail && item.ipHash === ipHash,
+    );
+    const lockedUntil = existing?.lockedUntil ? new Date(existing.lockedUntil) : null;
+    if (existing && isLockActive(lockedUntil, now)) {
+      return {
+        attempts: existing.failedAttempts,
+        lockedUntil: existing.lockedUntil,
+        newlyLocked: false,
+      };
+    }
+    const normalized = clearExpiredLock(
+      {
+        failedLoginAttempts: existing?.failedAttempts ?? 0,
+        lockedUntil,
+      },
+      now,
+    ).state;
+    const next = nextFailureState(normalized, now);
+    const isoNow = new Date(now).toISOString();
+    const nextLockedUntil = next.lockedUntil?.toISOString() ?? null;
+    if (existing) {
+      existing.failedAttempts = next.failedLoginAttempts;
+      existing.lockedUntil = nextLockedUntil;
+      existing.lastFailedAt = isoNow;
+      existing.updatedAt = isoNow;
+    } else {
+      state.loginFailureLocks.push({
+        id: `lfl-${randomUUID()}`,
+        email: normalizedEmail,
+        ipHash,
+        failedAttempts: next.failedLoginAttempts,
+        lockedUntil: nextLockedUntil,
+        lastFailedAt: isoNow,
+        createdAt: isoNow,
+        updatedAt: isoNow,
+      });
+    }
+    return {
+      attempts: next.failedLoginAttempts,
+      lockedUntil: nextLockedUntil,
+      newlyLocked: Boolean(nextLockedUntil),
+    };
+  }
+  return db().$transaction(async (tx) => {
+    const existing = await tx.loginFailureLock.findUnique({
+      where: { email_ipHash: { email: normalizedEmail, ipHash } },
+    });
+    const lockedUntil = existing?.lockedUntil ?? null;
+    if (existing && isLockActive(lockedUntil, now)) {
+      return {
+        attempts: existing.failedAttempts,
+        lockedUntil: iso(existing.lockedUntil),
+        newlyLocked: false,
+      };
+    }
+    const normalized = clearExpiredLock(
+      {
+        failedLoginAttempts: existing?.failedAttempts ?? 0,
+        lockedUntil,
+      },
+      now,
+    ).state;
+    const next = nextFailureState(normalized, now);
+    const nowDate = new Date(now);
+    const saved = await tx.loginFailureLock.upsert({
+      where: { email_ipHash: { email: normalizedEmail, ipHash } },
+      create: {
+        email: normalizedEmail,
+        ipHash,
+        failedAttempts: next.failedLoginAttempts,
+        lockedUntil: next.lockedUntil,
+        lastFailedAt: nowDate,
+      },
+      update: {
+        failedAttempts: next.failedLoginAttempts,
+        lockedUntil: next.lockedUntil,
+        lastFailedAt: nowDate,
+      },
+    });
+    return {
+      attempts: saved.failedAttempts,
+      lockedUntil: iso(saved.lockedUntil),
+      newlyLocked: Boolean(saved.lockedUntil),
+    };
+  });
+}
+
+export async function clearLoginPairFailures(email: string, ipHash: string): Promise<void> {
+  const normalizedEmail = normalizeLoginEmail(email);
+  if (isDemoMode()) {
+    const state = await getDemoState();
+    state.loginFailureLocks = state.loginFailureLocks.filter(
+      (item) => !(item.email === normalizedEmail && item.ipHash === ipHash),
+    );
+    return;
+  }
+  await db().loginFailureLock.deleteMany({
+    where: { email: normalizedEmail, ipHash },
+  });
+}
+
+export async function clearLoginFailuresForEmail(email: string): Promise<void> {
+  const normalizedEmail = normalizeLoginEmail(email);
+  if (isDemoMode()) {
+    const state = await getDemoState();
+    state.loginFailureLocks = state.loginFailureLocks.filter(
+      (item) => item.email !== normalizedEmail,
+    );
+    return;
+  }
+  await db().loginFailureLock.deleteMany({ where: { email: normalizedEmail } });
+}
+
+export async function getGlobalLoginFailureStats(
+  email: string,
+  now = Date.now(),
+  windowMs = 60 * 60_000,
+): Promise<{ count: number; latestFailedAt: string | null }> {
+  const normalizedEmail = normalizeLoginEmail(email);
+  const cutoff = new Date(now - windowMs);
+  if (isDemoMode()) {
+    const state = await getDemoState();
+    const rows = state.loginFailureLocks.filter(
+      (item) =>
+        item.email === normalizedEmail && new Date(item.lastFailedAt).getTime() >= cutoff.getTime(),
+    );
+    const count = rows.reduce((acc, item) => acc + item.failedAttempts, 0);
+    const latest = rows
+      .map((item) => item.lastFailedAt)
+      .sort((a, b) => b.localeCompare(a))[0] ?? null;
+    return { count, latestFailedAt: latest };
+  }
+  const aggregate = await db().loginFailureLock.aggregate({
+    where: { email: normalizedEmail, lastFailedAt: { gte: cutoff } },
+    _sum: { failedAttempts: true },
+    _max: { lastFailedAt: true },
+  });
+  return {
+    count: aggregate._sum.failedAttempts ?? 0,
+    latestFailedAt: iso(aggregate._max.lastFailedAt),
+  };
+}
+
+export const LOGIN_GLOBAL_FAILURE_WINDOW_MS = 60 * 60_000;
+export const LOGIN_GLOBAL_FAILURE_THRESHOLD = 15;
+export const LOGIN_GLOBAL_BACKOFF_MS = 5 * 60_000;
+
 export async function clearLoginFailures(userId: string) {
   if (isDemoMode()) {
     const state = await getDemoState();
@@ -493,6 +695,9 @@ export async function updateUserPassword(userId: string, passwordHash: string) {
     user.sessionVersion += 1;
     user.failedLoginAttempts = 0;
     user.lockedUntil = null;
+    state.loginFailureLocks = state.loginFailureLocks.filter(
+      (item) => item.email !== user.email.toLowerCase(),
+    );
     state.passwordHistory.push({
       id: `pwd-${randomUUID()}`,
       userId,
@@ -502,6 +707,9 @@ export async function updateUserPassword(userId: string, passwordHash: string) {
     return;
   }
   await db().$transaction(async (tx: any) => {
+    await tx.loginFailureLock.deleteMany({
+      where: { email: { equals: (await tx.user.findUnique({ where: { id: userId }, select: { email: true } }))?.email?.toLowerCase() ?? "" } },
+    });
     await tx.user.update({
       where: { id: userId },
       data: {
@@ -557,6 +765,7 @@ export async function deleteUserAccount(userId: string): Promise<void> {
     state.tokens = [];
     state.passwordHistory = [];
     state.recoveryCodes = [];
+    state.loginFailureLocks = [];
     state.auditLogs = state.auditLogs.map((log) =>
       log.userId === userId ? { ...log, userId: null, metadata: null } : log,
     );
@@ -1520,26 +1729,75 @@ function resolveTransactionUpdate({ existing, input }: TransactionScopeResolutio
  * `options.reversePocket: true` e estorna atomicamente o RefundPocket
  * (`max(0, saldo - valor)`).
  */
-export async function updateTransaction(
+export type TransactionMutationOutcome = {
+  transaction: Transaction | null;
+  pocketReversed: boolean;
+  reversedAmount: number;
+  pocketCredited: boolean;
+  creditedAmount: number;
+  pocketBalance: number | null;
+};
+
+export async function updateTransactionAtomic(
   userId: string,
   id: string,
   input: Partial<TransactionInput>,
   options?: { reversePocket?: boolean },
-): Promise<Transaction | null> {
+): Promise<TransactionMutationOutcome> {
+  const emptyOutcome: TransactionMutationOutcome = {
+    transaction: null,
+    pocketReversed: false,
+    reversedAmount: 0,
+    pocketCredited: false,
+    creditedAmount: 0,
+    pocketBalance: null,
+  };
+
   if (isDemoMode()) {
     const state = await getDemoState();
     const tx = state.transactions.find((t) => t.id === id);
-    if (!tx) return null;
+    if (!tx) return emptyOutcome;
     const existing: Transaction = { ...tx, scope: effectiveTransactionScope(tx) };
-    const { nextType, resolved, reversalNeeded } = resolveTransactionUpdate({ existing, input });
+    const existingScope = effectiveTransactionScope(existing);
+    const existingStatus = (existing.reimbursementStatus ?? "NONE") as ReimbursementStatus;
+    const { nextType, resolved, reversalNeeded } = resolveTransactionUpdate({
+      existing,
+      input,
+    });
+
+    let pocketReversed = false;
+    let reversedAmount = 0;
+    let pocketCredited = false;
+    let creditedAmount = 0;
+
     if (reversalNeeded) {
       if (!options?.reversePocket) {
         throw new Error("CONFIRM_REVERSE_POCKET_REQUIRED");
       }
-      const currentBalance = state.refundPockets.get(userId) ?? 0;
-      const nextBalance = Number(Math.max(0, currentBalance - existing.amount).toFixed(2));
-      state.refundPockets.set(userId, nextBalance);
+      pocketReversed = true;
+      reversedAmount = existing.amount;
+      demoAdjustRefundPocket(state, userId, -existing.amount);
+    } else if (
+      existing.type === "EXPENSE" &&
+      existingScope === "PROFESSIONAL" &&
+      existingStatus === "PENDING" &&
+      resolved.scope === "PROFESSIONAL" &&
+      resolved.reimbursementStatus === "RECEIVED"
+    ) {
+      pocketCredited = true;
+      creditedAmount = existing.amount;
+      demoAdjustRefundPocket(state, userId, existing.amount);
+    } else if (
+      existing.type === "EXPENSE" &&
+      existingScope === "PROFESSIONAL" &&
+      existingStatus === "RECEIVED" &&
+      resolved.reimbursementStatus !== "RECEIVED"
+    ) {
+      pocketReversed = true;
+      reversedAmount = existing.amount;
+      demoAdjustRefundPocket(state, userId, -existing.amount);
     }
+
     if (input.description !== undefined) tx.description = input.description;
     if (input.merchant !== undefined) tx.merchant = input.merchant;
     if (input.amount !== undefined) tx.amount = Number(input.amount.toFixed(2));
@@ -1552,34 +1810,42 @@ export async function updateTransaction(
     tx.scope = resolved.scope;
     tx.isReimbursable = resolved.isReimbursable;
     tx.reimbursementStatus = resolved.reimbursementStatus;
-    if (input.paymentMethod !== undefined) tx.paymentMethod = normalizePaymentMethod(input.paymentMethod);
+    if (input.paymentMethod !== undefined) {
+      tx.paymentMethod = normalizePaymentMethod(input.paymentMethod);
+    }
     if (input.statementId !== undefined) tx.statementId = input.statementId;
     if (input.payslipId !== undefined) tx.payslipId = input.payslipId;
     if (input.notes !== undefined) tx.notes = input.notes;
-    return { ...tx };
+    return {
+      transaction: { ...tx },
+      pocketReversed,
+      reversedAmount,
+      pocketCredited,
+      creditedAmount,
+      pocketBalance: state.refundPockets.get(userId) ?? 0,
+    };
   }
+
   const client = db();
-  const result = await client.$transaction(async (tx) => {
+  return client.$transaction(async (tx: any) => {
+    // Serializa mutações concorrentes do mesmo lançamento (anti-TOCTOU).
+    await tx.$queryRaw`SELECT "id" FROM "Transaction" WHERE "id" = ${id} AND "userId" = ${userId} FOR UPDATE`;
     const currentRow = await tx.transaction.findFirst({
       where: { id, userId },
       include: { category: true },
     });
-    if (!currentRow) return null;
+    if (!currentRow) return emptyOutcome;
     const existing = mapTransaction(currentRow);
-    const { nextType, resolved, reversalNeeded } = resolveTransactionUpdate({ existing, input });
-    if (reversalNeeded) {
-      if (!options?.reversePocket) {
-        throw new Error("CONFIRM_REVERSE_POCKET_REQUIRED");
-      }
-      const pocket = await tx.refundPocket.findUnique({ where: { userId } });
-      const currentBalance = pocket ? n(pocket.balance) : 0;
-      const nextBalance = Number(Math.max(0, currentBalance - existing.amount).toFixed(2));
-      await tx.refundPocket.upsert({
-        where: { userId },
-        create: { userId, balance: nextBalance },
-        update: { balance: nextBalance },
-      });
+    const existingScope = effectiveTransactionScope(existing);
+    const existingStatus = (existing.reimbursementStatus ?? "NONE") as ReimbursementStatus;
+    const { nextType, resolved, reversalNeeded } = resolveTransactionUpdate({
+      existing,
+      input,
+    });
+    if (reversalNeeded && !options?.reversePocket) {
+      throw new Error("CONFIRM_REVERSE_POCKET_REQUIRED");
     }
+
     const data: any = {
       type: nextType as any,
       scope: resolved.scope as any,
@@ -1599,14 +1865,113 @@ export async function updateTransaction(
     if (input.notes !== undefined) {
       data.notesEncrypted = input.notes ? encryptSensitive(input.notes) : null;
     }
-    const row = await tx.transaction.update({
+
+    let pocketReversed = false;
+    let reversedAmount = 0;
+    let pocketCredited = false;
+    let creditedAmount = 0;
+    let pocketBalance: number | null = null;
+    let transitionCount: number | null = null;
+
+    if (reversalNeeded) {
+      const updated = await tx.transaction.updateMany({
+        where: {
+          id,
+          userId,
+          type: "EXPENSE",
+          scope: "PROFESSIONAL",
+          reimbursementStatus: "RECEIVED",
+        },
+        data,
+      });
+      transitionCount = updated.count;
+      if (updated.count === 1) {
+        pocketReversed = true;
+        reversedAmount = existing.amount;
+        pocketBalance = await adjustRefundPocketInTx(tx, userId, -existing.amount);
+      }
+    } else if (
+      existing.type === "EXPENSE" &&
+      existingScope === "PROFESSIONAL" &&
+      existingStatus === "PENDING" &&
+      resolved.scope === "PROFESSIONAL" &&
+      resolved.reimbursementStatus === "RECEIVED"
+    ) {
+      const updated = await tx.transaction.updateMany({
+        where: {
+          id,
+          userId,
+          type: "EXPENSE",
+          scope: "PROFESSIONAL",
+          reimbursementStatus: "PENDING",
+        },
+        data,
+      });
+      transitionCount = updated.count;
+      if (updated.count === 1) {
+        pocketCredited = true;
+        creditedAmount = existing.amount;
+        pocketBalance = await adjustRefundPocketInTx(tx, userId, existing.amount);
+      }
+    } else if (
+      existing.type === "EXPENSE" &&
+      existingScope === "PROFESSIONAL" &&
+      existingStatus === "RECEIVED" &&
+      resolved.reimbursementStatus !== "RECEIVED"
+    ) {
+      const updated = await tx.transaction.updateMany({
+        where: {
+          id,
+          userId,
+          type: "EXPENSE",
+          scope: "PROFESSIONAL",
+          reimbursementStatus: "RECEIVED",
+        },
+        data,
+      });
+      transitionCount = updated.count;
+      if (updated.count === 1) {
+        pocketReversed = true;
+        reversedAmount = existing.amount;
+        pocketBalance = await adjustRefundPocketInTx(tx, userId, -existing.amount);
+      }
+    }
+
+    // Se a transição condicional não afetou linha (corrida já resolveu o estado),
+    // reaplica os demais campos sem novo débito/crédito.
+    if (transitionCount === 0) {
+      await tx.transaction.updateMany({ where: { id, userId }, data });
+    }
+
+    const row = await tx.transaction.findFirst({
       where: { id, userId },
-      data,
       include: { category: true },
     });
-    return mapTransaction(row);
+    if (!row) return emptyOutcome;
+    return {
+      transaction: mapTransaction(row),
+      pocketReversed,
+      reversedAmount,
+      pocketCredited,
+      creditedAmount,
+      pocketBalance,
+    };
   });
-  return result;
+}
+
+/**
+ * Compatibilidade: atualiza o lançamento com normalização determinística de
+ * escopo e proteção atômica do RefundPocket (crédito em PENDING→RECEIVED,
+ * estorno em RECEIVED→PERSONAL/status não recebido).
+ */
+export async function updateTransaction(
+  userId: string,
+  id: string,
+  input: Partial<TransactionInput>,
+  options?: { reversePocket?: boolean },
+): Promise<Transaction | null> {
+  const outcome = await updateTransactionAtomic(userId, id, input, options);
+  return outcome.transaction;
 }
 
 export type BulkScopeUpdateResult =
@@ -1626,7 +1991,8 @@ export type BulkScopeUpdateResult =
  * - Ignora TRANSFER (neutro/N/A).
  * - Se alguma despesa PROFISSIONAL RECEIVED virar PERSONAL, exige
  *   `confirmReversePocket: true` e estorna o cofre atomicamente
- *   (`max(0, saldo - totalEstornado)`).
+ *   (`max(0, saldo - totalEstornado)`), contabilizando apenas as transições
+ *   efetivamente aplicadas via update condicional (anti double reversal).
  */
 export async function bulkUpdateTransactionScope(
   userId: string,
@@ -1689,12 +2055,10 @@ export async function bulkUpdateTransactionScope(
     if (reversals.length > 0 && !input.confirmReversePocket) {
       return { ok: false, code: "CONFIRM_REVERSE_POCKET_REQUIRED" };
     }
-    const currentBalance = state.refundPockets.get(userId) ?? 0;
     const nextBalance =
       reversals.length > 0
-        ? Number(Math.max(0, currentBalance - reversedTotal).toFixed(2))
-        : currentBalance;
-    if (reversals.length > 0) state.refundPockets.set(userId, nextBalance);
+        ? demoAdjustRefundPocket(state, userId, -reversedTotal)
+        : state.refundPockets.get(userId) ?? 0;
 
     const updatedTransactions: Transaction[] = [];
     for (const item of plan) {
@@ -1717,7 +2081,10 @@ export async function bulkUpdateTransactionScope(
   }
 
   const client = db();
-  return client.$transaction(async (tx) => {
+  return client.$transaction(async (tx: any): Promise<BulkScopeUpdateResult> => {
+    // Serializa em ordem determinística os lançamentos e o cofre para evitar
+    // corridas entre bulk-scope e PATCH individual.
+    await tx.$queryRaw`SELECT "id" FROM "Transaction" WHERE "userId" = ${userId} AND "id" IN (${Prisma.join(ids)}) ORDER BY "id" FOR UPDATE`;
     const rows = await tx.transaction.findMany({
       where: { userId, id: { in: ids } },
       include: { category: true },
@@ -1725,49 +2092,79 @@ export async function bulkUpdateTransactionScope(
     if (rows.length !== ids.length) return { ok: false, code: "NOT_FOUND" };
     const mapped = rows.map((row: any) => mapTransaction(row));
     const plan = computePlan(mapped);
-    const reversals = plan.filter(
+    const reversalCandidates = plan.filter(
       (item) => !item.skip && item.reversalNeeded,
     ) as Array<Extract<(typeof plan)[number], { skip: false }>>;
-    const reversedTotal = Number(
-      reversals.reduce((acc, item) => acc + item.existing.amount, 0).toFixed(2),
-    );
-    if (reversals.length > 0 && !input.confirmReversePocket) {
+    if (reversalCandidates.length > 0 && !input.confirmReversePocket) {
       return { ok: false, code: "CONFIRM_REVERSE_POCKET_REQUIRED" };
     }
-    const pocket = await tx.refundPocket.findUnique({ where: { userId } });
-    const currentBalance = pocket ? n(pocket.balance) : 0;
-    const nextBalance =
-      reversals.length > 0
-        ? Number(Math.max(0, currentBalance - reversedTotal).toFixed(2))
-        : currentBalance;
-    if (reversals.length > 0) {
-      await tx.refundPocket.upsert({
-        where: { userId },
-        create: { userId, balance: nextBalance },
-        update: { balance: nextBalance },
-      });
-    }
-    const updatedTransactions: Transaction[] = [];
+
+    let reversedCount = 0;
+    let reversedTotalRaw = 0;
     for (const item of plan) {
       if (item.skip) continue;
-      const row = await tx.transaction.update({
-        where: { id: item.existing.id, userId },
-        data: {
-          scope: item.resolved.scope as any,
-          isReimbursable: item.resolved.isReimbursable,
-          reimbursementStatus: item.resolved.reimbursementStatus as any,
-        },
-        include: { category: true },
-      });
-      updatedTransactions.push(mapTransaction(row));
+      const data = {
+        scope: item.resolved.scope as any,
+        isReimbursable: item.resolved.isReimbursable,
+        reimbursementStatus: item.resolved.reimbursementStatus as any,
+      };
+      if (item.reversalNeeded) {
+        const updated = await tx.transaction.updateMany({
+          where: {
+            id: item.existing.id,
+            userId,
+            type: "EXPENSE",
+            scope: "PROFESSIONAL",
+            reimbursementStatus: "RECEIVED",
+          },
+          data,
+        });
+        if (updated.count === 1) {
+          reversedCount += 1;
+          reversedTotalRaw += item.existing.amount;
+        } else {
+          // Corrida já alterou o estado: aplica o destino sem novo estorno.
+          await tx.transaction.updateMany({
+            where: { id: item.existing.id, userId },
+            data,
+          });
+        }
+      } else {
+        await tx.transaction.updateMany({
+          where: { id: item.existing.id, userId },
+          data,
+        });
+      }
     }
+
+    const reversedTotal = Number(reversedTotalRaw.toFixed(2));
+    let pocketBalance: number;
+    if (reversedCount > 0 && reversedTotal > 0) {
+      pocketBalance = await adjustRefundPocketInTx(tx, userId, -reversedTotal);
+    } else {
+      const pocket = await tx.refundPocket.findUnique({ where: { userId } });
+      pocketBalance = pocket ? n(pocket.balance) : 0;
+    }
+
+    const freshRows = await tx.transaction.findMany({
+      where: { userId, id: { in: ids } },
+      include: { category: true },
+    });
+    const byId = new Map<string, Transaction>(
+      freshRows.map((row: any) => [row.id, mapTransaction(row)]),
+    );
+    const updatedTransactions = plan
+      .filter((item) => !item.skip)
+      .map((item) => byId.get(item.existing.id))
+      .filter((item): item is Transaction => Boolean(item));
+
     return {
-      ok: true,
+      ok: true as const,
       updated: updatedTransactions.length,
       transactions: updatedTransactions,
-      reversedCount: reversals.length,
+      reversedCount,
       reversedTotal,
-      pocketBalance: nextBalance,
+      pocketBalance,
     };
   });
 }
@@ -2879,15 +3276,116 @@ export async function resetFinancialData(
   });
 }
 
-export async function deleteTransaction(userId: string, id: string) {
+export type DeleteTransactionResult =
+  | {
+      ok: true;
+      reversedPocketAmount: number;
+      pocketBalance: number;
+    }
+  | {
+      ok: false;
+      code: "NOT_FOUND" | "CONFIRM_REVERSE_POCKET_REQUIRED";
+    };
+
+/**
+ * Exclui um lançamento com proteção atômica do cofre:
+ * - Se `EXPENSE PROFESSIONAL RECEIVED`, exige `confirmReversePocket` e estorna
+ *   `max(0, saldo - valor)` somente se a exclusão condicional ocorreu (count=1).
+ */
+export async function deleteTransactionWithPocket(
+  userId: string,
+  id: string,
+  options?: { confirmReversePocket?: boolean },
+): Promise<DeleteTransactionResult> {
   if (isDemoMode()) {
     const state = await getDemoState();
     const index = state.transactions.findIndex((t) => t.id === id);
-    if (index >= 0) state.transactions.splice(index, 1);
-    return index >= 0;
+    if (index < 0) return { ok: false, code: "NOT_FOUND" };
+    const tx = state.transactions[index];
+    const scope = effectiveTransactionScope(tx);
+    const isReceivedProfessional =
+      tx.type === "EXPENSE" && scope === "PROFESSIONAL" && tx.reimbursementStatus === "RECEIVED";
+    if (isReceivedProfessional && !options?.confirmReversePocket) {
+      return { ok: false, code: "CONFIRM_REVERSE_POCKET_REQUIRED" };
+    }
+    state.transactions.splice(index, 1);
+    let reversedPocketAmount = 0;
+    let pocketBalance = state.refundPockets.get(userId) ?? 0;
+    if (isReceivedProfessional) {
+      reversedPocketAmount = tx.amount;
+      pocketBalance = demoAdjustRefundPocket(state, userId, -tx.amount);
+    }
+    return { ok: true, reversedPocketAmount, pocketBalance };
   }
-  await db().transaction.delete({ where: { id, userId } });
-  return true;
+
+  const client = db();
+  return client.$transaction(async (tx: any) => {
+    await tx.$queryRaw`SELECT "id" FROM "Transaction" WHERE "id" = ${id} AND "userId" = ${userId} FOR UPDATE`;
+    const currentRow = await tx.transaction.findFirst({
+      where: { id, userId },
+      include: { category: true },
+    });
+    if (!currentRow) return { ok: false as const, code: "NOT_FOUND" as const };
+    const existing = mapTransaction(currentRow);
+    const scope = effectiveTransactionScope(existing);
+    const isReceivedProfessional =
+      existing.type === "EXPENSE" &&
+      scope === "PROFESSIONAL" &&
+      existing.reimbursementStatus === "RECEIVED";
+    if (isReceivedProfessional && !options?.confirmReversePocket) {
+      return { ok: false as const, code: "CONFIRM_REVERSE_POCKET_REQUIRED" as const };
+    }
+
+    const deleted = isReceivedProfessional
+      ? await tx.transaction.deleteMany({
+          where: {
+            id,
+            userId,
+            type: "EXPENSE",
+            scope: "PROFESSIONAL",
+            reimbursementStatus: "RECEIVED",
+          },
+        })
+      : await tx.transaction.deleteMany({ where: { id, userId } });
+
+    if (deleted.count === 0) {
+      // Corrida: estado mudou ou já foi excluído. Reavalia sem duplo estorno.
+      const still = await tx.transaction.findFirst({ where: { id, userId } });
+      if (!still) return { ok: false as const, code: "NOT_FOUND" as const };
+      const fallbackDeleted = await tx.transaction.deleteMany({ where: { id, userId } });
+      if (fallbackDeleted.count === 0) {
+        return { ok: false as const, code: "NOT_FOUND" as const };
+      }
+      const pocket = await tx.refundPocket.findUnique({ where: { userId } });
+      return {
+        ok: true as const,
+        reversedPocketAmount: 0,
+        pocketBalance: pocket ? n(pocket.balance) : 0,
+      };
+    }
+
+    if (isReceivedProfessional) {
+      const pocketBalance = await adjustRefundPocketInTx(tx, userId, -existing.amount);
+      return {
+        ok: true as const,
+        reversedPocketAmount: existing.amount,
+        pocketBalance,
+      };
+    }
+    const pocket = await tx.refundPocket.findUnique({ where: { userId } });
+    return {
+      ok: true as const,
+      reversedPocketAmount: 0,
+      pocketBalance: pocket ? n(pocket.balance) : 0,
+    };
+  });
+}
+
+export async function deleteTransaction(userId: string, id: string) {
+  const result = await deleteTransactionWithPocket(userId, id, {
+    confirmReversePocket: false,
+  });
+  return result.ok;
 }
 
 function mapInvestment(row: any): Investment {
@@ -2964,6 +3462,37 @@ export async function getRecurring(userId: string): Promise<RecurringExpense[]> 
   return rows.map(mapRecurring);
 }
 
+function demoAdjustRefundPocket(state: any, userId: string, delta: number): number {
+  const current = state.refundPockets.get(userId) ?? 0;
+  const next =
+    delta >= 0
+      ? Number((current + delta).toFixed(2))
+      : Number(Math.max(0, current - Math.abs(delta)).toFixed(2));
+  state.refundPockets.set(userId, next);
+  return next;
+}
+
+/**
+ * Ajuste atômico do cofre dentro de uma transação Prisma:
+ * - delta > 0: crédito (`balance = balance + delta`)
+ * - delta < 0: débito limitado a zero (`GREATEST(0, balance - |delta|)`)
+ * O UPDATE atômico no PostgreSQL evita lost updates/TOCTOU entre chamadas.
+ */
+async function adjustRefundPocketInTx(tx: any, userId: string, delta: number): Promise<number> {
+  await tx.refundPocket.upsert({
+    where: { userId },
+    create: { userId, balance: 0 },
+    update: { updatedAt: new Date() },
+  });
+  const amount = Math.abs(delta).toFixed(2);
+  const rows =
+    delta >= 0
+      ? await tx.$queryRaw`UPDATE "RefundPocket" SET "balance" = "balance" + ${amount}::numeric, "updatedAt" = NOW() WHERE "userId" = ${userId} RETURNING "balance"`
+      : await tx.$queryRaw`UPDATE "RefundPocket" SET "balance" = GREATEST(0, "balance" - ${amount}::numeric), "updatedAt" = NOW() WHERE "userId" = ${userId} RETURNING "balance"`;
+  const row = Array.isArray(rows) ? rows[0] : rows;
+  return n(row?.balance ?? 0);
+}
+
 export async function getRefundPocket(userId: string): Promise<number> {
   if (isDemoMode()) {
     const state = await getDemoState();
@@ -3015,15 +3544,20 @@ export async function getMerchantRules(userId: string) {
 export async function upsertMerchantRule(
   userId: string,
   data: { merchantKey: string; categorySlug: string; reimbursable: boolean },
-) {
+  meta?: { ipHash?: string | null },
+): Promise<{ action: "create" | "update" }> {
   if (isDemoMode()) {
     const state = await getDemoState();
     const category = state.categories.find((c) => c.slug === data.categorySlug);
     const existing = state.merchantRules.find((r) => r.merchantKey === data.merchantKey);
+    let action: "create" | "update" = "create";
+    let hits = 1;
     if (existing) {
+      action = "update";
       existing.categoryId = category?.id ?? existing.categoryId;
       existing.reimbursable = data.reimbursable;
       existing.hits += 1;
+      hits = existing.hits;
     } else {
       state.merchantRules.push({
         id: `rule-${randomUUID()}`,
@@ -3033,10 +3567,24 @@ export async function upsertMerchantRule(
         hits: 1,
       });
     }
-    return;
+    await addAuditLog({
+      userId,
+      action: action === "create" ? "merchant_rule.create" : "merchant_rule.update",
+      ipHash: meta?.ipHash ?? null,
+      metadata: {
+        categorySlug: data.categorySlug,
+        reimbursable: data.reimbursable,
+        hits,
+      },
+    });
+    return { action };
   }
   const client = db();
   const category = await client.category.findFirst({ where: { userId, slug: data.categorySlug } });
+  const existing = await client.merchantRule.findUnique({
+    where: { userId_merchantKey: { userId, merchantKey: data.merchantKey } },
+    select: { id: true },
+  });
   await client.merchantRule.upsert({
     where: { userId_merchantKey: { userId, merchantKey: data.merchantKey } },
     create: {
@@ -3051,6 +3599,51 @@ export async function upsertMerchantRule(
       hits: { increment: 1 },
     },
   });
+  const action: "create" | "update" = existing ? "update" : "create";
+  await addAuditLog({
+    userId,
+    action: action === "create" ? "merchant_rule.create" : "merchant_rule.update",
+    ipHash: meta?.ipHash ?? null,
+    metadata: {
+      categorySlug: data.categorySlug,
+      reimbursable: data.reimbursable,
+      hits: existing ? undefined : 1,
+    },
+  });
+  return { action };
+}
+
+export async function deleteMerchantRule(
+  userId: string,
+  merchantKey: string,
+  meta?: { ipHash?: string | null },
+): Promise<boolean> {
+  if (isDemoMode()) {
+    const state = await getDemoState();
+    const before = state.merchantRules.length;
+    state.merchantRules = state.merchantRules.filter((rule) => rule.merchantKey !== merchantKey);
+    const deleted = state.merchantRules.length < before;
+    if (deleted) {
+      await addAuditLog({
+        userId,
+        action: "merchant_rule.delete",
+        ipHash: meta?.ipHash ?? null,
+        metadata: { deleted: true },
+      });
+    }
+    return deleted;
+  }
+  const result = await db().merchantRule.deleteMany({ where: { userId, merchantKey } });
+  const deleted = result.count > 0;
+  if (deleted) {
+    await addAuditLog({
+      userId,
+      action: "merchant_rule.delete",
+      ipHash: meta?.ipHash ?? null,
+      metadata: { deleted: true },
+    });
+  }
+  return deleted;
 }
 
 export type ImportSyncInput = {
@@ -3922,6 +4515,80 @@ export async function getLatestImportSummary(userId: string): Promise<ImportSumm
     documentType: row.documentType as ImportDocumentType,
     metadata: (row.metadata as Record<string, unknown> | null) ?? {},
   };
+}
+
+export async function getSecurityEventsForUser(
+  userId: string,
+  currentIpHash?: string | null,
+  limit = 30,
+): Promise<import("@/lib/security/events").SecurityEventPublic[]> {
+  const {
+    SECURITY_EVENT_ACTIONS,
+    toPublicSecurityEvent,
+  } = await import("@/lib/security/events");
+  const actions = [...SECURITY_EVENT_ACTIONS];
+  if (isDemoMode()) {
+    const state = await getDemoState();
+    return state.auditLogs
+      .filter((log) => log.userId === userId && actions.includes(log.action as any))
+      .slice()
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+      .slice(0, limit)
+      .map((log) =>
+        toPublicSecurityEvent(
+          { action: log.action, createdAt: log.createdAt, ipHash: log.ipHash },
+          currentIpHash,
+        ),
+      )
+      .filter((item): item is NonNullable<typeof item> => Boolean(item));
+  }
+  const rows = await db().auditLog.findMany({
+    where: { userId, action: { in: actions } },
+    orderBy: { createdAt: "desc" },
+    take: limit,
+    select: { action: true, createdAt: true, ipHash: true },
+  });
+  return rows
+    .map((row: any) =>
+      toPublicSecurityEvent(
+        {
+          action: row.action,
+          createdAt: iso(row.createdAt) ?? new Date().toISOString(),
+          ipHash: row.ipHash,
+        },
+        currentIpHash,
+      ),
+    )
+    .filter((item): item is NonNullable<typeof item> => Boolean(item));
+}
+
+export async function hasRecentLoginFailuresBeforeCurrent(userId: string): Promise<boolean> {
+  const { hasLoginFailuresBetweenLogins } = await import("@/lib/security/events");
+  const actions = [
+    "auth.login_success",
+    "auth.login_failed",
+    "auth.register",
+    "auth.login_password_expired",
+  ];
+  let events: Array<{ action: string }> = [];
+  if (isDemoMode()) {
+    const state = await getDemoState();
+    events = state.auditLogs
+      .filter((log) => log.userId === userId && actions.includes(log.action))
+      .slice()
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+      .slice(0, 100)
+      .map((log) => ({ action: log.action }));
+  } else {
+    const rows = await db().auditLog.findMany({
+      where: { userId, action: { in: actions } },
+      orderBy: { createdAt: "desc" },
+      take: 100,
+      select: { action: true },
+    });
+    events = rows.map((row: any) => ({ action: row.action }));
+  }
+  return hasLoginFailuresBetweenLogins(events);
 }
 
 export async function addAuditLog(data: {

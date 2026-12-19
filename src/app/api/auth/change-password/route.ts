@@ -1,7 +1,8 @@
-import { apiError, guardRequest, json, readJson } from "@/lib/api";
+import { apiError, clientIpHash, guardRequest, json, readJson } from "@/lib/api";
 import { getAuthStatus, setSessionCookie, signSession } from "@/lib/auth/session";
 import { evaluatePassword, hashPassword, isPasswordReused, verifyPassword } from "@/lib/auth/password";
 import {
+  addAuditLog,
   findUserById,
   getRecentPasswordHashes,
   updateUserPassword,
@@ -9,7 +10,7 @@ import {
 import { changePasswordSchema, firstError } from "@/lib/validators";
 
 export async function POST(request: Request) {
-  const guard = guardRequest(request);
+  const guard = await guardRequest(request);
   if (guard) return guard;
 
   const auth = await getAuthStatus();
@@ -48,6 +49,12 @@ export async function POST(request: Request) {
   }
 
   await updateUserPassword(user.id, await hashPassword(parsed.data.newPassword));
+  await addAuditLog({
+    userId: user.id,
+    action: "auth.password_changed",
+    ipHash: clientIpHash(request),
+    metadata: { sessionsInvalidated: true },
+  });
   const updated = await findUserById(user.id);
   if (updated) {
     await setSessionCookie(await signSession(updated));

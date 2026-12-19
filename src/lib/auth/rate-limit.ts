@@ -1,4 +1,4 @@
-import { env } from "@/lib/env";
+import { getUpstashConfig, isVercelProduction, type EnvLike } from "@/lib/env";
 
 type Bucket = { count: number; resetAt: number };
 
@@ -6,12 +6,14 @@ const globalForRate = globalThis as unknown as { __cfRateBuckets?: Map<string, B
 const buckets = globalForRate.__cfRateBuckets ?? new Map<string, Bucket>();
 globalForRate.__cfRateBuckets = buckets;
 
+export type RateLimitBackend = "redis" | "memory" | "unavailable";
+
 export type RateLimitResult = {
   success: boolean;
   remaining: number;
   retryAfterSeconds: number;
   limit: number;
-  backend: "redis" | "memory";
+  backend: RateLimitBackend;
 };
 
 const INCR_SCRIPT = `
@@ -22,6 +24,14 @@ end
 local ttl = redis.call('PTTL', KEYS[1])
 return {current, ttl}
 `;
+
+const DELETE_SCRIPT = `
+return redis.call('DEL', KEYS[1])
+`;
+
+function redisKey(key: string) {
+  return `cf:rl:${key}`;
+}
 
 function memoryRateLimit(key: string, limit: number, windowMs: number): RateLimitResult {
   const now = Date.now();
@@ -52,18 +62,23 @@ function memoryRateLimit(key: string, limit: number, windowMs: number): RateLimi
   };
 }
 
-async function redisRateLimit(key: string, limit: number, windowMs: number): Promise<RateLimitResult> {
+async function redisRateLimit(
+  config: { url: string; token: string },
+  key: string,
+  limit: number,
+  windowMs: number,
+): Promise<RateLimitResult> {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 1500);
 
   try {
-    const response = await fetch(`${env.upstashUrl.replace(/\/$/, "")}/eval`, {
+    const response = await fetch(`${config.url.replace(/\/$/, "")}/eval`, {
       method: "POST",
       headers: {
-        Authorization: `Bearer ${env.upstashToken}`,
+        Authorization: `Bearer ${config.token}`,
         "Content-Type": "application/json",
       },
-      body: JSON.stringify([INCR_SCRIPT, 1, `cf:rl:${key}`, String(windowMs)]),
+      body: JSON.stringify([INCR_SCRIPT, 1, redisKey(key), String(windowMs)]),
       cache: "no-store",
       signal: controller.signal,
     });
@@ -88,32 +103,96 @@ async function redisRateLimit(key: string, limit: number, windowMs: number): Pro
   }
 }
 
+export function isDistributedRateLimitRequired(source: EnvLike = process.env): boolean {
+  if (isVercelProduction(source)) return true;
+  return source.NODE_ENV === "production" && source.ALLOW_LOCAL_DEMO_MODE !== "true";
+}
+
+export function isE2eRateLimitBypassAllowed(source: EnvLike = process.env): boolean {
+  return source.E2E_DISABLE_RATE_LIMIT === "true" && !isVercelProduction(source);
+}
+
+function failClosedResult(limit: number): RateLimitResult {
+  return {
+    success: false,
+    remaining: 0,
+    retryAfterSeconds: 60,
+    limit,
+    backend: "unavailable",
+  };
+}
+
 /**
- * Rate limit com backend distribuído (Upstash Redis REST) e fallback em memória.
- *
- * Em produção na Vercel, configure `UPSTASH_REDIS_REST_URL` e
- * `UPSTASH_REDIS_REST_TOKEN`. Sem essas variáveis, o contador é local à
- * instância — suficiente para desenvolvimento, mas não para múltiplas réplicas.
+ * Rate limit com Upstash Redis REST (obrigatório/fail-closed em produção) e
+ * fallback em memória apenas em desenvolvimento/testes locais.
  */
 export async function rateLimit(
   key: string,
   limit: number,
   windowMs: number,
 ): Promise<RateLimitResult> {
-  // Bypass exclusivo de E2E: evita que a suíte Playwright esgote o limite de
-  // login por e-mail. Nunca deve ser definido em produção.
-  if (process.env.E2E_DISABLE_RATE_LIMIT === "true") {
+  const source = process.env;
+  if (isE2eRateLimitBypassAllowed(source)) {
     return { success: true, remaining: limit, retryAfterSeconds: 0, limit, backend: "memory" };
   }
 
-  if (env.upstashUrl && env.upstashToken) {
+  const config = getUpstashConfig(source);
+  const distributedRequired = isDistributedRateLimitRequired(source);
+
+  if (config.url && config.token) {
     try {
-      return await redisRateLimit(key, limit, windowMs);
+      return await redisRateLimit(config, key, limit, windowMs);
     } catch (error) {
-      console.warn("[rate-limit] Upstash indisponível, usando memória:", (error as Error).message);
+      console.warn(
+        JSON.stringify({
+          level: "warn",
+          event: "rate_limit_redis_failed",
+          backend: "redis",
+          failClosed: distributedRequired,
+          error: error instanceof Error ? error.message : "redis_error",
+        }),
+      );
+      if (distributedRequired) return failClosedResult(limit);
     }
+  } else if (distributedRequired) {
+    console.error(
+      JSON.stringify({
+        level: "error",
+        event: "rate_limit_unavailable",
+        reason: "upstash_not_configured",
+        failClosed: true,
+      }),
+    );
+    return failClosedResult(limit);
   }
+
   return memoryRateLimit(key, limit, windowMs);
+}
+
+/** Zera um contador (ex.: após redefinição de senha bem-sucedida). */
+export async function resetRateLimit(key: string): Promise<void> {
+  buckets.delete(key);
+  const config = getUpstashConfig();
+  if (!config.url || !config.token) return;
+  if (isE2eRateLimitBypassAllowed()) return;
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 1500);
+  try {
+    await fetch(`${config.url.replace(/\/$/, "")}/eval`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${config.token}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify([DELETE_SCRIPT, 1, redisKey(key)]),
+      cache: "no-store",
+      signal: controller.signal,
+    });
+  } catch {
+    /* limpeza best-effort; a janela expira naturalmente */
+  } finally {
+    clearTimeout(timeout);
+  }
 }
 
 export function rateLimitHeaders(result: RateLimitResult) {
@@ -121,7 +200,7 @@ export function rateLimitHeaders(result: RateLimitResult) {
     "X-RateLimit-Limit": String(result.limit),
     "X-RateLimit-Remaining": String(result.remaining),
     "X-RateLimit-Backend": result.backend,
-    ...(result.success ? {} : { "Retry-After": String(result.retryAfterSeconds) }),
+    ...(result.success ? {} : { "Retry-After": String(Math.max(1, result.retryAfterSeconds)) }),
   };
 }
 
@@ -131,4 +210,8 @@ export function cleanupRateBuckets() {
   for (const [key, bucket] of buckets.entries()) {
     if (bucket.resetAt <= now) buckets.delete(key);
   }
+}
+
+export function clearRateLimitMemory() {
+  buckets.clear();
 }

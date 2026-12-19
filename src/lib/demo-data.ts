@@ -81,6 +81,17 @@ export type DemoAuditLog = {
   createdAt: string;
 };
 
+export type DemoLoginFailureLock = {
+  id: string;
+  email: string;
+  ipHash: string;
+  failedAttempts: number;
+  lockedUntil: string | null;
+  lastFailedAt: string;
+  createdAt: string;
+  updatedAt: string;
+};
+
 export type DemoState = {
   initialized: boolean;
   users: DemoUserRecord[];
@@ -100,6 +111,7 @@ export type DemoState = {
   tokens: DemoToken[];
   passwordHistory: DemoPasswordHistory[];
   recoveryCodes: DemoRecoveryCode[];
+  loginFailureLocks: DemoLoginFailureLock[];
 };
 
 function iso(date: Date) {
@@ -457,6 +469,7 @@ export async function buildDemoSeed(): Promise<DemoState> {
       },
     ],
     recoveryCodes: [],
+    loginFailureLocks: [],
   };
 }
 

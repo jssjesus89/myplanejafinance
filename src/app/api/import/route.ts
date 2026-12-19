@@ -1,4 +1,12 @@
-import { apiError, clientIpHash, guardRequest, json, readJson, requireApiUser } from "@/lib/api";
+import {
+  apiError,
+  clientIpHash,
+  guardRequest,
+  json,
+  rateLimitError,
+  readJsonLimited,
+  requireApiUser,
+} from "@/lib/api";
 import { rateLimit } from "@/lib/auth/rate-limit";
 import {
   categorize,
@@ -30,7 +38,12 @@ import {
   type ImportSyncResult,
   type PayslipImportResult,
 } from "@/lib/repository";
-import { firstError, importBatchSchema } from "@/lib/validators";
+import {
+  MAX_IMPORT_BYTES,
+  MAX_IMPORT_ROWS,
+  firstError,
+  importBatchSchema,
+} from "@/lib/validators";
 import { rebuildMonthlySnapshots } from "@/lib/monthly-snapshots";
 import { revalidateFinancialPaths } from "@/lib/revalidate";
 import type { DocumentMetadata, PayslipMetadata } from "@/lib/import/types";
@@ -44,7 +57,7 @@ import type {
 export const dynamic = "force-dynamic";
 
 export async function POST(request: Request) {
-  const guard = guardRequest(request);
+  const guard = await guardRequest(request);
   if (guard) return guard;
 
   const auth = await requireApiUser();
@@ -52,11 +65,34 @@ export async function POST(request: Request) {
 
   const limit = await rateLimit(`import:${auth.user.id}`, 10, 5 * 60 * 1000);
   if (!limit.success) {
-    return apiError("Limite de importações atingido. Aguarde alguns minutos.", 429, "RATE_LIMITED");
+    const minutes = Math.max(1, Math.ceil(limit.retryAfterSeconds / 60));
+    return rateLimitError(
+      limit,
+      `Limite de importações atingido. Aguarde ${minutes} minuto(s).`,
+      "RATE_LIMITED",
+    );
   }
 
-  const body = await readJson(request);
-  if (!body) return apiError("Corpo da requisição inválido.", 400);
+  const bodyResult = await readJsonLimited<Record<string, unknown>>(request, MAX_IMPORT_BYTES);
+  if (!bodyResult.ok) {
+    return apiError(bodyResult.message, bodyResult.status, bodyResult.code);
+  }
+  const body = bodyResult.data;
+
+  // Limite de linhas antes do Zod para responder 400 PAYLOAD_TOO_LARGE de
+  // forma consistente (o schema também impõe .max(5000)).
+  if (
+    body &&
+    typeof body === "object" &&
+    Array.isArray((body as { rows?: unknown }).rows) &&
+    ((body as { rows: unknown[] }).rows.length > MAX_IMPORT_ROWS)
+  ) {
+    return apiError(
+      `Limite de ${MAX_IMPORT_ROWS} linhas por importação excedido.`,
+      400,
+      "PAYLOAD_TOO_LARGE",
+    );
+  }
 
   // `.strict()` garante que campos desconhecidos (arquivo, CPF, conta etc.)
   // sejam rejeitados em vez de silenciosamente persistidos.
@@ -361,11 +397,15 @@ export async function POST(request: Request) {
   };
 
   for (const [key, rule] of learned) {
-    await upsertMerchantRule(auth.user.id, {
-      merchantKey: key,
-      categorySlug: rule.slug,
-      reimbursable: rule.reimbursable,
-    });
+    await upsertMerchantRule(
+      auth.user.id,
+      {
+        merchantKey: key,
+        categorySlug: rule.slug,
+        reimbursable: rule.reimbursable,
+      },
+      { ipHash: clientIpHash(request) },
+    );
   }
 
   // Sincroniza conta, dívidas e recorrências a partir dos metadados do

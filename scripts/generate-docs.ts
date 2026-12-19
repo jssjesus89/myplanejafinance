@@ -80,13 +80,45 @@ function policiesTable() {
     ["Duração da sessão", `${SESSION_MAX_AGE_SECONDS / 86_400} dias`],
     ["Validade da senha", `${PASSWORD_MAX_AGE_DAYS} dias`],
     ["Histórico de senhas", `${PASSWORD_HISTORY_SIZE} últimas`],
-    ["Tentativas de login", `${MAX_LOGIN_ATTEMPTS} antes do bloqueio`],
-    ["Bloqueio temporário", `${LOGIN_LOCK_MINUTES} minutos`],
+    ["Tentativas de login", `${MAX_LOGIN_ATTEMPTS} por (e-mail + dispositivo/IP) antes do bloqueio`],
+    ["Bloqueio temporário", `${LOGIN_LOCK_MINUTES} minutos por (e-mail normalizado + ipHash), sem estender a janela`],
+    ["Freio secundário global", "15 falhas/60 min por conta → Turnstile (se configurado) ou backoff de 5 min"],
+    ["Rate limit distribuído", "Upstash Redis obrigatório em produção (fail-closed); fallback em memória só em dev/test/E2E local"],
+    ["Reset de senha", "5 tentativas/15 min por IP + 5 tentativas/60 min por e-mail normalizado; sucesso zera contadores"],
+    ["Proteção anti-bot", "Cloudflare Turnstile opcional (CAPTCHA_FAILED quando configurado)"],
     ["Códigos de recuperação", "10 de uso único gerados no cadastro"],
     ["Validade de tokens de e-mail (legado)", `${EMAIL_TOKEN_TTL_HOURS} horas`],
     ["Hash de senha", "bcrypt custo 12"],
     ["Criptografia de campos", "AES-256-GCM"],
-    ["Cookie de sessão", "HttpOnly, Secure, SameSite=Strict"],
+    [
+      "Cookie de sessão",
+      "`__Host-cf_session` (HttpOnly, Secure, SameSite=Strict, Path=/, sem Domain) em produção; fallback `cf_session` local",
+    ],
+    ["CSRF", "Origin obrigatório + `Sec-Fetch-Site` (`same-origin`/`none`); `APP_URL`/`NEXT_PUBLIC_APP_URL` unificados"],
+    ["Limites de payload", "Importação: 2 MB / 5.000 linhas; smart-parse: 32 KB / 500 linhas; bulk: 500 IDs"],
+    ["Sanitização client-side", "Teto de 500.000 caracteres; CSV de reembolso imune a Formula Injection (CWE-1236)"],
+    ["Dependências client-side", "SheetJS 0.20.3 (tarball oficial), `pdfjs-dist` com `isEvalSupported: false`, OCR self-hosted em `/ocr/`"],
+    ["Modo demonstração", "Fail-closed: `DEMO_MODE=true` proibido em `VERCEL_ENV=production`"],
+    [
+      "Privacidade visual",
+      "Modo Discreto (Ctrl/Cmd+Shift+H + auto-blur por aba/foco/inatividade 3 min) e Modo Índice Base 100 normalizado no servidor",
+    ],
+    [
+      "DTOs de visualização",
+      "`chart-dtos.ts` com Zod `.strict()`, rótulos sanitizados, sem PII/userId/entidades Prisma no RSC",
+    ],
+    [
+      "Endpoints de insights",
+      "`GET /api/insights/charts` (60 req/min, `Cache-Control: private, no-store`, `Vary: Cookie`) e `POST /api/insights/export-audit` (`privacy.report_exported`)",
+    ],
+    [
+      "Exportações de gráficos",
+      "CSV anti Formula Injection (`CWE-1236`), SVG sem `<script>`/`<foreignObject>`/`on*`, PNG via SVG sanitizado, watermark Base 100 e selo de impressão",
+    ],
+    [
+      "PWA instalável",
+      "`/manifest.webmanifest` nativo (`display: standalone`), ícones opacos `any`/`maskable` 192/512 + `apple-icon.png` 180×180, `public/sw.js` sem cache de `/api/*`/`?_rsc=`/páginas autenticadas, `/offline` estática e `CLEAR_ALL_CACHES` no logout",
+    ],
   ];
   return ["| Política | Valor |", "| --- | --- |", ...rows.map(([k, v]) => `| ${k} | ${v} |`)].join("\n");
 }
@@ -144,17 +176,19 @@ async function main() {
 
   const technicalPath = path.join(docsDir, "TECHNICAL_DOCS.md");
   const technical = await readFile(technicalPath, "utf8");
-  const begin = "<!-- BEGIN GENERATED -->";
-  const end = "<!-- END GENERATED -->";
-  const startIndex = technical.indexOf(begin);
-  const endIndex = technical.indexOf(end);
+  // Marcadores em linha própria (o texto explicativo no topo pode citar os
+  // marcadores entre crases sem ser confundido com o bloco gerado).
+  const beginMatch = /^<!-- BEGIN GENERATED -->[ \t]*$/m.exec(technical);
+  const endMatch = /^<!-- END GENERATED -->[ \t]*$/m.exec(technical);
+  const startIndex = beginMatch?.index ?? -1;
+  const endIndex = endMatch?.index ?? -1;
 
-  if (startIndex === -1 || endIndex === -1) {
+  if (startIndex === -1 || endIndex === -1 || endIndex <= startIndex) {
     throw new Error("Marcadores de geração não encontrados em docs/TECHNICAL_DOCS.md");
   }
 
   const nextTechnical =
-    technical.slice(0, startIndex + begin.length) +
+    technical.slice(0, startIndex + "<!-- BEGIN GENERATED -->".length) +
     "\n\n" +
     generated +
     "\n" +

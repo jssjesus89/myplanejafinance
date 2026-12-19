@@ -1812,7 +1812,7 @@ function MetadataPreview({
   metadata: DocumentMetadata;
   categories: Category[];
 }) {
-  const { t, formatCurrency, formatPercent, categoryName } = useI18n();
+  const { t, formatPercent, categoryName } = useI18n();
   type Entry = {
     label: string;
     amount?: number | null;

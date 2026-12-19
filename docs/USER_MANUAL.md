@@ -1,6 +1,6 @@
 # Manual do Usuário — Consultor Financeiro
 
-> Versão 1.0 · Atualizado em dezembro de 2026
+> Versão 1.3 · Atualizado em dezembro de 2026
 >
 > Este manual é a fonte oficial de uso do produto. A página **Manual do usuário** dentro da aplicação
 > renderiza exatamente este arquivo.
@@ -27,6 +27,8 @@
 18. [Detalhamento de gastos por categoria](#18-detalhamento-de-gastos-por-categoria)
 19. [Despesas de trabalho e prestação de contas](#19-despesas-de-trabalho-e-prestação-de-contas)
 20. [Idioma e cores semânticas](#20-idioma-e-cores-semânticas)
+21. [Laboratório Visual e privacidade dos gráficos](#21-laboratório-visual-e-privacidade-dos-gráficos)
+22. [Instalar no celular (Android e iPhone)](#22-instalar-no-celular-android-e-iphone)
 
 ---
 
@@ -89,11 +91,17 @@ dívidas, patrimônio, câmbio e investimentos. O diferencial é a **privacidade
 
 1. Informe e-mail e senha.
 2. Se o 2FA estiver ativo, digite o código de 6 dígitos do aplicativo autenticador.
-3. A sessão dura **exatamente 15 dias** e é renovada apenas em um novo login.
+3. A sessão dura **exatamente 15 dias**, em cookie reforçado `__Host-cf_session` no ambiente oficial
+   (HttpOnly, Secure, SameSite=Strict, Path=/, sem Domain), e é renovada apenas em um novo login.
 
-Após **5 tentativas inválidas**, a conta fica bloqueada por **15 minutos**. O bloqueio expira
-automaticamente: a mensagem mostra os minutos restantes reais e, ao final da janela, o contador é
-zerado sem necessidade de ação do suporte.
+O bloqueio é feito por **e-mail + dispositivo/IP**: após **5 tentativas inválidas** do mesmo
+dispositivo, aquele par fica bloqueado por **15 minutos**, sem impedir que você entre normalmente de
+outro dispositivo confiável. O bloqueio expira automaticamente e a mensagem mostra as tentativas
+restantes e os minutos reais de espera. Se houver muitas falhas globais contra a sua conta vindas de
+vários dispositivos (15 falhas em 60 minutos), o app aplica uma proteção extra: exige a verificação
+anti-bot (Cloudflare Turnstile), quando ela estiver ativa no ambiente, ou um bloqueio curto de 5
+minutos. Você verá um aviso no Dashboard e o registro em **Segurança → Atividade recente de segurança**
+caso alguém tenha tentado entrar na sua conta.
 
 ### 2.4 Recuperar a senha esquecida
 
@@ -124,8 +132,9 @@ O ambiente oficial em `myplanejafinance.vercel.app` opera com banco PostgreSQL e
 cadastro normal, que já inicia a sessão.
 
 O modo demonstração é um recurso apenas para avaliação local ou auto-hospedada, quando `DATABASE_URL`
-não está configurada (ou `DEMO_MODE=true`). Nesse caso o app roda com dados em memória e o acesso demo
-aparece na tela de login:
+não está configurada (ou `DEMO_MODE=true`). Em produção (`VERCEL_ENV=production`) o app **não inicia**
+com `DEMO_MODE=true` — a proteção é fail-closed. Nesse caso o app roda com dados em memória e o acesso
+demo aparece na tela de login:
 
 - Usuário: `demo@consultor.finance`
 - Senha: `Demo@12345`
@@ -142,14 +151,19 @@ Reiniciar o servidor restaura os dados de exemplo; nenhuma informação é persi
 | --- | --- |
 | Senha | Hash bcrypt com custo 12; nunca armazenada em texto puro. |
 | Histórico | As 3 últimas senhas são comparadas para impedir reutilização. |
-| Sessão | JWT assinado em cookie `HttpOnly`, `Secure`, `SameSite=Strict`, com 15 dias. |
-| Rate limit | 5 tentativas de login; bloqueio de 15 min que expira automaticamente. |
+| Sessão | JWT assinado em cookie `__Host-cf_session` (`HttpOnly`, `Secure`, `SameSite=Strict`, `Path=/`, sem `Domain`), com 15 dias. |
+| Rate limit | 5 tentativas por (e-mail + dispositivo/IP) com bloqueio de 15 min que expira automaticamente; limites por IP/e-mail e freio global distribuído (Upstash Redis) em produção. |
+| Anti-bot | Cloudflare Turnstile opcional no cadastro, recuperação e login após falhas repetidas. |
 | E-mail | Apenas identificador de login; sem verificação e sem envio de mensagens. |
 | Códigos de recuperação | 10 códigos de uso único gerados no cadastro; hashes SHA-256 no servidor. |
 | 2FA | TOTP opcional (Google Authenticator, Authy, 1Password). |
-| CSRF | Validação de `Origin` em todas as requisições mutantes. |
+| CSRF | Validação de `Origin` + `Sec-Fetch-Site` em todas as requisições mutantes. |
 | IDOR | Toda consulta e alteração é escopada pelo usuário autenticado. |
 | Criptografia | Campos sensíveis usam AES-256-GCM com chave dedicada. |
+| Privacidade local | Parsers, OCR e sanitização rodam no navegador; os arquivos de OCR são servidos pelo próprio site (`/ocr/`), sem CDNs de terceiros. |
+| Alertas | Banner no Dashboard e cartão **Atividade recente de segurança** em Configurações registram logins, falhas, senhas, 2FA e exportações. |
+| Privacidade visual | **Barra de Privacidade** global com Modo Discreto (`Ctrl+Shift+H` + auto-proteção por aba/foco/inatividade), Modo Índice Base 100, Raio-X de Privacidade e exportações sanitizadas (CWE-1236/SVG). |
+| Sessão compartilhada | Cache SWR em memória é limpo no logout, logout-all, exclusão de conta e reset financeiro. |
 
 ### 3.2 LGPD
 
@@ -157,8 +171,8 @@ Reiniciar o servidor restaura os dados de exemplo; nenhuma informação é persi
 - **Transparência:** os documentos completos estão em `/termos` e `/privacidade`.
 - **Finalidade:** os dados são usados apenas para gerar as análises que você vê.
 - **Transparência:** o selo de privacidade mostra exatamente o que foi removido e o que será enviado.
-- **Exclusão:** ao excluir a conta, os registros vinculados são removidos em cascata.
-- **Auditoria:** eventos sensíveis (login, troca de senha, 2FA) são registrados com IP em hash.
+- **Exclusão:** você pode excluir a conta por autoatendimento em **Configurações → Privacidade e dados (LGPD) → Excluir conta**, informando a senha e a palavra de confirmação; os registros vinculados são removidos em cascata e as sessões são encerradas.
+- **Auditoria:** eventos sensíveis (login, tentativas falhas, troca/reset de senha, 2FA, regeneração de códigos, logout-all, reset financeiro e exportação) são registrados com IP em hash e visíveis a você em **Atividade recente de segurança**, sem expor o IP bruto.
 
 ### 3.3 Boas práticas recomendadas
 
@@ -288,7 +302,12 @@ holerite importado.
 ### 5.2 Editar e excluir
 
 - Clique no lançamento para editar.
-- Use o ícone de lixeira para excluir; a ação pede confirmação.
+- Use o ícone de lixeira para excluir; a ação abre um modal de confirmação e não pode ser desfeita.
+- Se o lançamento for uma **despesa Profissional já Recebida** (creditada no cofre), o modal exibe um
+  aviso específico: **Excluir e estornar do cofre**. Ao confirmar, o servidor exclui o lançamento e
+  debita o valor do cofre de forma atômica (`max(0, saldo - valor)`, nunca negativo), registrando a
+  exclusão e o valor estornado na auditoria; ao cancelar, nada é alterado. A exclusão é condicional
+  (protegida contra duplo estorno em chamadas simultâneas).
 - Lançamentos importados também podem ser corrigidos manualmente.
 - Se você mudar uma despesa **Profissional** já **Recebida** para **Pessoal** (ou alterar o tipo), o app
   abre a confirmação **“Estornar do cofre de reembolsos?”** antes de salvar. Ao confirmar, o valor é
@@ -453,7 +472,12 @@ parser e os metadados extraídos mudam conforme o tipo.
 | OFX | Parser próprio para `STMTTRN`, com direção de crédito/débito. |
 | PDF textual | `pdfjs-dist` com **reconstrução espacial**: agrupa texto por coordenadas, detecta 1 ou 2 colunas, une transações quebradas e infere o ano de datas `DD/MM`. |
 | PDF escaneado | OCR local com `tesseract.js` quando o PDF não tem texto selecionável (padrão: 12 páginas, ajustável). |
-| Imagem (PNG/JPG/JPEG/WebP) | OCR local com `tesseract.js`, 100% no navegador. |
+| Imagem (PNG/JPG/JPEG/WebP) | OCR local com `tesseract.js`, 100% no navegador, usando os assets servidos pelo próprio site em `/ocr/`. |
+
+Limites da importação: arquivo de até **8 MB** no navegador e payload de até **2 MB** e **5.000
+linhas** por lote no servidor (o classificador inteligente aceita até **32 KB** de texto e 500
+linhas). Uploads acima dos limites recebem `PAYLOAD_TOO_LARGE`; excesso de requisições recebe
+`RATE_LIMITED` com indicação de espera.
 
 ### 6.3 Leitura inteligente de layout
 
@@ -475,13 +499,20 @@ navegador** (tesseract.js em português e inglês). O arquivo original e as imag
 saem do dispositivo; apenas o texto reconhecido é usado pelos parsers locais. O limite de páginas do
 OCR (padrão 12) pode ser ajustado na tela de importação.
 
+Os componentes do OCR (worker, núcleo WASM e modelos treinados `por`/`eng`) são **self-hosted**:
+carregados exclusivamente de `/ocr/` no próprio domínio, com integridade SHA-256 verificada no build
+(`npm run ocr:vendor`). Nenhuma requisição é feita a CDNs de terceiros — o navegador só baixa os
+modelos da própria aplicação (a primeira utilização pode levar alguns segundos a mais). O `pdfjs-dist`
+também roda com worker local e `isEvalSupported: false`.
+
 ### 6.5 Fluxo em cinco etapas
 
 1. **Escolher o tipo de documento** — extrato, holerite, fatura, financiamento ou outras despesas.
 2. **Selecionar o arquivo** — o arquivo permanece na memória do navegador.
 3. **Processar localmente** — o parser (ou o OCR) é executado e os metadados numéricos são calculados.
    Se a heurística reconhecer outro tipo, o app sugere a troca com um clique.
-4. **Revisar e sanitizar** — confira receitas, despesas, lançamentos futuros e contratos; edite
+4. **Revisar e sanitizar** — confira receitas, despesas, lançamentos futuros e contratos (o lote é
+   limitado a 5.000 linhas e 2 MB; divida arquivos maiores); edite
    categorias e escopo em lote (o seletor em lote agrupa **Entradas** e **Saídas**, e o seletor de cada
    linha mostra apenas categorias compatíveis com o tipo; categorias personalizadas com palavras-chave
    são reconhecidas automaticamente). A coluna **Escopo** exibe o `<ScopeToggle />` (Pessoal |
@@ -798,6 +829,8 @@ Em **Segurança** você encontra:
 - Status do 2FA.
 - Quantidade de códigos de recuperação ainda disponíveis.
 - Informações da sessão.
+- **Atividade recente de segurança** (seção 11.5).
+- Botão **Auto-proteção do Modo Discreto** (ativa a máscara ao trocar de aba, perder foco ou após 3 minutos de inatividade; seção 21.1).
 
 ### 11.1 Alterar senha
 
@@ -824,6 +857,19 @@ seus códigos de recuperação.
 2. Informe a senha atual e clique em **Gerar novos códigos de recuperação**.
 3. Os códigos anteriores não utilizados são invalidados.
 4. Copie ou baixe os **10 novos códigos** — eles são exibidos uma única vez.
+
+### 11.5 Atividade recente de segurança e alertas
+
+O cartão **Atividade recente de segurança** lista os últimos eventos da sua conta: logins
+bem-sucedidos, tentativas inválidas, login com senha expirada, troca/redefinição de senha, uso de
+código de recuperação, ativação/desativação de 2FA, regeneração de códigos, encerramento de todas as
+sessões, reset financeiro, exportação LGPD e exclusão de conta. Cada linha mostra data/hora, sucesso ou
+falha e um selo **Outro dispositivo/IP** quando o evento veio de um hash de IP diferente do atual — o
+endereço IP bruto nunca é exibido. Use **Atualizar** para recarregar.
+
+Quando existem tentativas de login inválidas registradas **antes do seu último login bem-sucedido**, o
+Dashboard exibe um banner dispensável **Tentativas de login recentes** com atalho **Ver atividade**.
+Se não reconhecer alguma tentativa, altere sua senha e gere novos códigos de recuperação.
 
 ---
 
@@ -858,7 +904,10 @@ aparece quando a aplicação é executada localmente com `DEMO_MODE=true`.
 Não. São estimativas educativas baseadas em taxas de referência.
 
 **Como excluo minha conta?**
-Solicite a exclusão em **Segurança** ou pelo canal de suporte. Os dados vinculados são removidos.
+Você mesmo pode excluir a conta em **Configurações → Privacidade e dados (LGPD) → Excluir conta**:
+informe sua senha atual e digite a palavra de confirmação exibida (`EXCLUIR` em português, `DELETE` em
+inglês). A exclusão é imediata e definitiva: os dados vinculados são removidos em cascata e todas as
+sessões são encerradas. Exporte seus dados antes, se necessário.
 
 ---
 
@@ -875,7 +924,20 @@ Solicite a exclusão em **Segurança** ou pelo canal de suporte. Os dados vincul
 | OCR lento ou impreciso | Imagem de baixa qualidade | Use uma foto nítida, sem sombras, ou prefira o PDF com texto selecionável. |
 | Pagamento de fatura duplicado | Conciliação não aplicada | Marque o lançamento como pagamento de fatura para virar transferência. |
 | Quero começar do zero | Dados antigos de demonstração ou importações anteriores | Segurança → Privacidade e dados → **Zerar dados financeiros** (senha + `ZERAR`). |
-| Erro de CSRF | Origem diferente do domínio da aplicação | Acesse pelo domínio oficial e recarregue. |
+| Erro de CSRF (`CSRF_BLOCKED`/`CSRF_REJECTED`) | Origem diferente do domínio da aplicação ou `Sec-Fetch-Site` externo | Acesse pelo domínio oficial e recarregue. |
+| `RATE_LIMITED` | Muitas requisições em pouco tempo | Aguarde o tempo indicado em `Retry-After`/minutos restantes antes de tentar novamente. |
+| `ACCOUNT_LOCKED` | 5 falhas do mesmo e-mail + dispositivo/IP (ou freio global) | Aguarde os minutos informados; se estiver em outro dispositivo confiável, entre por ele. O bloqueio expira sozinho. |
+| `PAYLOAD_TOO_LARGE` | Importação acima de 2 MB/5.000 linhas ou texto de classificação acima de 32 KB | Divida o arquivo em lotes menores ou reduza o texto. |
+| `CAPTCHA_FAILED` | Verificação anti-bot (Turnstile) ausente, expirada ou inválida | Recarregue a página, conclua a verificação e tente novamente. |
+| `CONFIRM_REVERSE_POCKET_REQUIRED` | Exclusão/alteração de despesa profissional recebida sem confirmação | Confirme o estorno do cofre no modal exibido pelo app. |
+
+**Notas técnicas (administradores/desenvolvedores):** o health check público `GET /api/health`
+retorna apenas `{ "status": "ok" }`; o diagnóstico detalhado fica em `GET /api/health/details`
+(`Authorization: Bearer <HEALTHCHECK_TOKEN>` ou sessão autenticada). A rota `reset-password`
+(`POST /api/auth/reset-password`) usa rate limit duplo (IP + e-mail). A atividade recente consome
+`GET /api/account/security-events`. Em produção, o rate limit distribuído exige Upstash Redis
+(fail-closed). Qualidade: `npm run lint` via `eslint.config.mjs`; CI em `.github/workflows/`
+(`ci.yml`, `codeql.yml`) com Dependabot.
 
 ---
 
@@ -1092,7 +1154,10 @@ filtros de período superiores.
 - **Exportar Relatório de Reembolso (CSV/PDF)** gera um relatório **anonimizado** (sem nome, e-mail,
   CPF, conta ou identificadores pessoais) para prestação de contas na empresa: baixe o CSV ou gere a
   versão PDF para impressão/salvar como PDF. O relatório inclui data, estabelecimento, categoria,
-  forma de pagamento, status, valor e totalizadores (Total, Pendente, Recebido).
+  forma de pagamento, status, valor e totalizadores (Total, Pendente, Recebido). Por segurança, o CSV
+  aplica **proteção automática contra fórmulas de planilha (CSV Formula Injection / CWE-1236)**: se uma
+  descrição/estabelecimento começar com `=`, `+`, `-`, `@`, tabulação ou quebra de linha, o texto é
+  prefixado com apóstrofo (`'`) para que o Excel/Sheets não execute a fórmula.
 
 ---
 
@@ -1153,6 +1218,175 @@ impressão/PDF e relatórios:
 - O contraste mínimo é **WCAG AA (≥ 4,5:1)** em tema claro e escuro; tons como `emerald-500` não são
   usados como cor de texto sobre fundo branco (o token usa `emerald-700`/`rose-700`/`blue-700` no
   claro e `emerald-400`/`rose-400`/`blue-400` no escuro).
+
+---
+
+## 21. Laboratório Visual e privacidade dos gráficos
+
+Abra **Inteligência → Laboratório Visual** (`/laboratorio`). São **10 visualizações interativas**
+construídas com Recharts 2.15 e SVG puro, 100% renderizadas no seu navegador, sem telemetria e sem
+CDNs de gráficos/analytics. Os dados chegam ao navegador apenas como DTOs agregados e sanitizados
+(números, enums, datas, cores e rótulos sem PII): nunca incluem CPF/CNPJ, conta, agência, nome de
+terceiros, `contractRef` ou descrição crua.
+
+> **Aviso educativo (CVM):** todo o conteúdo do Laboratório Visual e do gauge patrimonial é
+> educativo e informativo, baseado exclusivamente nos seus dados sanitizados. Não constitui
+> recomendação, oferta ou consultoria de investimentos.
+
+### 21.1 Barra de Privacidade Global
+
+No topo de todos os painéis financeiros aparece a **Barra de Privacidade** com:
+
+- **Modo Discreto** (ícone de olho) — também acionado pelo atalho **`Ctrl+Shift+H`** (ou
+  **`⌘⇧H`** no Mac).
+- **Modo Índice (Base 100)** — compartilhamento seguro.
+- Atalho **Exportar meus dados** (abre Configurações → Privacidade e dados/LGPD).
+
+#### Modo Discreto (anti-shoulder surfing)
+
+- Substitui valores monetários por **`R$ ••••,••`** (e números por **`•••`**) em cards, gráficos,
+  eixos, tooltips, tabelas e resumos para leitores de tela — o valor real não fica no DOM,
+  `aria-label` nem `title`.
+- A proporção visual dos gráficos, fatias, barras, cores semânticas e tendências continua visível.
+- Em **Configurações** (`/configuracoes`), o botão **Auto-proteção do Modo Discreto** ativa
+  automaticamente a máscara ao trocar de aba (`visibilitychange`), perder o foco da janela
+  (`blur`) ou após **3 minutos de inatividade**. A preferência é salva localmente apenas como
+  booleano (sem dados financeiros).
+- No heatmap calendário, o Modo Discreto troca os valores por **níveis de intensidade de 1 a 5**
+  (Baixo → Alto).
+
+#### Modo Índice (Base 100)
+
+- Ideal para mostrar um gráfico a um mentor, cônjuge ou consultor **sem revelar salários, gastos ou
+  dívidas em reais**.
+- Séries temporais são renormalizadas para **índice 100** no primeiro valor válido; composições
+  viram **percentuais**; rótulos de contas/estabelecimentos são substituídos por genéricos
+  (`Categoria #1`, `Dívida N1 #1`).
+- A normalização acontece **no servidor**: a resposta de `/api/insights/charts?mode=index` não contém
+  valores absolutos em reais.
+- Exportações em SVG/PNG/Impressão recebem a marca d'água
+  **“Visualização Protegida • Base 100 • Sem PII”** e o evento `privacy.report_exported` é
+  registrado na auditoria (sem valores financeiros, descrições ou PII).
+
+### 21.2 Raio-X de Privacidade e tabela acessível
+
+Cada card de gráfico traz:
+
+- **Ícone de escudo (Raio-X de Privacidade):** abre um popover com **Origem** (dados agregados
+  sanitizados do usuário autenticado; em indicadores Selic/CDI, selo `ao vivo (BCB)` ou
+  `fallback local`), **Finalidade** (planejamento educativo/diagnóstico pessoal), **Dados excluídos**
+  (CPF/CNPJ, conta, agência, contrato, terceiros, e-mail, arquivos brutos), **Processamento**
+  (`100% local na memória do navegador` em simulações ou `servidor isolado por userId` no histórico)
+  e **Direitos do titular (Art. 18)** com atalhos para Configurações de Privacidade e Exportação JSON.
+- **Ver tabela de dados:** equivalente tabular acessível (com cabeçalhos e legenda) para todos os
+  gráficos, navegável por teclado e leitor de tela; o resumo do gráfico é exposto em `aria-label`
+  dinâmico (mascarado no Modo Discreto).
+- **Exportações:** **CSV** (células protegidas contra fórmulas de planilha, `CWE-1236`), **SVG** e
+  **PNG** (marcação sanitizada, sem `<script>`, `<foreignObject>` ou atributos `on*`) e
+  **Imprimir/PDF** (com selo “Relatório sanitizado — sem identificadores pessoais”).
+
+### 21.3 As 10 visualizações
+
+1. **Vórtice de Vazamentos & “E se eu cortar hoje?”** — bolhas em três anéis de gravidade:
+   crítico (juros de limite, rotativo, IOF), oneroso (seguros, assinaturas, recorrentes não
+   essenciais) e variável (alimentação fora, mobilidade/apps, compras avulsas). Clique em uma bolha
+   ou use os botões **Manter / 50% / Cortar** para simular, apenas em memória, a economia mensal, a
+   economia anual composta a CDI líquido e quantos dias a menos no vermelho.
+2. **Túnel de Alívio dos Parcelamentos** — projeta 1 a 24 meses de parcelas de cartão e dívidas em
+   barras empilhadas + linha de total. Os **penhascos de alívio** (marcadores âmbar) mostram os meses
+   em que parcelas terminam e liberam fluxo de caixa. Clique em um mês/barra para abrir o drawer
+   lateral com categoria, parcela `XX/YY`, tipo e valor (ou índice/percentual no Modo Índice), sem
+   dados pessoais.
+3. **Ponte do Float Corporativo — Bolso vs. Empresa** — mostra a anatomia entre despesas pessoais,
+   despesas profissionais pendentes/recebidas e o cofre blindado. O cartão destaca o **Efeito
+   Máscara** (quanto do saldo negativo/fatura pertence à empresa). O botão **Simular reembolsos pagos
+   hoje** anima localmente o deslocamento para o cofre e zera o efeito máscara.
+4. **Mapa de Batalha da Dívida: CET × CDI líquido** — matriz de bolhas com CET `% a.m.` no eixo X,
+   saldo (ou índice relativo) no eixo Y e tamanho pelo comprometimento da renda; linhas de referência
+   do CDI líquido (`CDI × 0,85`) e faixas N1–N4. O comparador **Troca Inteligente vs. Troca Furada**
+   mostra o spread e a economia/prejuízo estimado ao trocar duas dívidas selecionadas.
+5. **Pulso de Liquidez — Heatmap Calendário** — cada dia do mês mostra entradas (verde), saídas
+   (vermelho), transferências neutras (azul) e saídas futuras agendadas (contorno âmbar tracejado).
+   Clique em um dia para ver o detalhe; no Modo Discreto exibe apenas níveis 1–5.
+6. **Lente Morfológica: Pessoal × Profissional × Total** — seletor **Total | Só Vida Pessoal | Só
+   Trabalho** sincronizado à URL (`?scopeView=all|personal|professional`). Ao alternar, os
+   indicadores e o gráfico mensal são recalculados, comparando o **orçamento aparente** com o
+   **custo de vida pessoal real**; meses sem `MonthlySnapshot` aparecem sinalizados como lacuna, sem
+   inventar dados.
+7. **Cachoeira Anatômica do Holerite** — Vencimentos → Descontos Efetivos → Adiantamento Quinzenal
+   (transferência neutra) → Líquido no fechamento, com barra lateral informativa de FGTS (fora da
+   soma) e gauge semicircular da **margem consignável (limite 35%)**. Clique em qualquer bloco para
+   ver a fundamentação legal trabalhista (`labor-law.ts`) no idioma ativo, sem matrícula, CPF,
+   empregador ou contrato.
+8. **Bússola das 3 Fases Patrimoniais** — gauge radial com estágios: Fase 1 (estancar dívida tóxica
+   N1 e reserva inicial de 1 mês), Fase 2 (reserva ideal de 3–6 meses e ataque a N2) e Fase 3
+   (diversificação/patrimônio). Mostra progresso percentual, **próximo passo matemático** educativo
+   e comparação opcional com Selic/CDI públicos do BCB, com selo `ao vivo` ou `fallback`.
+9. **Simulador de Cenários “E-Se”** — laboratório **100% local em memória** (banner verde “nada é
+   enviado ao servidor”): ajuste aporte extra mensal em dívidas, corte percentual em recorrentes não
+   essenciais e em gastos variáveis, e congele novas parcelas do cartão. Compara a **Trajetória
+   Atual** (vermelha tracejada) com a **Trajetória Otimizada** (verde) pelo método Avalanche, exibindo
+   meses economizados, juros evitados, fluxo liberado e data estimada de liberdade. **Resetar
+   simulação** limpa o estado imediatamente; nenhum slider dispara requisição.
+10. **Painel de Integridade & Conciliação Contábil** — mostra quantos pagamentos de fatura foram
+    conciliados como `TRANSFER`, quantos créditos salariais foram conciliados com o holerite, quantos
+    lançamentos estão **A revisar**, meses com `MonthlySnapshot` completo vs lacunas, 2FA ativo,
+    último documento sanitizado e contador de PII removida localmente. É um indicador de confiança
+    dos dados, sem PII.
+
+### 21.4 Isolamento de sessão
+
+Ao sair da conta, encerrar todas as sessões, excluir a conta ou zerar os dados financeiros, o app
+limpa o cache de dados em memória do navegador (SWR) e os cookies de sessão, evitando que
+informações financeiras anteriores permaneçam visíveis em dispositivos compartilhados.
+
+---
+
+## 22. Instalar no celular (Android e iPhone)
+
+O Consultor Financeiro é um **PWA instalável**: você pode adicionar o app à Tela de Início e abri-lo
+em **tela cheia (modo standalone)**, com o ícone **Finanças**, mantendo exatamente o mesmo backend,
+a mesma autenticação e as mesmas regras de segurança (sessão de 15 dias, 2FA, CSRF, LGPD).
+
+### 22.1 Android (Chrome / Edge)
+
+1. Acesse `https://myplanejafinance.vercel.app` e faça login.
+2. Abra **Configurações → Instalar aplicativo**. Se o navegador oferecer a instalação, toque em
+   **Instalar app** e confirme.
+3. Alternativamente, use o menu do navegador **(⋮) → Instalar app** ou **Adicionar à Tela de
+   Início**.
+4. O ícone **Finanças** aparece na Tela de Início e abre o app em tela cheia, iniciando em
+   `/dashboard` (se você não estiver logado, o fluxo normal direciona para `/login`).
+
+### 22.2 iPhone / iPad (Safari)
+
+1. Abra o site no **Safari** e faça login.
+2. Toque em **Compartilhar** (ícone de quadrado com seta).
+3. Escolha **Adicionar à Tela de Início**.
+4. Toque em **Adicionar**. O app abre em tela cheia com o ícone **Finanças**.
+
+O cartão **Instalar aplicativo** em **Configurações** mostra esse passo a passo visual no iOS e o
+status **App instalado neste dispositivo** quando o app já está aberto em modo standalone — sem
+popups bloqueando a tela.
+
+### 22.3 Privacidade LGPD e uso offline
+
+- **Zero cache de dados financeiros:** o Service Worker do PWA armazena apenas a página `/offline`
+  e os ícones estáticos. Ele **nunca** grava em cache respostas de `/api/*`, payloads RSC
+  (`?_rsc=`), páginas autenticadas (Dashboard, Lançamentos, Cartão, Reembolsos, Evolução, Parecer,
+  Simulador, Importar, Configurações, Manual), respostas com `Set-Cookie` ou
+  `Cache-Control: private`/`no-store`, nem qualquer requisição com `Authorization` ou método
+  diferente de `GET`.
+- **Página offline:** se você ficar sem internet durante uma navegação, o app exibe uma página
+  pública leve com a mensagem **“Você está offline”** e o botão **Tentar novamente** — sem nenhum
+  saldo, lançamento ou dado financeiro. Ao reconectar, entre normalmente na sua conta.
+- **Logout limpo:** ao sair da conta, encerrar todas as sessões ou excluir a conta, o app envia o
+  comando `CLEAR_ALL_CACHES` ao Service Worker e limpa o `CacheStorage` do dispositivo, além dos
+  cookies de sessão e do cache de memória.
+- **Segurança preservada:** o PWA usa o mesmo CSP estrito com `nonce`/`strict-dynamic`,
+  `manifest-src 'self'`, `worker-src 'self' blob:` e `img-src 'self' data: blob:`. O Service Worker é
+  registrado somente em produção (ou com flag explícita de testes), sem interferir no
+  desenvolvimento.
 
 ---
 

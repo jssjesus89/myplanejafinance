@@ -35,11 +35,6 @@ test.afterAll(async ({ playwright, baseURL }) => {
   await api.dispose();
 });
 
-async function authed(page: Page, path: string) {
-  await page.context().addCookies(storageState.cookies);
-  await page.goto(path);
-}
-
 async function switchLocale(page: Page, testId: "app-language-switcher" | "auth-language-switcher" | "settings-language-switcher", locale: "pt-BR" | "en-US") {
   await page.getByTestId(testId).getByTestId(`locale-${locale}`).click();
   await expect(page.locator("html")).toHaveAttribute("lang", locale === "en-US" ? "en" : "pt-BR");

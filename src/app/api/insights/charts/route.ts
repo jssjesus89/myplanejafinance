@@ -1,0 +1,60 @@
+import { apiError, json, rateLimitError, requireApiUser } from "@/lib/api";
+import { rateLimit } from "@/lib/auth/rate-limit";
+import {
+  insightsQuerySchema,
+  queryRecordFromUrl,
+} from "@/lib/finance/insights-query";
+import { getInsightsDatasetForUser } from "@/lib/insights-service";
+import { firstError } from "@/lib/validators";
+
+export const dynamic = "force-dynamic";
+
+/**
+ * GET /api/insights/charts
+ *
+ * Retorna somente DTOs agregados e sanitizados do usuário autenticado
+ * (anti-IDOR: nunca aceita userId na query). Em `mode=index` a normalização
+ * Base-100 é feita no servidor — nenhum valor absoluto em reais trafega.
+ */
+export async function GET(request: Request) {
+  const auth = await requireApiUser();
+  if (auth.response) return auth.response;
+
+  const limit = await rateLimit(`insights:${auth.user.id}`, 60, 60 * 1000);
+  if (!limit.success) {
+    return rateLimitError(
+      limit,
+      "Limite de consultas do laboratório visual atingido. Aguarde alguns instantes.",
+      "RATE_LIMITED",
+    );
+  }
+
+  const url = new URL(request.url);
+  const queryObject = queryRecordFromUrl(url);
+
+  const parsed = insightsQuerySchema.safeParse(queryObject);
+  if (!parsed.success) {
+    return apiError(firstError(parsed.error), 422, "VALIDATION_ERROR");
+  }
+
+  try {
+    const dataset = await getInsightsDatasetForUser(auth.user.id, {
+      month: parsed.data.month,
+      range: parsed.data.range,
+      days: parsed.data.days,
+      scopeView: parsed.data.scopeView,
+      mode: parsed.data.mode,
+    });
+    return json({
+      ok: true,
+      dataset,
+    });
+  } catch (error) {
+    console.error("[insights/charts]", error);
+    return apiError(
+      "Não foi possível carregar as visualizações agora.",
+      500,
+      "INTERNAL_ERROR",
+    );
+  }
+}

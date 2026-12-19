@@ -37,10 +37,6 @@ const KIND_LABELS: Record<Category["kind"], string> = {
   BOTH: "Entrada/Saída",
 };
 
-function kindLabel(kind: Category["kind"]) {
-  return kind === "INCOME" ? "Entrada" : kind === "BOTH" ? "Entrada/Saída" : "Saída";
-}
-
 export function CategoriesManager({
   initialCategories,
   initialCounts = {},

@@ -1,4 +1,6 @@
 import { NextResponse, type NextRequest } from "next/server";
+import { getSessionCookieName } from "@/lib/auth/cookies";
+import { getTurnstileSiteKey } from "@/lib/env";
 
 const PROTECTED_PREFIXES = [
   "/dashboard",
@@ -14,20 +16,26 @@ const PROTECTED_PREFIXES = [
 
 const AUTH_PAGES = ["/login", "/cadastro", "/recuperar-senha", "/redefinir-senha"];
 
-const SESSION_COOKIE = "cf_session";
-
-function buildCsp(nonce: string) {
+export function buildCsp(nonce: string) {
   const isDev = process.env.NODE_ENV !== "production";
+  const turnstileEnabled = Boolean(getTurnstileSiteKey());
+  const turnstileOrigins = turnstileEnabled
+    ? " https://challenges.cloudflare.com"
+    : "";
   return [
     "default-src 'self'",
-    `script-src 'self' 'nonce-${nonce}' 'strict-dynamic'${isDev ? " 'unsafe-eval'" : ""}`,
-    "style-src 'self' 'unsafe-inline'",
-    "img-src 'self' data: blob: https:",
-    "font-src 'self' data:",
-    `connect-src 'self' https://economia.awesomeapi.com.br https://api.bcb.gov.br${
-      isDev ? " ws: wss:" : ""
+    // `'wasm-unsafe-eval'` é necessário para compilar o núcleo WASM do OCR
+    // self-hosted (tesseract.js) sem habilitar `eval` de JavaScript.
+    `script-src 'self' 'nonce-${nonce}' 'strict-dynamic' 'wasm-unsafe-eval'${turnstileOrigins}${
+      isDev ? " 'unsafe-eval'" : ""
     }`,
+    "style-src 'self' 'unsafe-inline'",
+    "img-src 'self' data: blob:",
+    "manifest-src 'self'",
+    "font-src 'self' data:",
+    `connect-src 'self'${turnstileOrigins}${isDev ? " ws: wss:" : ""}`,
     "worker-src 'self' blob:",
+    `frame-src 'self'${turnstileOrigins}`,
     "frame-ancestors 'none'",
     "base-uri 'self'",
     "form-action 'self'",
@@ -37,7 +45,9 @@ function buildCsp(nonce: string) {
 
 export function middleware(request: NextRequest) {
   const { pathname, search } = request.nextUrl;
-  const hasSession = Boolean(request.cookies.get(SESSION_COOKIE)?.value);
+  // Em produção HTTPS o cookie é __Host-cf_session; o legado cf_session é
+  // ignorado. Em dev/E2E local (HTTP) mantém o fallback cf_session.
+  const hasSession = Boolean(request.cookies.get(getSessionCookieName())?.value);
 
   const isProtected = PROTECTED_PREFIXES.some(
     (prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`),
@@ -77,5 +87,9 @@ export function middleware(request: NextRequest) {
 }
 
 export const config = {
-  matcher: ["/((?!api|_next/static|_next/image|favicon.ico|.*\\.(?:svg|png|jpg|jpeg|gif|webp)$).*)"],
+  // Ativos públicos do PWA e a página offline ficam fora do middleware (sem
+  // redirecionamento de sessão/CSP dinâmico): manifest, SW, ícones e /offline.
+  matcher: [
+    "/((?!api|_next/static|_next/image|favicon.ico|manifest\\.webmanifest|sw\\.js|icons/|apple-icon(?:/.*)?$|offline(?:/.*)?$|.*\\.(?:svg|png|jpg|jpeg|gif|webp)$).*)",
+  ],
 };

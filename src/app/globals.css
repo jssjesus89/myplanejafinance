@@ -105,6 +105,23 @@
     @apply rounded-full bg-border;
   }
 
+  /* Safe areas para PWA em tela cheia (viewportFit: "cover") — notch/Dynamic
+     Island e barra de gestos não cobrem header, menu lateral ou conteúdo. */
+  @supports (padding: env(safe-area-inset-top)) {
+    .app-header {
+      padding-top: env(safe-area-inset-top);
+      height: auto;
+      min-height: 4rem;
+    }
+    .app-sidebar {
+      padding-top: env(safe-area-inset-top);
+      padding-bottom: env(safe-area-inset-bottom);
+    }
+    .app-main {
+      padding-bottom: calc(1.5rem + env(safe-area-inset-bottom));
+    }
+  }
+
   /* Tokens semânticos de valores monetários (WCAG AA em fundo claro/escuro). */
   .money-in {
     @apply text-emerald-700 dark:text-emerald-400 print:text-emerald-800;

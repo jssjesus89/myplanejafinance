@@ -4,21 +4,25 @@ import { needsPocketReversal } from "@/lib/finance/scope";
 import { rebuildMonthlySnapshots } from "@/lib/monthly-snapshots";
 import {
   addAuditLog,
-  deleteTransaction,
+  deleteTransactionWithPocket,
   findCardStatementMatchForTransaction,
   getCategories,
   getRefundPocket,
   getTransactionById,
-  updateTransaction,
+  updateTransactionAtomic,
   upsertMerchantRule,
 } from "@/lib/repository";
 import { revalidateFinancialPaths } from "@/lib/revalidate";
-import { firstError, transactionUpdateSchema } from "@/lib/validators";
+import {
+  deleteTransactionSchema,
+  firstError,
+  transactionUpdateSchema,
+} from "@/lib/validators";
 
 export const dynamic = "force-dynamic";
 
 export async function PATCH(request: Request, context: { params: Promise<{ id: string }> }) {
-  const guard = guardRequest(request);
+  const guard = await guardRequest(request);
   if (guard) return guard;
 
   const auth = await requireApiUser();
@@ -76,7 +80,7 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
     if (match) matchedStatementId = match.statementId;
   }
 
-  const transaction = await updateTransaction(
+  const outcome = await updateTransactionAtomic(
     auth.user.id,
     id,
     {
@@ -88,6 +92,7 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
     },
     { reversePocket: confirmReversePocket === true },
   );
+  const transaction = outcome.transaction;
 
   let ruleSaved = false;
   if (transaction && (memorizeRule || memorizeScopeRule)) {
@@ -97,22 +102,26 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
       const reimbursable = memorizeScopeRule
         ? transaction.scope === "PROFESSIONAL"
         : Boolean(transaction.isReimbursable);
-      await upsertMerchantRule(auth.user.id, {
-        merchantKey,
-        categorySlug: category.slug,
-        reimbursable,
-      });
+      await upsertMerchantRule(
+        auth.user.id,
+        {
+          merchantKey,
+          categorySlug: category.slug,
+          reimbursable,
+        },
+        { ipHash: clientIpHash(request) },
+      );
       ruleSaved = true;
     }
   }
 
-  if (updates.type !== undefined || reversalNeeded) {
+  if (updates.type !== undefined || outcome.pocketReversed || outcome.pocketCredited) {
     await rebuildMonthlySnapshots(auth.user.id).catch((error) => {
       console.warn("[transactions] snapshots", error);
     });
   }
 
-  const pocketBalance = await getRefundPocket(auth.user.id);
+  const pocketBalance = outcome.pocketBalance ?? (await getRefundPocket(auth.user.id));
 
   await addAuditLog({
     userId: auth.user.id,
@@ -128,7 +137,10 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
       memorizeScopeRule: Boolean(memorizeScopeRule),
       ruleSaved,
       type: updates.type ?? null,
-      pocketReversed: reversalNeeded,
+      pocketReversed: outcome.pocketReversed,
+      reversedPocketAmount: outcome.reversedAmount,
+      pocketCredited: outcome.pocketCredited,
+      creditedPocketAmount: outcome.creditedAmount,
       statementId: matchedStatementId,
     },
   });
@@ -138,32 +150,77 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
     ok: true,
     transaction,
     ruleSaved,
-    pocketReversed: reversalNeeded,
+    pocketReversed: outcome.pocketReversed,
+    pocketCredited: outcome.pocketCredited,
     pocketBalance,
   });
 }
 
 export async function DELETE(request: Request, context: { params: Promise<{ id: string }> }) {
-  const guard = guardRequest(request);
+  const guard = await guardRequest(request);
   if (guard) return guard;
 
   const auth = await requireApiUser();
   if (auth.response) return auth.response;
 
   const { id } = await context.params;
+
+  // Confirmação aceita via query string (?confirmReversePocket=true) e/ou
+  // corpo JSON validado por Zod `.strict()` (clientes HTTP podem omitir body).
+  const url = new URL(request.url);
+  let confirmReversePocket = url.searchParams.get("confirmReversePocket") === "true";
+  let rawBody = "";
+  try {
+    rawBody = await request.text();
+  } catch {
+    rawBody = "";
+  }
+  if (rawBody.trim().length > 0) {
+    let parsedBody: unknown;
+    try {
+      parsedBody = JSON.parse(rawBody);
+    } catch {
+      return apiError("Corpo da requisição inválido.", 400);
+    }
+    const parsedDelete = deleteTransactionSchema.safeParse(parsedBody);
+    if (!parsedDelete.success) {
+      return apiError(firstError(parsedDelete.error), 422, "VALIDATION_ERROR");
+    }
+    if (typeof parsedDelete.data.confirmReversePocket === "boolean") {
+      confirmReversePocket = parsedDelete.data.confirmReversePocket;
+    }
+  }
+
   const existing = await getTransactionById(auth.user.id, id);
   if (!existing) {
     return apiError("Lançamento não encontrado.", 404, "NOT_FOUND");
   }
 
-  await deleteTransaction(auth.user.id, id);
+  const result = await deleteTransactionWithPocket(auth.user.id, id, {
+    confirmReversePocket,
+  });
+  if (!result.ok) {
+    if (result.code === "CONFIRM_REVERSE_POCKET_REQUIRED") {
+      return apiError(
+        "Confirme a reversão do valor no cofre de reembolsos antes de excluir.",
+        409,
+        "CONFIRM_REVERSE_POCKET_REQUIRED",
+      );
+    }
+    return apiError("Lançamento não encontrado.", 404, "NOT_FOUND");
+  }
+
   await addAuditLog({
     userId: auth.user.id,
     action: "transaction.delete",
     ipHash: clientIpHash(request),
-    metadata: { id },
+    metadata: { id, reversedPocketAmount: result.reversedPocketAmount },
   });
   revalidateFinancialPaths();
 
-  return json({ ok: true });
+  return json({
+    ok: true,
+    reversedPocketAmount: result.reversedPocketAmount,
+    pocketBalance: result.pocketBalance,
+  });
 }

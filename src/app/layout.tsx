@@ -2,6 +2,7 @@ import type { Metadata, Viewport } from "next";
 import { headers } from "next/headers";
 import "./globals.css";
 import { ThemeProvider } from "@/components/theme";
+import { PwaRegister } from "@/components/pwa/pwa-register";
 import { LocaleProvider } from "@/lib/i18n/provider";
 import { getServerLocale } from "@/lib/i18n/server";
 import { localeToHtmlLang } from "@/lib/i18n/config";
@@ -19,8 +20,22 @@ export async function generateMetadata(): Promise<Metadata> {
     applicationName: messages["common.appName"],
     keywords: messages["meta.keywords"].split(","),
     robots: { index: false, follow: false },
+    appleWebApp: {
+      capable: true,
+      title: "Finanças",
+      statusBarStyle: "default",
+    },
+    formatDetection: { telephone: false },
+    other: {
+      "apple-mobile-web-app-capable": "yes",
+    },
     icons: {
-      icon: [{ url: "/favicon.svg", type: "image/svg+xml" }],
+      icon: [
+        { url: "/favicon.svg", type: "image/svg+xml" },
+        { url: "/icons/icon-192.png", sizes: "192x192", type: "image/png" },
+        { url: "/icons/icon-512.png", sizes: "512x512", type: "image/png" },
+      ],
+      apple: [{ url: "/apple-icon.png", sizes: "180x180", type: "image/png" }],
     },
   };
 }
@@ -28,9 +43,10 @@ export async function generateMetadata(): Promise<Metadata> {
 export const viewport: Viewport = {
   width: "device-width",
   initialScale: 1,
+  viewportFit: "cover",
   themeColor: [
     { media: "(prefers-color-scheme: light)", color: "#f8fafc" },
-    { media: "(prefers-color-scheme: dark)", color: "#0b1220" },
+    { media: "(prefers-color-scheme: dark)", color: "#090e1a" },
   ],
 };
 
@@ -42,6 +58,7 @@ export default async function RootLayout({ children }: { children: React.ReactNo
   return (
     <html lang={localeToHtmlLang(locale)} suppressHydrationWarning>
       <body>
+        <PwaRegister />
         <LocaleProvider locale={locale} messages={messages}>
           <ThemeProvider nonce={nonce}>{children}</ThemeProvider>
         </LocaleProvider>

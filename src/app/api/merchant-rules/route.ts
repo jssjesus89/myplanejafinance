@@ -1,6 +1,17 @@
-import { apiError, guardRequest, json, readJson, requireApiUser } from "@/lib/api";
-import { getMerchantRules, upsertMerchantRule } from "@/lib/repository";
-import { firstError, merchantRuleSchema } from "@/lib/validators";
+import {
+  apiError,
+  clientIpHash,
+  guardRequest,
+  json,
+  readJson,
+  requireApiUser,
+} from "@/lib/api";
+import { deleteMerchantRule, getMerchantRules, upsertMerchantRule } from "@/lib/repository";
+import {
+  firstError,
+  merchantRuleDeleteSchema,
+  merchantRuleSchema,
+} from "@/lib/validators";
 
 export const dynamic = "force-dynamic";
 
@@ -12,7 +23,7 @@ export async function GET() {
 }
 
 export async function POST(request: Request) {
-  const guard = guardRequest(request);
+  const guard = await guardRequest(request);
   if (guard) return guard;
 
   const auth = await requireApiUser();
@@ -24,6 +35,31 @@ export async function POST(request: Request) {
   const parsed = merchantRuleSchema.safeParse(body);
   if (!parsed.success) return apiError(firstError(parsed.error), 422, "VALIDATION_ERROR");
 
-  await upsertMerchantRule(auth.user.id, parsed.data);
-  return json({ ok: true, message: "Regra de aprendizado salva." });
+  const result = await upsertMerchantRule(auth.user.id, parsed.data, {
+    ipHash: clientIpHash(request),
+  });
+  return json({
+    ok: true,
+    action: result.action,
+    message: "Regra de aprendizado salva.",
+  });
+}
+
+export async function DELETE(request: Request) {
+  const guard = await guardRequest(request);
+  if (guard) return guard;
+
+  const auth = await requireApiUser();
+  if (auth.response) return auth.response;
+
+  const body = await readJson(request);
+  if (!body) return apiError("Corpo da requisição inválido.", 400);
+
+  const parsed = merchantRuleDeleteSchema.safeParse(body);
+  if (!parsed.success) return apiError(firstError(parsed.error), 422, "VALIDATION_ERROR");
+
+  const deleted = await deleteMerchantRule(auth.user.id, parsed.data.merchantKey, {
+    ipHash: clientIpHash(request),
+  });
+  return json({ ok: true, deleted, message: "Regra removida." });
 }

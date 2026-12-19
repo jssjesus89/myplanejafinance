@@ -527,7 +527,7 @@ test.describe("meses retroativos, reconciliação de fatura e holerite", () => {
     });
     expect(bank.status()).toBe(200);
 
-    let transactions = await listTransactions(api);
+    const transactions = await listTransactions(api);
     const byDescription = (description: string) =>
       transactions.find((tx) => tx.description === description)!;
     const pagto = byDescription("PAGTO CARTAO ITAU");

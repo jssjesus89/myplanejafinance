@@ -167,6 +167,9 @@ export function TransactionsManager({
   const [categoryFilter, setCategoryFilter] = React.useState("ALL");
   const [scopeFilter, setScopeFilter] = React.useState<"ALL" | TransactionScope>("ALL");
   const [deletingId, setDeletingId] = React.useState<string | null>(null);
+  const [deleteTarget, setDeleteTarget] = React.useState<Transaction | null>(null);
+  const [deleteError, setDeleteError] = React.useState<string | null>(null);
+  const [deleteNotice, setDeleteNotice] = React.useState<string | null>(null);
   const [selectedIds, setSelectedIds] = React.useState<Set<string>>(new Set());
   const [bulkCategoryId, setBulkCategoryId] = React.useState("");
   const [bulkMemorize, setBulkMemorize] = React.useState(false);
@@ -770,20 +773,46 @@ export function TransactionsManager({
     }
   };
 
-  const remove = async (tx: Transaction) => {
-    if (!window.confirm(t("transactions.deleteConfirm", { description: tx.description }))) return;
+  const openDeleteDialog = (tx: Transaction) => {
+    setDeleteError(null);
+    setDeleteTarget(tx);
+  };
+
+  const confirmDelete = async () => {
+    if (!deleteTarget) return;
+    const tx = deleteTarget;
+    const requiresReverse =
+      tx.type === "EXPENSE" &&
+      effectiveTransactionScope(tx) === "PROFESSIONAL" &&
+      tx.reimbursementStatus === "RECEIVED";
     setDeletingId(tx.id);
+    setDeleteError(null);
     try {
-      await deleteJson(`/api/transactions/${tx.id}`);
+      const data = await deleteJson<{ reversedPocketAmount?: number }>(
+        `/api/transactions/${tx.id}${
+          requiresReverse ? "?confirmReversePocket=true" : ""
+        }`,
+        requiresReverse ? { confirmReversePocket: true } : undefined,
+      );
       setTransactions((list) => list.filter((item) => item.id !== tx.id));
       setSelectedIds((current) => {
         const next = new Set(current);
         next.delete(tx.id);
         return next;
       });
+      setDeleteTarget(null);
+      if (requiresReverse && (data.reversedPocketAmount ?? 0) > 0) {
+        setDeleteNotice(
+          t("transactions.deleteReverseDone", {
+            value: formatCurrency(data.reversedPocketAmount ?? tx.amount),
+          }),
+        );
+      } else {
+        setDeleteNotice(t("transactions.deleteDone"));
+      }
       router.refresh();
     } catch (err) {
-      window.alert(err instanceof ApiError ? err.message : t("transactions.deleteError"));
+      setDeleteError(err instanceof ApiError ? err.message : t("transactions.deleteError"));
     } finally {
       setDeletingId(null);
     }
@@ -839,6 +868,11 @@ export function TransactionsManager({
       </div>
 
       {bulkNotice ? <Alert variant="success">{bulkNotice}</Alert> : null}
+      {deleteNotice ? (
+        <Alert variant="success" data-testid="delete-tx-notice">
+          {deleteNotice}
+        </Alert>
+      ) : null}
       {bulkError ? <Alert variant="destructive">{bulkError}</Alert> : null}
       {scopeActionError && !reverseDialog ? (
         <Alert variant="destructive" data-testid="scope-action-error">
@@ -1172,7 +1206,7 @@ export function TransactionsManager({
                       </button>
                       <button
                         type="button"
-                        onClick={() => remove(tx)}
+                        onClick={() => openDeleteDialog(tx)}
                         disabled={deletingId === tx.id}
                         className="rounded p-1.5 text-muted-foreground transition hover:bg-red-500/10 hover:text-red-600 disabled:opacity-50"
                         aria-label={t("transactions.delete")}
@@ -1311,6 +1345,79 @@ export function TransactionsManager({
           setScopeMemoized(false);
         }}
       />
+
+      <Dialog
+        open={Boolean(deleteTarget)}
+        onOpenChange={(open) => {
+          if (!open && !deletingId) {
+            setDeleteTarget(null);
+            setDeleteError(null);
+          }
+        }}
+        title={t("transactions.deleteTitle")}
+        description={
+          deleteTarget
+            ? t("transactions.deleteConfirm", { description: deleteTarget.description })
+            : undefined
+        }
+      >
+        {deleteTarget ? (
+          <div className="space-y-4" data-testid="delete-tx-dialog">
+            {deleteTarget.type === "EXPENSE" &&
+            effectiveTransactionScope(deleteTarget) === "PROFESSIONAL" &&
+            deleteTarget.reimbursementStatus === "RECEIVED" ? (
+              <Alert
+                variant="warning"
+                title={t("transactions.deleteReverseTitle")}
+                data-testid="delete-tx-reverse-warning"
+              >
+                <p>{t("transactions.deleteReverseWarning")}</p>
+                <div className="mt-2 flex items-center justify-between gap-2 rounded-lg border bg-background px-3 py-2">
+                  <span className="text-[10px] uppercase tracking-wider text-muted-foreground">
+                    {t("scope.reverse.amountLabel")}
+                  </span>
+                  <AmountValue
+                    value={deleteTarget.amount}
+                    transactionType="EXPENSE"
+                    className="text-sm"
+                  />
+                </div>
+              </Alert>
+            ) : null}
+            {deleteError ? <Alert variant="destructive">{deleteError}</Alert> : null}
+            <div className="flex justify-end gap-2">
+              <Button
+                type="button"
+                variant="ghost"
+                onClick={() => {
+                  if (!deletingId) {
+                    setDeleteTarget(null);
+                    setDeleteError(null);
+                  }
+                }}
+                disabled={Boolean(deletingId)}
+                data-testid="delete-tx-cancel"
+              >
+                {t("common.cancel")}
+              </Button>
+              <Button
+                type="button"
+                variant="destructive"
+                onClick={() => void confirmDelete()}
+                disabled={Boolean(deletingId)}
+                data-testid="delete-tx-confirm"
+              >
+                {deletingId ? <Loader2 className="size-4 animate-spin" /> : <Trash2 className="size-4" />}
+                {deleteTarget.type === "EXPENSE" &&
+                effectiveTransactionScope(deleteTarget) === "PROFESSIONAL" &&
+                deleteTarget.reimbursementStatus === "RECEIVED"
+                  ? t("transactions.deleteConfirmReverse")
+                  : t("transactions.deleteConfirmAction")}
+              </Button>
+            </div>
+          </div>
+        ) : null}
+      </Dialog>
 
       <Dialog
         open={Boolean(reverseDialog && reverseDialog.kind !== "edit")}

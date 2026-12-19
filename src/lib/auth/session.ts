@@ -4,8 +4,18 @@ import { SESSION_MAX_AGE_SECONDS } from "@/lib/constants";
 import { env } from "@/lib/env";
 import { passwordAgeDays } from "@/lib/finance";
 import { findUserById, type UserRecord } from "@/lib/repository";
+import {
+  HOST_SESSION_COOKIE,
+  LEGACY_SESSION_COOKIE,
+  getSessionCookieClearNames,
+  getSessionCookieName,
+  getSessionCookieOptions,
+  isSecureCookieContext,
+} from "@/lib/auth/cookies";
 
-export const SESSION_COOKIE = "cf_session";
+/** Nome legado mantido para compatibilidade de imports/testes. */
+export const SESSION_COOKIE = LEGACY_SESSION_COOKIE;
+export { HOST_SESSION_COOKIE, LEGACY_SESSION_COOKIE, getSessionCookieName };
 
 export type SessionPayload = {
   sub: string;
@@ -44,29 +54,26 @@ export async function verifySession(token: string): Promise<SessionPayload | nul
 
 export async function setSessionCookie(token: string) {
   const jar = await cookies();
-  jar.set(SESSION_COOKIE, token, {
-    httpOnly: true,
-    secure: process.env.NODE_ENV === "production",
-    sameSite: "strict",
-    path: "/",
-    maxAge: SESSION_MAX_AGE_SECONDS,
-  });
+  const name = getSessionCookieName();
+  jar.set(name, token, getSessionCookieOptions());
+  // Em produção, remove eventual cookie legado para forçar a migração ao
+  // cookie __Host- (com Path=/, sem Domain).
+  if (isSecureCookieContext() && name !== LEGACY_SESSION_COOKIE) {
+    jar.set(LEGACY_SESSION_COOKIE, "", { ...getSessionCookieOptions(), maxAge: 0 });
+  }
 }
 
 export async function clearSessionCookie() {
   const jar = await cookies();
-  jar.set(SESSION_COOKIE, "", {
-    httpOnly: true,
-    secure: process.env.NODE_ENV === "production",
-    sameSite: "strict",
-    path: "/",
-    maxAge: 0,
-  });
+  for (const name of getSessionCookieClearNames()) {
+    jar.set(name, "", { ...getSessionCookieOptions(), maxAge: 0 });
+  }
 }
 
 export async function getSession(): Promise<SessionPayload | null> {
   const jar = await cookies();
-  const token = jar.get(SESSION_COOKIE)?.value;
+  // Em produção (cookie __Host-), o cookie legado cf_session é ignorado.
+  const token = jar.get(getSessionCookieName())?.value;
   if (!token) return null;
   return verifySession(token);
 }

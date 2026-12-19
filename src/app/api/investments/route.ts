@@ -96,7 +96,7 @@ export async function GET() {
 
 /** Cadastra uma posição de investimento (valores numéricos, sem PII). */
 export async function POST(request: Request) {
-  const guard = guardRequest(request);
+  const guard = await guardRequest(request);
   if (guard) return guard;
 
   const auth = await requireApiUser();

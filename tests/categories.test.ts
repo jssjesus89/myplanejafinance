@@ -235,7 +235,6 @@ describe("PATCH e DELETE /api/categories/[id]", () => {
   });
 
   it("edita nome e cor preservando o slug interno", async () => {
-    const id = await demoUserId();
     const target = (await categoriesBySlug()).get("alimentacao")!;
     const response = await patchCategoryRoute(
       jsonRequest(`/api/categories/${target.id}`, "PATCH", {
@@ -261,7 +260,6 @@ describe("PATCH e DELETE /api/categories/[id]", () => {
   });
 
   it("rejeita payload inválido, campo extra, cor inválida e nome duplicado", async () => {
-    const id = await demoUserId();
     const target = (await categoriesBySlug()).get("alimentacao")!;
     const invalidPayloads: unknown[] = [
       {},
@@ -319,7 +317,6 @@ describe("PATCH e DELETE /api/categories/[id]", () => {
   });
 
   it("bloqueia exclusão de categorias padrão (incluindo Outros e Salário)", async () => {
-    const id = await demoUserId();
     const map = await categoriesBySlug();
     for (const slug of ["outros", "outras-receitas", "salario", "compras-outros"]) {
       const target = map.get(slug)!;

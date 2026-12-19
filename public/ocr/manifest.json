@@ -1,0 +1,26 @@
+{
+  "generatedBy": "scripts/vendor-ocr.mjs",
+  "source": "tesseract.js@5.1.1 + tesseract.js-core@5.1.1 + @tesseract.js-data 4.0.0_best_int",
+  "assets": [
+    {
+      "name": "worker.min.js",
+      "sha256": "aca1229639fc9907d86f96e825955a2b7c5716d17f3bc3acd71f9c7ab66181fc"
+    },
+    {
+      "name": "tesseract-core-simd-lstm.wasm.js",
+      "sha256": "ce20eda9533cbed1e6c2b4276fbae1e0adc61b6754b5513084be601787b457cf"
+    },
+    {
+      "name": "tesseract-core-simd-lstm.wasm",
+      "sha256": "66b601224a0c4a8977bc9d92dd39841189f9ca22cc4122fcd7208cdb0961eeef"
+    },
+    {
+      "name": "por.traineddata.gz",
+      "sha256": "dacebc1386ddaaf8389f81094236cca0d690897cde693d48cbdaa881c86e2b4c"
+    },
+    {
+      "name": "eng.traineddata.gz",
+      "sha256": "45b4cb346724ac1774f1c36f42f182b887bcdb28ebe63e6fff90ac41f3fcff91"
+    }
+  ]
+}

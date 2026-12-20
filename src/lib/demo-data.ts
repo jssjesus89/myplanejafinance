@@ -66,6 +66,7 @@ export type DemoImportBatch = {
   id: string;
   userId: string;
   accountId?: string | null;
+  contentHash?: string | null;
   rows: number;
   source: string;
   documentType: string | null;
@@ -272,11 +273,14 @@ export async function buildDemoSeed(): Promise<DemoState> {
 
   const push = (tx: Omit<Transaction, "id" | "createdAt">) => {
     seq += 1;
+    const createdAt = iso(dateInMonth(0, 1));
     transactions.push({
       ...tx,
       accountId: tx.accountId ?? "acc-checking",
       id: `txn-demo-${seq}`,
-      createdAt: iso(dateInMonth(0, 1)),
+      cleanFingerprint: null,
+      updatedAt: createdAt,
+      createdAt,
     });
   };
 

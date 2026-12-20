@@ -1,6 +1,6 @@
 # User Manual — Consultor Financeiro
 
-> Version 1.6 - Updated December 2026
+> Version 1.7 - Updated December 2026
 >
 > This manual is the official product usage source in English. The **User manual** page inside the
 > application (when the interface language is **English (US)**) renders exactly this file. In
@@ -480,7 +480,8 @@ sensitive items were masked and which redactions were applied.
    credits without a memorized rule) — and the selector **Set scope for filtered rows: Personal | Work**
    applies the scope to the visible rows. The **Live summary** bar updates on every click with
    `AmountValue` (Personal/Work Income and Personal/Work Expenses), and the privacy badge shows what was
-   removed.
+   removed. After processing (and account selection for statements), the **Check against already
+   imported entries** card shows the status and side-by-side differences — see section 6.16.
 5. Confirm and send only the sanitized payload (with `scope` per row; no file name, PII or free text).
    When there are non-payroll `INCOME` `PROFESSIONAL` credits and pending expenses, the final summary
    shows the **Link Received Reimbursements** button → `/dashboard?view=work`.
@@ -520,10 +521,16 @@ The importer detects card invoice payments and loan installments already registe
 duplicates into neutral `TRANSFER` entries so expenses are not counted twice. Salary TEDs reconciled
 with the payslip advance are also neutral transfers.
 
-### 6.10 Deduplication
+### 6.10 Deduplication and already-imported document detection
 
 A SHA-256 fingerprint (`cleanFingerprint`) over the sanitized payload prevents importing the same
-transaction twice. It is independent of the interface language.
+transaction twice. It is independent of the interface language. In addition, the app computes a
+SHA-256 hash of the file content **in your browser** (`contentHash`) — the file and the file name are
+never sent. When you re-import a document, the wizard compares the hash and the entries with what was
+already imported and shows one of three statuses: **New document**, **Identical document already
+imported on [date]** or **Already imported with differences**. Re-importing an identical document
+never duplicates anything and the submit button stays disabled. See section 6.16 to review differences
+and replace entries safely.
 
 ### 6.11 Automatic categorization and reimbursement
 
@@ -617,6 +624,49 @@ contracts and legal explanations in the active language.
 
 The payment method is inferred from the document type and description (Pix, credit card, debit card,
 auto debit, bank slip/boleto, TED/DOC, payroll, cash or other) and can be adjusted manually.
+
+### 6.16 Reviewing differences and assisted replacement
+
+After the file is processed locally (and, for bank statements, after you choose the target account),
+the wizard checks already imported entries **without saving anything** and shows a review card:
+
+- **Status banner and counters** — *New document*, *Identical document already imported on [date]* or
+  *Already imported with differences*, followed by `X new · Y identical (ignored) · Z with
+  differences`. Identical entries are ignored automatically.
+- **100% identical** — when every entry already exists and there is no metadata difference, the app
+  shows *“100% of entries are identical to already imported ones”* with a **Back to Dashboard** link
+  and keeps the submit button disabled. No duplication is created.
+- **“Review found differences” panel** — for each entry with a difference, the panel shows a
+  side-by-side **Current in the system × New in the file** comparison (date, amount, clean
+  description, installments, payment method or financing contract fields), the change (delta) and
+  badges when there is **manual curation preserved**, **linked reconciliation preserved**, **protected
+  pocket impact** or a **blocked provisional** payslip. Choose per row:
+  - **Keep current** (safe default) — preserves the entry already stored in the system;
+  - **Replace** — updates date, amount, description, installments and payment method while keeping the
+    category, merchant rule, scope, reimbursement status and reconciliation links you had already
+    adjusted;
+  - **Import as new** — adds the entry from the file without changing the existing one.
+  Use **Keep all current** or **Replace all** to apply the same decision to the batch.
+- **Document header metadata alert** — when balances, overdraft limit, card totals/charges, payslip
+  totals/bases/FGTS, financing contract data or other-expense totals differ from what is saved, the app
+  shows the current and the new value and asks whether you want to update the metadata. Fields not
+  reported in the document never overwrite the saved value (for example, a statement without an
+  overdraft limit preserves the current limit). For bank statements, retroactive imports still do not
+  change the current balance/cut-off date.
+- **Protected pocket** — if you choose **Replace** on a work expense whose reimbursement was already
+  received and the amount changes, the app requires ticking *“I confirm the protected pocket
+  adjustment”* before submitting; the pocket balance is adjusted automatically (never negative).
+- **Payslip** — a **provisional** statement never overwrites the **definitive** one for the same
+  period (the replace button is disabled and a blocked badge is shown). When you import the
+  **definitive** statement for a period that was provisional, it replaces the provisional one by
+  default. If you replace a rubric while keeping the current metadata, the saved totals/bases are
+  preserved.
+- **Stealth Mode** — press `Ctrl+Shift+H` (or `Cmd+Shift+H` on Mac) to mask the current values, the new
+  values and the changes in the panel, useful when reviewing on a shared screen.
+
+> The comparison is a review only: nothing is saved until you click submit. *Keep current* choices
+> preserve existing entries; only rows set to *Replace* or *Import as new* (and the metadata update, if
+> accepted) change data.
 
 ---
 

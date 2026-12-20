@@ -1,26 +1,48 @@
 # Documentação Técnica — Consultor Financeiro
 
-> **Versão:** 1.6 · **Atualizado em:** 20/12/2026 · **Escopo desta revisão:** suporte real a
-> **múltiplas contas bancárias anonimizadas** com conciliação individual por conta e
-> **Demonstrativo Consolidado (soma entre contas)** no `/dashboard`. Inclui:
-> (1) `Account` 1:N com `displayAlias` neutro (`Conta 01`, `Conta 02`...), `sortOrder`, `isActive`,
-> `openingBalance`, `lastStatementDate`, `lastBalanceVerified`, `accountFingerprintHash` e
-> `fingerprintKeyVersion`; `Transaction.accountId`/`transferGroupId` e `ImportBatch.accountId`;
-> migração idempotente `20261223000000_multi_account_anonymous` com backfill das transações de extrato
-> e lotes legados; (2) pseudonimização `HMAC-SHA256(ACCOUNT_HASH_PEPPER, userId + ":" + normalizedKey)`
-> com pepper secreto `>= 32 bytes` obrigatório em produção (sem SHA-256 simples de código de banco),
-> token efêmero de correspondência (perfil + 4 últimos dígitos) apenas em memória e seletor obrigatório
-> de conta no wizard; (3) consolidação rigorosa de saldos/cheque especial sem abater saldos positivos,
-> alerta âmbar de datas de corte divergentes, filtro `?account=all|<id>` sincronizado e competência
-> retroativa por conta; (4) reconciliação cross-account PIX/TED_DOC (valor exato, ±1 dia) convertendo
-> ambas as pontas em `TRANSFER` com o mesmo `transferGroupId`; (5) `ImportBatch.metadata.bank` fechado
-> `{ accountId, balanceVerified, openingBalance, parserLayer }` (sem `adapterId`/`profileId`/`bankCode`),
-> limpeza idempotente de legado e DTOs/UI/exportações 100% sem identidade de instituição (sem nome,
-> sigla, COMPE/ISPB, logo ou cor de marca); (6) preservação de `overdraftLimit` quando ausente e de
-> saldo/data em importações retroativas; (7) atualização de docs/PDFs oficiais e testes Vitest/E2E.
-> Mantém o suporte multi-banco em 4 camadas, a sanitização reforçada, o hardening das Fases 1 e 2, o
-> **Laboratório Visual** LGPD by design, o PWA instalável e a correção do bloqueio eterno de login
-> (Upstash `EVAL` atômico, `503 SERVICE_UNAVAILABLE`, lockout UTC por `(email, ipHash)` com hard cap).
+> **Versão:** 1.7 · **Atualizado em:** 20/12/2026 · **Escopo desta revisão:** detecção inteligente de
+> **documentos e lançamentos já importados**, comparação lado a lado com **diff assistido** e
+> **substituição segura mediante confirmação explícita** no wizard `/importar` para todos os
+> `ImportDocumentType`. Inclui:
+> (1) identidade do documento por `contentHash` SHA-256 hex de 64 caracteres calculado no navegador
+> sobre os bytes locais (ou digest canônico em modo texto, com normalização NFC e CRLF→LF), persistido
+> em `ImportBatch.contentHash` com índice `(userId, documentType, contentHash)` pela migração
+> idempotente `20261224000000_import_diff_detection` — sem arquivo bruto, nome ou PII; (2) motor puro
+> `src/lib/import/diff.ts` com pareamento global guloso determinístico 1-para-1 por ocorrência
+> (nunca colapsa duas ocorrências legítimas idênticas no mesmo dia) e regras específicas para
+> `BANK_STATEMENT`, `CREDIT_CARD`, `PAYSLIP` (`(referenceMonth, kind)` + código, bloqueio provisório
+> sobre definitivo e definitivo substituindo provisório por padrão), `FINANCING_VEHICLE`/
+> `FINANCING_REAL_ESTATE` (referência opaca de contrato `FinancingMetadata.externalRef` persistida em
+> `Debt.externalRef`, com fallback para dívida ativa única) e `OTHER_EXPENSE`, classificando cada
+> linha em `UNCHANGED`, `DIFF_FOUND` ou `NEW`, com flags de curadoria/conciliação/cofre e o documento
+> em `NEW_DOCUMENT`, `IDENTICAL_DOCUMENT` ou `DOCUMENT_WITH_DIFFS`; (3) diff de metadados do cabeçalho
+> (saldo/abertura/limite do banco, totais/encargos/limites do cartão, totais/bases/FGTS do holerite,
+> contrato de financiamento e totais de outras despesas) ignorando campos nulos/ausentes (preserva
+> `overdraftLimit`) e sujeito à escolha `replaceDocumentMetadata`, respeitando a retroatividade;
+> (4) `POST /api/import/preview-diff` read-only (rate limit 30/5 min por usuário, 2 MB/5.000 linhas,
+> re-sanitização no servidor, zero PII/`userId`/`contractRef`/identidade bancária) e `POST /api/import`
+> retrocompatível com `contentHash`, `resolutions` (`KEEP_EXISTING` padrão | `REPLACE` | `CREATE_NEW`,
+> `existingTransactionId?`, `expectedUpdatedAt?`, `overwriteManualFields?`), `replaceDocumentMetadata?`
+> e `confirmReversePocket?` em Zod `.strict()`, com pré-validação anti-TOCTOU/anti-IDOR e auditoria
+> `import.confirmed` contendo apenas `{ documentAlreadyImported, skippedIdenticalCount, replacedCount,
+> keptCount, createdCount, replacedMetadata }`; (5) substituição atômica `replaceImportedTransaction`
+> (`SELECT ... FOR UPDATE`) atualizando apenas `occurredAt`, `amount`, `description`,
+> `cleanFingerprint`, parcelas e `paymentMethod`, preservando categoria/`MerchantRule`/escopo/status
+> de reembolso/conciliação salvo `overwriteManualFields`, com optimistic locking por `expectedUpdatedAt`
+> (`409 IMPORT_CONFLICT`), confirmação explícita e ajuste atômico do `RefundPocket`
+> (`409 CONFIRM_REVERSE_POCKET_REQUIRED`, `GREATEST(0, balance - delta)`), seguida de
+> `syncEntitiesFromImport`, reconciliações, `rebuildMonthlySnapshots` e `revalidateFinancialPaths()`;
+> (6) wizard com `contentHash` local, chamada `preview-diff` após o parse (e seleção de conta em
+> extrato), banner de status/contadores, painel “Revisar diferenças encontradas” lado a lado com
+> `AmountValue` e delta, selos de curadoria/conciliação/cofre, ações por linha e em lote, alerta de
+> metadados com escolha, confirmação extra do cofre, bloqueio de envio 100% idêntico sem diff de
+> metadados, Modo Discreto (`Ctrl/Cmd+Shift+H`) mascarando atual/novo/delta e paridade pt-BR/en-US;
+> (7) testes Vitest/Playwright (incluindo E2E do fluxo completo PT/EN e Modo Discreto) e docs/PDFs
+> oficiais atualizados. Mantém o modelo multi-conta anonimizado v1.6 (`Account` 1:N,
+> `ACCOUNT_HASH_PEPPER`, Demonstrativo Consolidado), o suporte multi-banco em 4 camadas, a sanitização
+> reforçada, o hardening das Fases 1 e 2, o **Laboratório Visual** LGPD by design, o PWA instalável e
+> a correção do bloqueio eterno de login (Upstash `EVAL` atômico, `503 SERVICE_UNAVAILABLE`, lockout
+> UTC por `(email, ipHash)` com hard cap).
 
 > Documento vivo. Partes geradas por `scripts/generate-docs.ts` são marcadas com
 > `<!-- BEGIN GENERATED -->` e `<!-- END GENERATED -->`; não edite esse bloco manualmente.
@@ -170,7 +192,7 @@ src/
     (app)/             dashboard, transações, importar, parecer, reembolsos,
                        câmbio, investimentos, simulador, configurações, manual,
                        laboratorio (Laboratório Visual)
-    api/               route handlers (inclui insights/charts e insights/export-audit)
+    api/               route handlers (inclui import/preview-diff, insights/charts e insights/export-audit)
     manifest.ts        Web App Manifest nativo (/manifest.webmanifest)
     apple-icon.png     ícone iOS 180×180 (convenção App Router)
     offline/           página pública offline estática
@@ -186,7 +208,9 @@ src/
     finance/           motor financeiro, classificador de dívidas, chart-dtos,
                        normalize-index, scenario-engine, export-safe, insights-query
     import/            parsers client-side, OCR self-hosted, extratos multi-banco em 4 camadas
-                       (bank-profiles, statement-engine, caixa/itau/generic-bank-statement) e reconciliação
+                       (bank-profiles, statement-engine, caixa/itau/generic-bank-statement),
+                       reconciliação, content-hash (SHA-256 local), diff.ts (motor puro server-side
+                       de correlação/diff) e diff-resolution.ts (helpers client-safe)
     insights-service.ts orquestração server-side do Laboratório Visual
     swr-cache.ts       limpeza de cache SWR em logout/reset/troca de conta
     pwa-cache.ts       limpeza do CacheStorage + CLEAR_ALL_CACHES no logout
@@ -195,7 +219,8 @@ src/
 prisma/
   schema.prisma
   seed.ts
-  migrations/          migrações idempotentes (inclui 20261222000000_login_failure_lock)
+  migrations/          migrações idempotentes (inclui 20261222000000_login_failure_lock e
+                       20261224000000_import_diff_detection)
 public/
   sw.js                Service Worker mínimo (zero cache de dados financeiros)
   icons/               icon-192/512.png (any) + icon-192/512-maskable.png
@@ -239,7 +264,9 @@ scripts/
   (normalizadas, únicas, até 20 termos de 2–40 caracteres) usadas na classificação automática das
   importações. Categorias padrão não podem ser excluídas; categorias customizadas excluídas transferem
   transações e regras para **Outras Receitas** (quando `INCOME`) ou **Outros** (quando `EXPENSE`).
-- **Transaction** — lançamentos com dedupe por fingerprint e tipo `INCOME | EXPENSE | REFUND | TRANSFER`.
+- **Transaction** — lançamentos com dedupe por fingerprint (`cleanFingerprint`: SHA-256 canônico de
+  `data + valor + descrição limpa`, exposto no DTO) e `updatedAt` usado como token de versão do
+  optimistic locking no diff de importação, e tipo `INCOME | EXPENSE | REFUND | TRANSFER`.
   `paymentMethod` é o enum `PIX | CREDIT_CARD | DEBIT_CARD | AUTO_DEBIT | BOLETO | TED_DOC | PAYROLL | CASH | OTHER`;
   `statementId` e `city` vinculam compras de cartão ao ciclo da fatura; `payslipId` vincula rubricas
   de holerite. O escopo explícito é `scope TransactionScope @default(PERSONAL)` (`PERSONAL | PROFESSIONAL`,
@@ -274,9 +301,11 @@ scripts/
   vira automaticamente `Conta 01` (`sortOrder: 1`, `isActive: true`) na migração idempotente
   `20261223000000_multi_account_anonymous`.
 - **Debt** — dívidas com taxa, parcelas e saldos de quitação. `DebtKind` inclui `REAL_ESTATE`.
-  Campos `amortizationSystem` (`PRICE | SAC`), `cetMonthly`, `cetAnnual` e `externalRef` (hash do
-  contrato de consignado) alimentam o classificador N1–N4 e a transição de contratos antigos
-  (encerrados/refinanciados) para o contrato ativo.
+  Campos `amortizationSystem` (`PRICE | SAC`), `cetMonthly`, `cetAnnual` e `externalRef` (hash opaco
+  do contrato — consignado ou financiamento, formato `^c[0-9a-f]{16}$`, nunca o número completo)
+  alimentam o classificador N1–N4, a transição de contratos antigos (encerrados/refinanciados) para o
+  contrato ativo e a correlação de reimportações de financiamento (`@@index([userId, externalRef])`;
+  `updatedAt` atua como token de versão do contrato no diff).
 - **RecurringExpense** — despesas recorrentes com nível de alerta.
 - **RefundPocket** — cofre blindado de reembolsos. Todas as mutações são atômicas em
   `prisma.$transaction` com lock de linha (`SELECT ... FOR UPDATE`) e `updateMany` condicional:
@@ -296,7 +325,11 @@ scripts/
   `professionalExpenseTotal`, `professionalIncomeTotal`). Em extratos, `metadata.bank` é fechado por
   Zod `.strict()`: agregados numéricos + `accountId`, `balanceVerified`, `openingBalance` e
   `parserLayer` (`DEDICATED | PROFILE | GENERIC | SMART_PARSE | MANUAL`); **nunca** persiste
-  `adapterId`, `profileId`, `bankCode`, nome de banco ou texto livre.
+  `adapterId`, `profileId`, `bankCode`, nome de banco ou texto livre. A identidade do documento é
+  registrada em `contentHash` (SHA-256 hex opcional de 64 caracteres, calculado no navegador sobre os
+  bytes locais — nunca o arquivo ou o nome) com índice `@@index([userId, documentType, contentHash])`;
+  o lookup de reimportação é feito por `(userId, documentType, contentHash)` e, em `BANK_STATEMENT`,
+  também por `accountId` (a mesma conta anonimizada).
 - **CreditCardStatement** — ciclo de fatura por `userId`/`referenceMonth`: abertura, fechamento,
   próximo fechamento, vencimento, total da fatura, compras, encargos, limites e parcelas futuras.
   As compras são vinculadas por `Transaction.statementId`.
@@ -1258,6 +1291,167 @@ nome/kind/hash/banco/COMPE/ISPB/perfil/adaptador). `PATCH /api/accounts/[id]` ac
 revalida os paths financeiros. `POST /api/accounts/resolve` recebe `{ accountMatchKey }` efêmero e
 retorna apenas `{ accountId: string | null }`.
 
+### Detecção de documentos já importados, diff e substituição assistida (v1.7)
+
+**Identidade do documento (Nível 1).** `src/lib/import/content-hash.ts` calcula no navegador o
+`contentHash` SHA-256 hex (64 caracteres) via WebCrypto (`crypto.subtle.digest`): sobre os bytes locais
+do arquivo (`Blob.arrayBuffer()`, sem upload) ou sobre uma string normalizada (Unicode NFC e
+`\r\n`/`\r` → `\n`) em modo texto. O arquivo bruto e o nome nunca saem do dispositivo; apenas o digest
+opaco segue como campo opcional `contentHash` (Zod `^[0-9a-f]{64}$`). No servidor, `POST /api/import`
+persiste o hash em `ImportBatch.contentHash` (migração idempotente
+`20261224000000_import_diff_detection` cria a coluna e o índice `(userId, documentType, contentHash)`) e o
+`preview-diff` consulta o lote mais recente do próprio usuário com o mesmo `(documentType,
+contentHash)` — em `BANK_STATEMENT`, exigindo também o mesmo `accountId` resolvido (conta existente; em
+conta nova `mode: "NEW"` não há hash prévio nem correlação até a criação). Quando o hash coincide, o
+documento recebe o aviso “Documento idêntico já importado em [data]” (`documentAlreadyImported: true`,
+`previousImportAt`).
+
+**Motor puro de correlação e diff (Nível 2).** `src/lib/import/diff.ts` (sem I/O, sem banco, sem PII)
+compara as linhas novas — sanitizadas no cliente e **re-sanitizadas no servidor** — com os lançamentos
+existentes correlacionáveis e classifica cada linha em:
+
+- `UNCHANGED` — mesmo lançamento correlacionado sem divergência de origem (mesmo `cleanFingerprint`,
+  data, valor, descrição limpa, parcelas e forma de pagamento), ignorado automaticamente;
+- `DIFF_FOUND` — mesmo lançamento correlacionado com divergência em `date`, `amount`, `description`,
+  `installmentCurrent`, `installmentTotal`, `paymentMethod` ou, em financiamento, nos campos de
+  contrato (`payoffBalance`, `onTimeBalance`, `installment`, `totalInstallments`, `paidInstallments`,
+  `system`, `cetMonthly`, `cetAnnual`);
+- `NEW` — sem correspondência, inserido normalmente.
+
+O pareamento é **global e guloso, determinístico e 1-para-1 por ocorrência** (`pairOneToOne`): cada
+linha nova e cada lançamento existente são usados no máximo uma vez, com desempate por ordem de
+ocorrência (índice novo, depois índice existente). Duas compras legítimas idênticas no mesmo dia são
+pareadas com dois lançamentos distintos (duas `UNCHANGED`), e uma terceira gera `NEW` — a deduplicação
+local `seen` do wizard foi removida para não colapsar ocorrências legítimas. A similaridade de
+descrições (`descriptionSimilarity`) é determinística: igualdade normalizada (`NFD`, sem acentos,
+minúsculas, alfanumérico), contenção (≥ 4 caracteres → ≥ 0,80), Dice de bigramas e Jaccard de tokens,
+com limiar `DESCRIPTION_SIMILAR_THRESHOLD = 0.72`; valores são comparados em centavos (`amountsEqual`)
+e a janela de data é `DATE_WINDOW_DAYS = 2`.
+
+Regras específicas por tipo (`correlateImportItems`):
+
+| Tipo | Universo de existentes | Regra de correlação |
+| --- | --- | --- |
+| `BANK_STATEMENT` | Transações da conta alvo (`accountId`), excluindo `paymentMethod` `CREDIT_CARD`/`PAYROLL` | Mesma data + descrição normalizada similar (com ou sem ajuste de valor); ou janela de ±2 dias + valor exato (cobre ajuste de data). |
+| `CREDIT_CARD` | Transações `CREDIT_CARD` do ciclo/fatura (`referenceMonth`, `statementId` ou janela `openingDate`–`closingDate`) | Mesmo ciclo + estabelecimento/descrição similar e **mesma parcela** (`installmentCurrent`/`installmentTotal`) — parcela diferente nunca correlaciona. |
+| `PAYSLIP` | Transações vinculadas ao `Payslip` existente de `(referenceMonth, kind)` | Código da rubrica (`^\d{4}`) e competência/tipo; descrição idêntica normalizada como fallback. Rubrica provisória sobre definitivo existente recebe `provisionalBlocked` (ver abaixo). |
+| `FINANCING_VEHICLE` / `FINANCING_REAL_ESTATE` | Transação de financiamento do usuário | Regra genérica por data/valor/descrição; o contrato é correlacionado por `FinancingMetadata.externalRef` (hash opaco `^c[0-9a-f]{16}$` extraído localmente por `extractFinancingContractRef`/`digitsContractRef` e persistido em `Debt.externalRef`), com fallback apenas quando existe uma única dívida ativa do mesmo tipo (`VEHICLE`/`REAL_ESTATE`), ou vínculo explícito `contracts[].debtId`. |
+| `OTHER_EXPENSE` | Transações sem `accountId`/`statementId`/`payslipId` (exceto cartão/folha) | Data/±2 dias + descrição normalizada e valor (regra genérica `correlateLooseItems`). |
+
+Cada item do diff carrega `rowIndex`, `status`, `existingTransactionId`, `expectedUpdatedAt`,
+`before`/`after` (snapshots públicos: `date`, `occurredAt`, `description`, `amount`,
+`cleanFingerprint`, parcelas, `paymentMethod` e campos de contrato quando aplicável), `diffFields`,
+`preservesManualEdits` (categoria/escopo/status divergentes da inferência automática atual — curadoria
+manual), `affectsReconciliation` (`TRANSFER` ou vínculo `statementId`/`payslipId`/`transferGroupId`),
+`affectsRefundPocket` + `refundPocketImpact` (`previousAmount`, `newAmount`, `delta`,
+`currentPocketBalance`, `projectedPocketBalance`) e `provisionalBlocked`. O status do documento
+(`resolveImportDocumentStatus`) é `DOCUMENT_WITH_DIFFS` quando há qualquer item `DIFF_FOUND` ou
+diferença de metadados; `IDENTICAL_DOCUMENT` quando o hash confere ou há 0 novos e nenhum diff;
+`NEW_DOCUMENT` caso contrário. `allUnchangedNoMetadata` indica 100% idêntico sem diff de metadados.
+
+**Diff de metadados do cabeçalho.** `makeMetadataDiffEntry` compara valores numéricos/booleanos/texto
+com tolerância (dinheiro em centavos, taxas com 6 casas) e **ignora `after` nulo, ausente, vazio ou
+não finito** — um campo não informado no documento nunca sobrescreve o valor salvo (ex.:
+`overdraftLimit: null` preserva o limite atual). Campos comparados: banco (`closingBalance` × saldo da
+conta, `openingBalance`, `overdraftLimit` só quando > 0, `balanceVerified`); cartão (`invoiceTotal`,
+`chargesAmount`, `totalPurchasesAmount`, `futureCommitted`,
+`creditLimitTotal`/`creditLimit`/`creditLimitUsed`/`creditLimitAvailable`); holerite (`isProvisional`,
+`grossTotal`, `deductionsTotal`, `netTotal`, FGTS do mês/13º, bases FGTS/INSS/IR e totais
+INSS/IRRF/consignado); financiamento (os 8 campos do contrato, também anexados ao item principal como
+diff de contrato sintético quando a transação não diverge); outras despesas (`total`, `boletos`,
+`receipts`). O usuário escolhe atualizar (`replaceDocumentMetadata: true`, default retrocompatível) ou
+manter os metadados atuais (`false`), e a importação retroativa de extrato continua sem sobrescrever
+saldo/abertura/data/checksum atuais.
+
+**Substituição segura (`replaceImportedTransaction`).** No `POST /api/import`, cada resolução
+`DIFF_FOUND` é `KEEP_EXISTING` (default seguro), `REPLACE` ou `CREATE_NEW`. `REPLACE` executa em
+`prisma.$transaction` com `SELECT ... FOR UPDATE` no lançamento e:
+
+- atualiza apenas os campos de origem `occurredAt`, `amount`, `description`, `cleanFingerprint`,
+  `installmentCurrent`, `installmentTotal` e `paymentMethod`;
+- preserva `categoryId`, `merchant`, `scope`, `isReimbursable`, `reimbursementStatus` e a conciliação
+  (`TRANSFER`, `statementId`, `payslipId`, `transferGroupId`) — `overwriteManualFields: true` permite
+  reaplicar categoria/estabelecimento/escopo/status inferidos, mas nunca altera `type` de ponta
+  conciliada nem o escopo/status de despesa profissional já recebida;
+- valida `expectedUpdatedAt` (optimistic locking) → `409 IMPORT_CONFLICT` com `reason`
+  `EXPECTED_UPDATED_AT_MISMATCH`; `existingTransactionId` divergente do conflito correlacionado →
+  `409 IMPORT_CONFLICT` (`EXISTING_TRANSACTION_MISMATCH`/`NOT_FOUND`) sem mutação; `provisionalBlocked`
+  com ação ≠ `KEEP_EXISTING` → `409 PROVISIONAL_BLOCKED`; linha inexistente/duplicada na resolução →
+  `422 VALIDATION_ERROR`/`409 IMPORT_CONFLICT`;
+- se o lançamento é despesa `EXPENSE` de escopo `PROFESSIONAL` com `reimbursementStatus: "RECEIVED"` e
+  o valor muda, exige `confirmReversePocket: true`; sem confirmação → `409
+  CONFIRM_REVERSE_POCKET_REQUIRED` com o impacto (`previousAmount`, `newAmount`, `delta`,
+  `currentPocketBalance`, `projectedPocketBalance`) e nada é alterado. Com a confirmação, o
+  `RefundPocket` é ajustado na mesma transação pelo delta (`GREATEST(0, balance - delta)`), com lock de
+  linha; o status `RECEIVED` e o escopo `PROFESSIONAL` permanecem.
+
+A pré-validação percorre todas as resoluções antes de qualquer mutação (sem efeitos parciais em caso
+de conflito). O preview é sempre **recalculado no servidor** a partir do payload re-sanitizado — o
+servidor nunca confia no `before`/`after` do cliente. Após aplicar as resoluções, a rota reexecuta
+`syncEntitiesFromImport` (com `updateMetadata: false` quando o usuário recusou metadados, pulando
+conta/recorrências/dívidas/cartão), `reconcileExistingUserDuplicates`, `reconcilePayslipBankTransactions`,
+`reconcileCrossAccountTransfers`, `rebuildMonthlySnapshots` (quando houve mudança) e
+`revalidateFinancialPaths()`.
+
+**Holerite estruturado no diff.** O merge de rubricas é feito por código: `KEEP_EXISTING` mantém a
+rubrica salva; `REPLACE` grava a rubrica do documento; `CREATE_NEW` mantém a existente e adiciona a
+nova. Um holerite provisório sobre definitivo existente da mesma `(referenceMonth, kind)` tem
+`provisionalBlocked: true`, é ignorado por padrão (`keptDefinitive`, comportamento legado) e rejeita
+`REPLACE`/`CREATE_NEW` com `409 PROVISIONAL_BLOCKED`. No sentido inverso (definitivo sobre provisório),
+o definitivo substitui o provisório por padrão — inclusive rubricas divergentes, que aparecem como
+`DIFF_FOUND` com `isProvisional: true → false` no `metadataDiff` e ação padrão `REPLACE` no wizard;
+no servidor, resoluções ausentes nesse upgrade equivalem a `REPLACE` (`defaultResolutionForDiffItem`,
+em `src/lib/import/diff-resolution.ts` — módulo client-safe separado de `diff.ts` porque este usa
+`node:crypto` para os fingerprints no servidor e não pode entrar no bundle do navegador).
+`REPLACE` com `replaceDocumentMetadata: false` troca a rubrica mas preserva totais, bases, FGTS,
+consignados e loans salvos no `Payslip`. No primeiro import, `createdCount` usa
+`payslipResult.imported`; no upgrade provisório → definitivo, as rubricas contam como `replaced`.
+
+**API, limites e auditoria.** `POST /api/import/preview-diff` é estritamente read-only (não cria conta,
+não vincula fingerprint, não provisiona categorias/cofre, não persiste lote), usa `guardRequest` +
+`requireApiUser`, `readJsonLimited`
+(2 MB / 5.000 linhas → `413 PAYLOAD_TOO_LARGE`/`400`), Zod `.strict()` (`importPreviewDiffSchema`, sem
+`resolutions`), rate limit 30/5 min por usuário (`429 RATE_LIMITED` com `Retry-After`) e devolve
+`{ ok, documentStatus, previousImportAt, documentAlreadyImported, metadataDiff, hasMetadataDiff,
+counts, items, allUnchangedNoMetadata, targetAccount, targetAccountIsNew }` — sem `userId`,
+`contractRef`/`externalRef`, nome de banco, `bankCode`/`profileId`/`adapterId`, hash de conta ou PII.
+A conta é resolvida por `resolvePreviewImportAccount` sem efeitos colaterais (token efêmero
+`accountMatchKey` só em memória). `POST /api/import` mantém o rate limit 10/5 min por usuário, aceita
+`contentHash`, `resolutions`, `replaceDocumentMetadata` e `confirmReversePocket` em
+`importBatchSchema.strict()`, grava `ImportBatch.contentHash` e audita `import.confirmed` apenas com
+`{ documentAlreadyImported, skippedIdenticalCount, replacedCount, keptCount, createdCount,
+replacedMetadata }` (números/booleanos, nunca descrições, valores, IDs ou PII). A resposta inclui
+`documentStatus`, `documentAlreadyImported`, `previousImportAt`, `skippedIdenticalCount`,
+`replacedCount`, `keptCount`, `createdCount` e `replacedMetadata`.
+
+**Wizard `/importar` e Modo Discreto.** O `contentHash` é calculado em `processFile` antes do parse; o
+payload sanitizado é memoizado (`importBasePayload`) e compartilhado entre preview e envio. O efeito de
+preview chama `/api/import/preview-diff` somente quando há metadados, linhas e hash e, em
+`BANK_STATEMENT`, após a seleção de conta (trocar a conta refaz a chamada); mudanças de
+categoria/escopo não refazem a chamada (`previewRequestKey` usa apenas campos de origem). O painel
+`import-diff-review-panel.tsx` exibe o banner de status (com data da importação anterior quando
+idêntico), os contadores no formato `X novos · Y idênticos (ignorados) · Z com diferenças`, o alerta de
+metadados com escolha `Atualizar metadados`/`Manter metadados atuais`, o painel **Revisar diferenças
+encontradas** lado a lado **Atual no sistema × Novo no arquivo** com delta via `<AmountValue />`, selos
+de curadoria/conciliação/cofre/provisório, ações por linha (`Manter atual` padrão, `Substituir`,
+`Importar como novo`) e em lote (`Manter todos os atuais`/`Substituir todos`), além do alerta de
+impacto no cofre com checkbox de confirmação obrigatório. Com 100% idêntico sem diff de metadados, o
+envio fica desabilitado e o painel exibe o aviso com link para o Dashboard. O payload final envia
+`resolutions` de todos os `DIFF_FOUND` (com `existingTransactionId`/`expectedUpdatedAt` em `REPLACE`),
+`replaceDocumentMetadata` e `confirmReversePocket` quando aplicável; `409 IMPORT_CONFLICT` dispara nova
+consulta de preview. O Modo Discreto (`Ctrl/Cmd+Shift+H`) mascara `before`, `after` e o delta via
+`<AmountValue />`/`PrivacyShieldBar` no DOM e no SSR, e todas as strings usam i18n pt-BR/en-US com
+paridade estrita (`import.diff.*` e `import.diff.field.*`). O componente `ImportDiffReviewPanel`
+continua client-safe e não renderiza `userId`, banco ou PII.
+
+**Migração e retrocompatibilidade.** `prisma/migrations/20261224000000_import_diff_detection/migration.sql`
+é idempotente (`ALTER TABLE "ImportBatch" ADD COLUMN IF NOT EXISTS "contentHash" TEXT` +
+`CREATE INDEX IF NOT EXISTS "ImportBatch_userId_documentType_contentHash_idx"`). Chamadas legadas de
+`POST /api/import` sem `contentHash`/`resolutions` mantêm o comportamento anterior: o preview é
+recalculado no servidor, `KEEP_EXISTING` é o default (exceto upgrade de holerite provisório →
+definitivo, que substitui por padrão) e `replaceDocumentMetadata` default é `true`. Lotes antigos sem
+`contentHash` continuam válidos e participam da correlação do Nível 2.
+
 ## 8. Categorização automática
 
 `categorize(input)` (`src/lib/categorizer.ts`) recebe `description`, `amount`, `merchantRules`,
@@ -1426,7 +1620,8 @@ O escopo é unificado para `INCOME` e `EXPENSE`/`REFUND` na mesma fonte de verda
 | POST | `/api/accounts/resolve` | `guardRequest` + `requireApiUser` + Zod `.strict()` `{ accountMatchKey }` efêmero (≤ 160 chars); calcula HMAC-SHA256 com `ACCOUNT_HASH_PEPPER` e devolve apenas `{ ok, accountId: string \| null }`; `503 ACCOUNT_PEPPER_UNAVAILABLE` se o pepper faltar em produção. |
 | GET/POST | `/api/categories` | Lista (com provisionamento idempotente de `outros`/`outras-receitas` e backfill de keywords) e cria categorias (`name`, `kind` obrigatório `INCOME`/`EXPENSE`, `color?`, `keywords?`; 409 `DUPLICATE_CATEGORY` em duplicidade). |
 | PATCH/DELETE | `/api/categories/[id]` | Edita nome/cor/palavras-chave preservando slug e tipo; exclui apenas categorias customizadas migrando transações e regras para `Outras Receitas` (INCOME) ou `Outros` (EXPENSE). |
-| POST | `/api/import` | Recebe lote sanitizado multi-documento (`documentType`, `metadata` estrito com `scopeSummary` numérico e, em extratos, `metadata.bank` fechado com `accountId`/`balanceVerified`/`openingBalance`/`parserLayer`, `targetAccount` `EXISTING|NEW`, `accountMatchKey` efêmero, `contracts`, `rows` com `scope?` por linha). Resolve a conta anonimizada via HMAC/`ACCOUNT_HASH_PEPPER`, vincula `Transaction.accountId` e `ImportBatch.accountId`, atualiza somente a conta alvo (retroatividade não sobrescreve saldo/data; `overdraftLimit` só com limite positivo explícito), reconcilia cross-account e persiste apenas metadados fechados sem identidade de banco. Limites: **2 MB** (`413 PAYLOAD_TOO_LARGE`) e **5.000 linhas** (`400 PAYLOAD_TOO_LARGE`); rate limit 10/5 min com `Retry-After`; `503 ACCOUNT_PEPPER_UNAVAILABLE` se o pepper faltar em produção. |
+| POST | `/api/import` | Recebe lote sanitizado multi-documento (`documentType`, `metadata` estrito com `scopeSummary` numérico e, em extratos, `metadata.bank` fechado com `accountId`/`balanceVerified`/`openingBalance`/`parserLayer`, `targetAccount` `EXISTING`/`NEW`, `accountMatchKey` efêmero, `contracts`, `contentHash?` SHA-256 hex, `rows` com `scope?` por linha, `resolutions?` `{ rowIndex, action: KEEP_EXISTING/REPLACE/CREATE_NEW, existingTransactionId?, expectedUpdatedAt?, overwriteManualFields? }`, `replaceDocumentMetadata?`, `confirmReversePocket?` — Zod `.strict()`). Recalcula o diff no servidor (`buildImportDiffPreview`), aplica `KEEP_EXISTING` por padrão/`CREATE_NEW`/`REPLACE` atômico (`replaceImportedTransaction` com `SELECT ... FOR UPDATE`, preservação de curadoria/escopo/status/conciliação, optimistic locking por `expectedUpdatedAt` → `409 IMPORT_CONFLICT`, `409 PROVISIONAL_BLOCKED`, `409 CONFIRM_REVERSE_POCKET_REQUIRED` com ajuste atômico `GREATEST(0, balance - delta)` do `RefundPocket`), grava `ImportBatch.contentHash` e audita `import.confirmed` só com contadores numéricos/booleanos (`documentAlreadyImported`, `skippedIdenticalCount`, `replacedCount`, `keptCount`, `createdCount`, `replacedMetadata`). Resolve a conta anonimizada via HMAC/`ACCOUNT_HASH_PEPPER`, atualiza somente a conta alvo (retroatividade não sobrescreve saldo/data; `overdraftLimit` só com limite positivo explícito), reconcilia e persiste apenas metadados fechados sem identidade de banco. Limites: **2 MB** (`413 PAYLOAD_TOO_LARGE`) e **5.000 linhas** (`400 PAYLOAD_TOO_LARGE`); rate limit 10/5 min com `Retry-After`; `503 ACCOUNT_PEPPER_UNAVAILABLE` se o pepper faltar em produção. |
+| POST | `/api/import/preview-diff` | Comparação **read-only** do documento com lançamentos já importados (`guardRequest` + `requireApiUser`, Zod `.strict()` `importPreviewDiffSchema` — mesmo payload-base de `/api/import` sem `resolutions`, `contentHash?`, `targetAccount?`/`accountMatchKey?` efêmero). Re-sanitiza as descrições, consulta `ImportBatch` por `(userId, documentType, contentHash)` (+ `accountId` em `BANK_STATEMENT`), correlaciona 1-para-1 (`src/lib/import/diff.ts`) e devolve `{ ok, documentStatus, previousImportAt, documentAlreadyImported, metadataDiff, hasMetadataDiff, counts, items (before/after, diffFields, expectedUpdatedAt, flags de curadoria/conciliação/cofre), allUnchangedNoMetadata, targetAccount, targetAccountIsNew }`, com `documentStatus` em `NEW_DOCUMENT`/`IDENTICAL_DOCUMENT`/`DOCUMENT_WITH_DIFFS`, sem persistir nada e sem PII/`userId`/`externalRef`/nome de banco. Limites: **2 MB** / **5.000 linhas**; rate limit 30/5 min por usuário (`429 RATE_LIMITED` + `Retry-After`); `503 ACCOUNT_PEPPER_UNAVAILABLE` se o pepper faltar em produção. |
 | POST | `/api/import/smart-parse` | Classifica texto/linhas sanitizados via Gemini 2.5 Flash ou heurística. Limites: **32 KB** de texto e **500 linhas** (`413 PAYLOAD_TOO_LARGE`); rate limit 20/15 min por usuário (`429 RATE_LIMITED` + `Retry-After`). |
 | GET/PATCH | `/api/refunds` | Lê/ajusta manualmente o cofre de reembolsos; ajustes auditam `refund_pocket.adjust` (direção e delta, sem PII). |
 | GET/POST/DELETE | `/api/merchant-rules` | Lista, cria/atualiza (`merchant_rule.create`/`merchant_rule.update`) e remove (`DELETE` com `{ merchantKey }` em Zod `.strict()`, audita `merchant_rule.delete`) regras de categorização/escopo. |
@@ -1818,18 +2013,21 @@ Sem as chaves Turnstile, a proteção anti-bot degrada graciosamente (dev/test/E
    `DEMO_MODE=true`/`ALLOW_LOCAL_DEMO_MODE=true`/`E2E_DISABLE_RATE_LIMIT=true` em
    `VERCEL_ENV=production` derruba a inicialização.
 4. Build command: `npm run build`.
-5. **Antes do deploy do código v1.6**, aplique as migrações no banco de produção:
+5. **Antes do deploy do código v1.7**, aplique as migrações no banco de produção:
    `npx prisma migrate deploy` (ou `npm run db:deploy`, com `DATABASE_URL` de produção), incluindo
-   `20261221000000_transaction_scope`, `20261222000000_login_failure_lock` e
+   `20261221000000_transaction_scope`, `20261222000000_login_failure_lock`,
    `20261223000000_multi_account_anonymous` (idempotente: cria `Conta 01` para usuários sem conta,
    numera contas existentes, faz backfill de `Transaction.accountId`/`ImportBatch.accountId` apenas
-   em extratos legados e mantém cartão/holerite isolados).
+   em extratos legados e mantém cartão/holerite isolados) e `20261224000000_import_diff_detection`
+   (aditiva e idempotente: adiciona `ImportBatch.contentHash` e o índice
+   `(userId, documentType, contentHash)` usado pelo diff de reimportação; `ADD COLUMN IF NOT EXISTS` +
+   `CREATE INDEX IF NOT EXISTS`).
 6. Opcionalmente (recomendado uma vez após o deploy), execute `npm run import:clean-metadata` com
    `DATABASE_URL` de produção para remover `bankCode`/`profileId`/`adapterId` de lotes legados de
    forma idempotente; a leitura (`getLatestImportSummary`) e `GET /api/account` já redigem esses
    campos mesmo antes da limpeza física.
-6. O seed é opcional e cria apenas dados fictícios (`npm run db:seed`, exige `SEED_PASSWORD` forte).
-7. Confirme `npm audit --audit-level=high` limpo (0 vulnerabilidades) antes do deploy.
+7. O seed é opcional e cria apenas dados fictícios (`npm run db:seed`, exige `SEED_PASSWORD` forte).
+8. Confirme `npm audit --audit-level=high` limpo (0 vulnerabilidades) antes do deploy.
 
 `vercel.json` define região, headers e função de health.
 
@@ -1900,7 +2098,7 @@ na porta 3100 com `DEMO_MODE=true` e `ALLOW_LOCAL_DEMO_MODE=true`, allowlist que
 - `npm run ocr:vendor` — copia/baixa e verifica SHA-256 dos assets OCR em `public/ocr/`.
 - `npm run docs:generate` — regenera `docs/REFERENCE.md` e o Apêndice A de `docs/TECHNICAL_DOCS.md`.
 - `npm run docs:pdf` — regenera `docs/Documentacao-Tecnica.pdf` e `docs/Manual-do-Usuario.pdf`
-  (Playwright `page.pdf()`, versão 1.6).
+  (Playwright `page.pdf()`, versão 1.7).
 - `npm run import:clean-metadata` — limpeza idempotente de `ImportBatch.metadata.bank` legado
   (remove `bankCode`/`profileId`/`adapterId`, preservando `balanceVerified`/`openingBalance`).
 
@@ -1910,8 +2108,18 @@ na porta 3100 com `DEMO_MODE=true` e `ALLOW_LOCAL_DEMO_MODE=true`, allowlist que
 npm test
 ```
 
-A suíte cobre **390 casos em 38 arquivos** em `tests/`, incluindo os **16 casos de
-`multi-account.test.ts`** (HMAC-SHA256 determinístico por `(userId, chave normalizada)`, isolamento
+A suíte cobre **407 casos em 39 arquivos** em `tests/`, incluindo os **17 casos de
+`import-diff.test.ts`** (hash SHA-256 local determinístico e normalização de texto; correlação pura
+1-para-1 de `BANK_STATEMENT`/`CREDIT_CARD`/`PAYSLIP`/`FINANCING_VEHICLE`/`OTHER_EXPENSE` sem colapsar
+duas ocorrências legítimas idênticas no mesmo dia; metadados ignorando nulo/ausente e status/counters;
+`preview-diff` read-only e reimportação idêntica sem duplicar com `AuditLog import.confirmed` só de
+contadores; diffs de valor/data/descrição com `KEEP_EXISTING` default, `REPLACE` preservando curadoria
+e `CREATE_NEW`; `RefundPocket` com `409 CONFIRM_REVERSE_POCKET_REQUIRED`, clamp em zero, optimistic
+locking e anti-IDOR; holerite provisório bloqueado vs definitivo e upgrade provisório → definitivo
+substituindo por padrão com preservação do cabeçalho quando `replaceDocumentMetadata:false`;
+`overdraftLimit` nulo, retroatividade e recusa de metadados no extrato; cartão/financiamento/outras
+despesas via API; LGPD/Zod `.strict()`/anti-IDOR; paridade i18n e SSR do painel com Modo Discreto),
+os **16 casos de `multi-account.test.ts`** (HMAC-SHA256 determinístico por `(userId, chave normalizada)`, isolamento
 entre usuários, rejeição de ausência/pepper curto em produção e chave efêmera em dev/demo, criação
 sequencial `Conta 01`/`Conta 02`/`Conta 03`, resolução por token efêmero e bloqueio de IDOR/conta
 arquivada, importação retroativa sem sobrescrever saldo/abertura/data/checksum, preservação de
@@ -2018,9 +2226,17 @@ npm run test:e2e
 
 A suíte sobe o app em modo demo na porta `3100` (`DEMO_MODE=true`, `ALLOW_LOCAL_DEMO_MODE=true`,
 `E2E_DISABLE_RATE_LIMIT=true`, `NEXT_PUBLIC_APP_URL=http://localhost:3100`). Em CI, o workflow instala o
-Chromium e publica o relatório em caso de falha. São **67 cenários E2E em 14 arquivos** (42 existentes + 9 de
+Chromium e publica o relatório em caso de falha. São **69 cenários E2E em 15 arquivos** (42 existentes + 9 de
 `e2e/security-hardening.spec.ts` + 6 de `e2e/insights-studio.spec.ts` + 5 de `e2e/pwa.spec.ts` + 4 de
-`e2e/import-multibank.spec.ts` + 1 de `e2e/multi-account.spec.ts`). O cenário de
+`e2e/import-multibank.spec.ts` + 1 de `e2e/multi-account.spec.ts` + 2 de `e2e/import-diff.spec.ts`). Os
+2 cenários de `e2e/import-diff.spec.ts` cobrem o fluxo assistido em pt-BR (primeira importação como
+`Documento novo`; reimportação idêntica com aviso “Documento idêntico já importado em …”, contadores
+`0 novos · 2 idênticos (ignorados) · 0 com diferenças`, link para o Dashboard, envio desabilitado e DOM
+sem banco/COMPE/ISPB; documento modificado com painel lado a lado `Atual no sistema` × `Novo no
+arquivo`, delta e `Manter todos os atuais` devolvendo `keptCount:1`/`skippedIdenticalCount:1`;
+`Substituir` gravando o novo valor; e Modo Discreto `Ctrl+Shift+H` mascarando before/after/delta com
+`data-masked="true"` e restauração ao alternar) e a paridade en-US do painel/contadores/Modo Discreto.
+O cenário de
 `e2e/multi-account.spec.ts` importa dois extratos sintéticos em `Conta 01` e `Conta 02` pelo wizard
 (com seletor obrigatório de conta, aviso com `displayAlias` e DOM sem nome/sigla/COMPE/ISPB de
 banco), confere `GET /api/accounts` com DTO anônimo + `consolidated`, valida no `/dashboard` o
@@ -2160,6 +2376,16 @@ rodapé, alerta âmbar de datas de corte divergentes, filtro `?account=all|<id>`
 por conta, CSV `CWE-1236`, impressão/PDF e auditoria `privacy.report_exported`; e testes Vitest/E2E
 dedicados.
 
+Concluído nesta revisão o **diff de importação e substituição assistida v1.7**: `contentHash` SHA-256
+local persistido em `ImportBatch` (migração idempotente `20261224000000_import_diff_detection`),
+motor puro `src/lib/import/diff.ts` com pareamento 1-para-1 e regras por tipo de documento,
+`externalRef` opaco de contrato de financiamento em `Debt`, diff de metadados do cabeçalho
+(`replaceDocumentMetadata`), endpoints `POST /api/import/preview-diff` (read-only) e `POST /api/import`
+retrocompatível (`resolutions`, `expectedUpdatedAt`, `overwriteManualFields`, `confirmReversePocket`),
+substituição atômica com optimistic locking e ajuste atômico do `RefundPocket` (`GREATEST(0, balance -
+delta)`), auditoria `import.confirmed` apenas com contadores, wizard com banner/contadores/painel lado
+a lado/ações em lote/Modo Discreto/i18n e testes Vitest/E2E dedicados.
+
 Próximos passos planejados:
 
 - WebAuthn/passkeys como segundo fator resistente a phishing.
@@ -2171,6 +2397,8 @@ Próximos passos planejados:
 - Tabela `Session` (revogação individual por dispositivo) e RLS no Neon.
 - OpenTelemetry + Sentry com scrubbing de PII.
 - Suporte a múltiplas moedas e cartões e integração Open Finance.
+- Evoluir o diff de importação com sugestões de correlação aprendidas por estabelecimento (opt-in) e
+  trilha auditável de substituições sem PII.
 
 ## 17. Limitações conhecidas
 
@@ -2249,6 +2477,30 @@ Próximos passos planejados:
 - O smart-parse assistido da camada 4 envia apenas uma amostra compacta sanitizada (≤ 80 linhas,
   ≤ 30.000 caracteres, dentro do limite de 32 KB / 500 linhas do endpoint) quando a camada 3 tem
   confiança `< 0,55`; sem `GEMINI_API_KEY` ou em falha da IA, o classificador heurístico é mantido.
+- A identidade do documento (Nível 1) usa o SHA-256 dos bytes locais do arquivo (ou do texto
+  normalizado NFC/LF quando a leitura é textual): o mesmo documento re-salvo/exportado com
+  codificação, formatação ou compressão diferente pode gerar outro `contentHash` e cair na
+  correlação por conteúdo (Nível 2), sem o aviso de “documento idêntico”. O `contentHash` só é
+  comparado dentro do mesmo `userId` + `documentType` e, em `BANK_STATEMENT`, da mesma conta.
+- A correlação do Nível 2 é heurística determinística (mesma data/descrição similar, janela de ±2
+  dias/valor exato, parcela de cartão, código de rubrica, `externalRef` de financiamento): lançamentos
+  legítimos muito próximos podem gerar `DIFF_FOUND` em vez de `NEW` e devem ser revisados; o
+  pareamento 1-para-1 nunca reutiliza o mesmo lançamento existente para duas linhas e o padrão seguro
+  é `KEEP_EXISTING`. Em `FINANCING_*`, os campos do contrato (`payoffBalance`, `onTimeBalance`,
+  parcelas, sistema e CET) são atualizados conforme a escolha de metadados
+  (`replaceDocumentMetadata`); recusar metadados mantém o contrato salvo mesmo com `REPLACE` da
+  parcela.
+- `POST /api/import/preview-diff` é read-only e não cria conta nem vincula fingerprint: em
+  `BANK_STATEMENT` com `targetAccount.mode = "NEW"`, não há conta/hash prévios, então o documento é
+  tratado como novo até a confirmação. O wizard não expõe `overwriteManualFields` (curadoria sempre
+  preservada por padrão); `overwriteManualFields: true` fica disponível apenas na API.
+- Em holerite estruturado, `replaceDocumentMetadata: false` com `REPLACE` de rubrica preserva o
+  cabeçalho salvo (totais, bases, FGTS, consignados e loans) enquanto a rubrica e as transações
+  refletem o novo valor — escolha explícita de “manter metadados atuais” que pode deixar o
+  fechamento contábil divergente até o próximo documento com metadados aceitos.
+- A reimportação de holerite estruturado (`importPayslip`) regrava o `Payslip` e suas transações
+  vinculadas de forma atômica por competência/tipo; resoluções por rubrica controlam valores e
+  descrições, mas a data de pagamento (`payDate`) é única para todo o demonstrativo.
 
 ## 18. Internacionalização (i18n) e cores semânticas
 
@@ -2469,6 +2721,8 @@ Próximos passos planejados:
 | Consolidação de saldos e cheque especial | Saldo consolidado = Σ saldo das contas ativas; saldos positivos = Σ saldo > 0; uso total de cheque especial = Σ |saldo| com saldo < 0 (nunca abate saldo positivo de outra conta); limite total = Σ limites > 0; limite disponível total = Σ max(0, limite + min(0, saldo)) por conta; alerta âmbar quando datas de corte divergem (> 3 dias ou meses distintos) |
 | Reconciliação entre contas próprias | `reconcileCrossAccountTransfers(userId)` pareia PIX/TED_DOC (EXPENSE na conta A ↔ INCOME na conta B ≠ A) com valor exato (tolerância R$ 0,00) e data ±1 dia; correspondência única converte ambas as pontas em `TRANSFER` com o mesmo `transferGroupId`, badge "Transferência entre contas próprias" e reconstrói `MonthlySnapshot`; execução automática após importações e em `POST /api/transactions/reconcile` |
 | Metadados e legado de importação | `ImportBatch.metadata.bank` fechado por Zod `.strict()` com `{ accountId, balanceVerified, openingBalance, parserLayer: DEDICATED|PROFILE|GENERIC|SMART_PARSE|MANUAL }` e agregados numéricos (sem `adapterId`/`profileId`/`bankCode`); `npm run import:clean-metadata` remove identificadores legados de forma idempotente e DTOs de leitura/exportação redigem esses campos |
+| Detecção de documento já importado (diff) | `contentHash` SHA-256 hex (64 caracteres) calculado no navegador via WebCrypto sobre os bytes locais (ou texto normalizado NFC/LF), opcional em `ImportBatch` com índice `(userId, documentType, contentHash)` (migração idempotente `20261224000000_import_diff_detection`); lookup por `(userId, documentType, contentHash)` e, em `BANK_STATEMENT`, também por `accountId`; motor puro `src/lib/import/diff.ts` com pareamento determinístico 1-para-1 (`UNCHANGED`/`DIFF_FOUND`/`NEW`; `NEW_DOCUMENT`/`IDENTICAL_DOCUMENT`/`DOCUMENT_WITH_DIFFS`) para todos os `ImportDocumentType`; `POST /api/import/preview-diff` read-only com rate limit 30/5 min por usuário, 2 MB/5.000 linhas e zero PII/`userId`/`externalRef`/nome de banco; nunca envia arquivo bruto ou nome do arquivo |
+| Substituição assistida de lançamentos | `POST /api/import` retrocompatível com `contentHash`, `resolutions` (`KEEP_EXISTING` padrão, `REPLACE` ou `CREATE_NEW`), `expectedUpdatedAt` (optimistic locking → `409 IMPORT_CONFLICT`), `overwriteManualFields` e `confirmReversePocket` em Zod `.strict()`; `REPLACE` atômico (`SELECT ... FOR UPDATE`) preserva categoria/`MerchantRule`/escopo/status de reembolso/conciliação, exige confirmação e ajuste atômico `GREATEST(0, balance - delta)` do `RefundPocket` em despesa `PROFESSIONAL RECEIVED` (`409 CONFIRM_REVERSE_POCKET_REQUIRED`) e bloqueia provisório sobre definitivo (`409 PROVISIONAL_BLOCKED`); `replaceDocumentMetadata` controla o cabeçalho (campos nulos/ausentes nunca sobrescrevem; `overdraftLimit` preservado; retroatividade mantida); auditoria `import.confirmed` só com `{ documentAlreadyImported, skippedIdenticalCount, replacedCount, keptCount, createdCount, replacedMetadata }` |
 | Dependências client-side | SheetJS 0.20.3 (tarball oficial), `pdfjs-dist` com `isEvalSupported: false`, OCR self-hosted em `/ocr/` |
 | Modo demonstração | Fail-closed: `DEMO_MODE=true` proibido em `VERCEL_ENV=production` |
 | Privacidade visual | Modo Discreto (Ctrl/Cmd+Shift+H + auto-blur por aba/foco/inatividade 3 min) e Modo Índice Base 100 normalizado no servidor |

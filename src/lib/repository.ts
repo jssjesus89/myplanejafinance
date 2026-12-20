@@ -3,6 +3,26 @@ import { Prisma } from "@prisma/client";
 import { DEFAULT_CATEGORIES, MONTHLY_REFERENCE } from "@/lib/constants";
 import { decryptSensitive, encryptSensitive } from "@/lib/crypto";
 import {
+  correlateImportItems,
+  extractRubricCode,
+  makeMetadataDiffEntry,
+  resolveImportDocumentStatus,
+  roundDiffMoney,
+  transactionCleanFingerprint,
+  type DiffExistingTransaction,
+  type DiffNewItem,
+  type FinancingContractSnapshot,
+  type ImportDiffCounts,
+  type ImportDiffItem,
+  type ImportDocumentStatus,
+  type ImportMetadataDiffEntry,
+} from "@/lib/import/diff";
+import {
+  categorize,
+  inferScopeWithReason,
+  normalizeMerchantKey,
+} from "@/lib/categorizer";
+import {
   buildCategoryBreakdownFor,
   buildDebtCurve,
   computeMetrics,
@@ -21,7 +41,10 @@ import {
 } from "@/lib/finance/history";
 import { payslipDeductionCategorySlug } from "@/lib/finance/labor-law";
 import { isAdvanceRubric, summarizePayslipItems } from "@/lib/finance/payslip";
-import { normalizePaymentMethod } from "@/lib/finance/payment-method";
+import {
+  inferPaymentMethod,
+  normalizePaymentMethod,
+} from "@/lib/finance/payment-method";
 import {
   effectiveTransactionScope,
   needsPocketReversal,
@@ -115,6 +138,14 @@ export type UserRecord = AppUser & {
   totpLastUsedCounter?: number | null;
 };
 
+/** Versão monotônica (ms) para optimistic locking no modo demo. */
+function nextUpdatedAt(previous?: string | null): string {
+  const previousMs = previous ? Date.parse(previous) : Number.NaN;
+  let now = Date.now();
+  if (Number.isFinite(previousMs) && now <= previousMs) now = previousMs + 1;
+  return new Date(now).toISOString();
+}
+
 function db() {
   const client = getPrisma();
   if (!client) {
@@ -182,13 +213,23 @@ function mapTransaction(tx: any): Transaction {
     categorySlug: category?.slug ?? null,
     paymentMethod,
   });
+  const occurredAt = iso(tx.occurredAt) ?? new Date().toISOString();
+  const createdAt = iso(tx.createdAt) ?? new Date().toISOString();
+  const cleanFingerprint =
+    typeof tx.cleanFingerprint === "string" && tx.cleanFingerprint
+      ? tx.cleanFingerprint
+      : transactionCleanFingerprint({
+          date: occurredAt.slice(0, 10),
+          amount: n(tx.amount),
+          description: tx.description,
+        });
   return {
     id: tx.id,
     type: tx.type,
     description: tx.description,
     merchant: tx.merchant ?? null,
     amount: n(tx.amount),
-    occurredAt: iso(tx.occurredAt) ?? new Date().toISOString(),
+    occurredAt,
     categoryId: tx.categoryId ?? null,
     category,
     isReimbursable,
@@ -204,7 +245,9 @@ function mapTransaction(tx: any): Transaction {
     transferGroupId: tx.transferGroupId ?? null,
     city: tx.city ?? null,
     notes: tx.notesEncrypted ? decryptSensitive(tx.notesEncrypted) : tx.notes ?? null,
-    createdAt: iso(tx.createdAt) ?? new Date().toISOString(),
+    cleanFingerprint,
+    updatedAt: iso(tx.updatedAt) ?? createdAt,
+    createdAt,
   };
 }
 
@@ -226,6 +269,7 @@ function mapDebt(debt: any): Debt {
     cetMonthly: debt.cetMonthly == null ? null : n(debt.cetMonthly),
     cetAnnual: debt.cetAnnual == null ? null : n(debt.cetAnnual),
     externalRef: debt.externalRef ?? null,
+    updatedAt: iso(debt.updatedAt) ?? iso(debt.createdAt) ?? undefined,
   };
 }
 
@@ -267,6 +311,7 @@ export async function createDebt(userId: string, input: DebtInput): Promise<Debt
       cetMonthly: input.cetMonthly ?? null,
       cetAnnual: input.cetAnnual ?? null,
       externalRef: input.externalRef ?? null,
+      updatedAt: new Date().toISOString(),
     };
     state.debts.unshift(debt);
     return { ...debt };
@@ -320,6 +365,7 @@ export async function updateDebt(
     if (input.cetAnnual !== undefined) debt.cetAnnual = input.cetAnnual;
     if (input.externalRef !== undefined) debt.externalRef = input.externalRef;
     if (input.isActive !== undefined) debt.isActive = input.isActive;
+    debt.updatedAt = new Date().toISOString();
     return { ...debt };
   }
 
@@ -1898,6 +1944,12 @@ export async function createTransaction(userId: string, input: TransactionInput)
     reimbursementStatus: input.reimbursementStatus ?? null,
     existingType: type,
   });
+  const nowIso = new Date().toISOString();
+  const cleanFingerprint = transactionCleanFingerprint({
+    date: occurredAt.toISOString().slice(0, 10),
+    amount: Number(input.amount.toFixed(2)),
+    description: input.description,
+  });
   if (isDemoMode()) {
     const state = await getDemoState();
     const category = state.categories.find((c) => c.id === input.categoryId) ?? null;
@@ -1923,7 +1975,9 @@ export async function createTransaction(userId: string, input: TransactionInput)
       transferGroupId: input.transferGroupId ?? null,
       city: input.city ?? null,
       notes: input.notes ?? null,
-      createdAt: new Date().toISOString(),
+      cleanFingerprint,
+      updatedAt: nowIso,
+      createdAt: nowIso,
     };
     state.transactions.unshift(tx);
     return tx;
@@ -1949,6 +2003,7 @@ export async function createTransaction(userId: string, input: TransactionInput)
       accountId: input.accountId ?? null,
       transferGroupId: input.transferGroupId ?? null,
       city: input.city ?? null,
+      cleanFingerprint,
       notesEncrypted: input.notes ? encryptSensitive(input.notes) : null,
     },
     include: { category: true },
@@ -2079,6 +2134,12 @@ export async function updateTransactionAtomic(
     if (input.statementId !== undefined) tx.statementId = input.statementId;
     if (input.payslipId !== undefined) tx.payslipId = input.payslipId;
     if (input.notes !== undefined) tx.notes = input.notes;
+    tx.cleanFingerprint = transactionCleanFingerprint({
+      date: tx.occurredAt.slice(0, 10),
+      amount: tx.amount,
+      description: tx.description,
+    });
+    tx.updatedAt = nextUpdatedAt(tx.updatedAt);
     return {
       transaction: { ...tx },
       pocketReversed,
@@ -2128,6 +2189,16 @@ export async function updateTransactionAtomic(
     if (input.notes !== undefined) {
       data.notesEncrypted = input.notes ? encryptSensitive(input.notes) : null;
     }
+    const nextDescription = input.description ?? existing.description;
+    const nextAmount = input.amount !== undefined ? Number(input.amount.toFixed(2)) : existing.amount;
+    const nextOccurredAt =
+      input.occurredAt !== undefined ? new Date(input.occurredAt) : new Date(existing.occurredAt);
+    data.cleanFingerprint = transactionCleanFingerprint({
+      date: nextOccurredAt.toISOString().slice(0, 10),
+      amount: nextAmount,
+      description: nextDescription,
+    });
+    data.updatedAt = new Date(nextUpdatedAt(existing.updatedAt));
 
     let pocketReversed = false;
     let reversedAmount = 0;
@@ -3074,6 +3145,12 @@ export async function importPayslip(
         payslipId,
         city: null,
         notes: null,
+        cleanFingerprint: transactionCleanFingerprint({
+          date: plan.payDate,
+          amount: row.amount,
+          description: row.description,
+        }),
+        updatedAt: now,
         createdAt: now,
       };
       state.transactions.unshift(tx);
@@ -3242,6 +3319,11 @@ export async function importPayslip(
           paymentMethod: "PAYROLL" as any,
           payslipId,
           city: null,
+          cleanFingerprint: transactionCleanFingerprint({
+            date: plan.payDate,
+            amount: row.amount,
+            description: row.description,
+          }),
         },
       });
       if (row.type === "INCOME") incomeImported += 1;
@@ -4343,6 +4425,13 @@ export type ImportSyncInput = {
   accountId?: string | null;
   /** Data de corte do extrato (YYYY-MM-DD); derivada de `rows[].date` se ausente. */
   statementDate?: string | null;
+  /**
+   * Quando `false`, o usuário recusou atualizar os metadados do cabeçalho no
+   * diff: a sincronização de conta/cartão/dívidas/recorrências é ignorada
+   * (os lançamentos já tratados continuam válidos). Default `true` preserva o
+   * comportamento legado das chamadas sem `replaceDocumentMetadata`.
+   */
+  updateMetadata?: boolean;
 };
 
 export type ImportSyncResult = {
@@ -4909,6 +4998,7 @@ function buildImportSyncPlan(input: ImportSyncInput): SyncPlan {
         amortizationSystem: financing.system ?? null,
         cetMonthly: financing.cetMonthly ?? null,
         cetAnnual: financing.cetAnnual ?? null,
+        externalRef: financing.externalRef ?? null,
       });
     }
   }
@@ -5047,6 +5137,7 @@ async function applySyncPlanPrisma(client: any, userId: string, plan: SyncPlan):
       amortizationSystem: input.amortizationSystem ?? null,
       cetMonthly: input.cetMonthly ?? null,
       cetAnnual: input.cetAnnual ?? null,
+      ...(input.externalRef ? { externalRef: input.externalRef } : {}),
     };
     if (existing) {
       await client.debt.update({ where: { id: existing.id }, data });
@@ -5154,7 +5245,16 @@ export async function syncEntitiesFromImport(
   userId: string,
   input: ImportSyncInput,
 ): Promise<ImportSyncResult> {
-  const plan = buildImportSyncPlan(input);
+  const plan: SyncPlan =
+    input.updateMetadata === false
+      ? {
+          account: null,
+          recurring: [],
+          debts: [],
+          reconcileCardPayment: null,
+          cardStatement: null,
+        }
+      : buildImportSyncPlan(input);
 
   if (isDemoMode()) {
     const state = await getDemoState();
@@ -5257,6 +5357,7 @@ export async function syncEntitiesFromImport(
         amortizationSystem: input.amortizationSystem ?? null,
         cetMonthly: input.cetMonthly ?? null,
         cetAnnual: input.cetAnnual ?? null,
+        ...(input.externalRef ? { externalRef: input.externalRef } : {}),
         isActive: true,
       };
       if (existing) {
@@ -5366,15 +5467,21 @@ export async function createImportBatch(
     documentType?: ImportDocumentType | null;
     metadata?: Record<string, unknown> | null;
     accountId?: string | null;
+    contentHash?: string | null;
   },
 ) {
   const safeMetadata = sanitizeLegacyImportMetadata(data.metadata ?? null);
+  const contentHash =
+    typeof data.contentHash === "string" && /^[0-9a-f]{64}$/.test(data.contentHash)
+      ? data.contentHash
+      : null;
   if (isDemoMode()) {
     const state = await getDemoState();
     state.importBatches.unshift({
       id: `batch-${randomUUID()}`,
       userId,
       accountId: data.accountId ?? null,
+      contentHash,
       rows: data.rows,
       source: data.source,
       documentType: data.documentType ?? null,
@@ -5387,11 +5494,1221 @@ export async function createImportBatch(
     data: {
       userId,
       accountId: data.accountId ?? null,
+      contentHash,
       rows: data.rows,
       source: data.source as any,
       documentType: (data.documentType ?? null) as any,
       metadata: (safeMetadata ?? undefined) as any,
     },
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Diff assistido de importação (detecção de documento/lançamentos já importados)
+// ---------------------------------------------------------------------------
+
+type CardStatementSnapshot = {
+  id: string;
+  referenceMonth: string;
+  openingDate: string;
+  closingDate: string;
+  totalInvoiceAmount: number;
+  totalPurchasesAmount: number;
+  chargesAmount: number;
+  creditLimitTotal: number | null;
+  creditLimitUsed: number | null;
+  creditLimitAvailable: number | null;
+  futureInstallmentsTotal: number | null;
+};
+
+function toCardStatementSnapshot(raw: any): CardStatementSnapshot {
+  return {
+    id: raw.id,
+    referenceMonth: raw.referenceMonth,
+    openingDate: iso(raw.openingDate) ?? `${raw.referenceMonth}-01T12:00:00.000Z`,
+    closingDate: iso(raw.closingDate) ?? `${raw.referenceMonth}-28T12:00:00.000Z`,
+    totalInvoiceAmount: n(raw.totalInvoiceAmount),
+    totalPurchasesAmount: n(raw.totalPurchasesAmount),
+    chargesAmount: n(raw.chargesAmount),
+    creditLimitTotal: raw.creditLimitTotal == null ? null : n(raw.creditLimitTotal),
+    creditLimitUsed: raw.creditLimitUsed == null ? null : n(raw.creditLimitUsed),
+    creditLimitAvailable: raw.creditLimitAvailable == null ? null : n(raw.creditLimitAvailable),
+    futureInstallmentsTotal:
+      raw.futureInstallmentsTotal == null ? null : n(raw.futureInstallmentsTotal),
+  };
+}
+
+function toDiffExistingCandidate(
+  raw: any,
+  extras?: Partial<DiffExistingTransaction>,
+): DiffExistingTransaction {
+  const occurredAt = iso(raw.occurredAt) ?? `${String(raw.date ?? "").slice(0, 10)}T12:00:00.000Z`;
+  const type = (raw.type ?? "EXPENSE") as TransactionType;
+  const paymentMethod = normalizePaymentMethod(raw.paymentMethod);
+  const scope = effectiveTransactionScope({
+    type,
+    scope: raw.scope ?? null,
+    isReimbursable: raw.isReimbursable ?? null,
+    categorySlug: raw.category?.slug ?? null,
+    category: raw.category ?? null,
+    paymentMethod,
+  });
+  return {
+    id: raw.id,
+    date: occurredAt.slice(0, 10),
+    occurredAt,
+    description: raw.description ?? "",
+    amount: n(raw.amount),
+    type,
+    installmentCurrent: raw.installmentCurrent ?? null,
+    installmentTotal: raw.installmentTotal ?? null,
+    paymentMethod,
+    updatedAt: iso(raw.updatedAt) ?? iso(raw.createdAt) ?? occurredAt,
+    accountId: raw.accountId ?? null,
+    statementId: raw.statementId ?? null,
+    payslipId: raw.payslipId ?? null,
+    transferGroupId: raw.transferGroupId ?? null,
+    categoryId: raw.categoryId ?? null,
+    scope,
+    isReimbursable: Boolean(raw.isReimbursable),
+    reimbursementStatus: raw.reimbursementStatus ?? "NONE",
+    merchant: raw.merchant ?? null,
+    notes: raw.notesEncrypted
+      ? decryptSensitive(raw.notesEncrypted)
+      : raw.notes ?? null,
+    ...(extras ?? {}),
+  };
+}
+
+function dateOnly(value: string | null | undefined): string {
+  return String(value ?? "").slice(0, 10);
+}
+
+function inDateRange(occurredAt: string, start: string, end: string): boolean {
+  const day = dateOnly(occurredAt);
+  const from = dateOnly(start);
+  const to = dateOnly(end);
+  return Boolean(day && from && to && day >= from && day <= to);
+}
+
+async function findImportBatchByContentHash(
+  userId: string,
+  params: {
+    documentType: ImportDocumentType | null;
+    contentHash: string;
+    accountId?: string | null;
+    ignoreAccount?: boolean;
+  },
+): Promise<{ createdAt: string } | null> {
+  if (params.documentType === "BANK_STATEMENT") {
+    if (params.ignoreAccount || !params.accountId) return null;
+  }
+  if (isDemoMode()) {
+    const state = await getDemoState();
+    const batch = state.importBatches
+      .filter((item) => {
+        if (item.userId !== userId) return false;
+        if ((item.documentType ?? null) !== params.documentType) return false;
+        if (item.contentHash !== params.contentHash) return false;
+        if (
+          params.documentType === "BANK_STATEMENT" &&
+          (item.accountId ?? null) !== (params.accountId ?? null)
+        ) {
+          return false;
+        }
+        return true;
+      })
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0];
+    return batch ? { createdAt: batch.createdAt } : null;
+  }
+  const row = await db().importBatch.findFirst({
+    where: {
+      userId,
+      documentType: (params.documentType ?? null) as any,
+      contentHash: params.contentHash,
+      ...(params.documentType === "BANK_STATEMENT" ? { accountId: params.accountId } : {}),
+    },
+    orderBy: { createdAt: "desc" },
+    select: { createdAt: true },
+  });
+  return row ? { createdAt: iso(row.createdAt) ?? row.createdAt.toISOString() } : null;
+}
+
+async function findLatestImportBatchAt(
+  userId: string,
+  documentType: ImportDocumentType | null,
+  params?: { accountId?: string | null; ignoreAccount?: boolean },
+): Promise<string | null> {
+  if (isDemoMode()) {
+    const state = await getDemoState();
+    const batch = state.importBatches
+      .filter((item) => {
+        if (item.userId !== userId) return false;
+        if ((item.documentType ?? null) !== documentType) return false;
+        if (documentType === "BANK_STATEMENT") {
+          if (params?.ignoreAccount) return false;
+          if ((item.accountId ?? null) !== (params?.accountId ?? null)) return false;
+        }
+        return true;
+      })
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0];
+    return batch?.createdAt ?? null;
+  }
+  if (documentType === "BANK_STATEMENT" && (params?.ignoreAccount || !params?.accountId)) {
+    return null;
+  }
+  const row = await db().importBatch.findFirst({
+    where: {
+      userId,
+      documentType: (documentType ?? null) as any,
+      ...(documentType === "BANK_STATEMENT" ? { accountId: params?.accountId ?? null } : {}),
+    },
+    orderBy: { createdAt: "desc" },
+    select: { createdAt: true },
+  });
+  return row ? iso(row.createdAt) ?? row.createdAt.toISOString() : null;
+}
+
+/**
+ * Resolve a conta anonimizada para o preview SEM criar conta nem vincular
+ * fingerprint (operação estritamente read-only).
+ */
+export async function resolvePreviewImportAccount(
+  userId: string,
+  input: ResolveImportAccountInput,
+): Promise<ResolvedImportAccount | null> {
+  if (input.documentType !== "BANK_STATEMENT") return null;
+  const normalizedKey = normalizeAccountMatchKey(input.accountMatchKey ?? "");
+  const matchHash = normalizedKey
+    ? computeAccountFingerprintHash(userId, normalizedKey)
+    : null;
+  const target = input.targetAccount ?? null;
+  const notFound = () => {
+    const error = new Error("Conta não encontrada.");
+    (error as Error & { code?: string }).code = "ACCOUNT_NOT_FOUND";
+    return error;
+  };
+
+  if (isDemoMode()) {
+    const state = await getDemoState();
+    if (target?.mode === "NEW") return null;
+    if (target?.mode === "EXISTING") {
+      const account = state.accounts.find((item) => item.id === target.accountId);
+      if (!account) throw notFound();
+      ensureNotArchived(account);
+      return resolvedAccountDto(account, false);
+    }
+    const metadataAccountId = input.metadata?.bank?.accountId ?? null;
+    if (metadataAccountId) {
+      const account = state.accounts.find((item) => item.id === metadataAccountId);
+      if (!account) throw notFound();
+      ensureNotArchived(account);
+      return resolvedAccountDto(account, false);
+    }
+    if (matchHash) {
+      state.accountFingerprints ??= {};
+      const matchedId = Object.entries(state.accountFingerprints).find(
+        ([accountId, fp]) =>
+          fp.hash === matchHash &&
+          state.accounts.some((item) => item.id === accountId && item.isActive !== false),
+      )?.[0];
+      const matched = matchedId
+        ? state.accounts.find((item) => item.id === matchedId)
+        : null;
+      if (matched) return resolvedAccountDto(matched, false);
+    }
+    const primary = activeAccountsSorted(state.accounts)[0] ?? null;
+    return primary ? resolvedAccountDto(primary, false) : null;
+  }
+
+  const client = db();
+  if (target?.mode === "NEW") return null;
+  if (target?.mode === "EXISTING") {
+    const existing = await client.account.findFirst({ where: { id: target.accountId, userId } });
+    if (!existing) throw notFound();
+    const mapped = mapAccount(existing);
+    ensureNotArchived(mapped);
+    return resolvedAccountDto(mapped, false);
+  }
+  const metadataAccountId = input.metadata?.bank?.accountId ?? null;
+  if (metadataAccountId) {
+    const existing = await client.account.findFirst({ where: { id: metadataAccountId, userId } });
+    if (!existing) throw notFound();
+    const mapped = mapAccount(existing);
+    ensureNotArchived(mapped);
+    return resolvedAccountDto(mapped, false);
+  }
+  if (matchHash) {
+    const matched = await client.account.findFirst({
+      where: { userId, isActive: true, accountFingerprintHash: matchHash },
+    });
+    if (matched) return resolvedAccountDto(mapAccount(matched), false);
+  }
+  const primary = await client.account.findFirst({
+    where: { userId, isActive: true },
+    orderBy: [{ sortOrder: "asc" }, { createdAt: "asc" }, { id: "asc" }],
+  });
+  return primary ? resolvedAccountDto(mapAccount(primary), false) : null;
+}
+
+export type ImportDiffPreviewInput = {
+  documentType: ImportDocumentType | null;
+  metadata?: DocumentMetadata | null;
+  contracts?: Array<{ mode: "CREATE" | "UPDATE"; debtId?: string }> | null;
+  rows: Array<{
+    date: string;
+    description: string;
+    amount: number;
+    type?: TransactionType;
+    installmentCurrent?: number | null;
+    installmentTotal?: number | null;
+    paymentMethod?: PaymentMethod | null;
+  }>;
+  contentHash?: string | null;
+  targetAccountId?: string | null;
+  targetAccountIsNew?: boolean;
+};
+
+export type ImportDiffPreviewResult = {
+  documentStatus: ImportDocumentStatus;
+  previousImportAt: string | null;
+  documentAlreadyImported: boolean;
+  metadataDiff: ImportMetadataDiffEntry[];
+  hasMetadataDiff: boolean;
+  counts: ImportDiffCounts;
+  items: ImportDiffItem[];
+  allUnchangedNoMetadata: boolean;
+  targetAccount: { id: string; displayAlias: string } | null;
+  targetAccountIsNew: boolean;
+};
+
+function financingContractAfter(
+  meta: DocumentMetadata["financing"] | null | undefined,
+): FinancingContractSnapshot | null {
+  if (!meta) return null;
+  return {
+    payoffBalance: meta.payoffBalance ?? null,
+    onTimeBalance: meta.onTimeBalance ?? null,
+    installment: meta.installment ?? null,
+    totalInstallments: meta.totalInstallments ?? null,
+    paidInstallments: meta.paidInstallments ?? null,
+    system: meta.system ?? null,
+    cetMonthly: meta.cetMonthly ?? null,
+    cetAnnual: meta.cetAnnual ?? null,
+  };
+}
+
+function financingContractFromDebt(debt: Debt): FinancingContractSnapshot {
+  return {
+    payoffBalance: debt.payoffBalance ?? debt.outstandingBalance ?? null,
+    onTimeBalance: debt.onTimeBalance ?? null,
+    installment: debt.installmentAmount ?? null,
+    totalInstallments: debt.totalInstallments ?? null,
+    paidInstallments: debt.paidInstallments ?? null,
+    system: (debt.amortizationSystem as "PRICE" | "SAC" | null) ?? null,
+    cetMonthly: debt.cetMonthly ?? null,
+    cetAnnual: debt.cetAnnual ?? null,
+  };
+}
+
+function detectManualEditedIds(
+  transactions: DiffExistingTransaction[],
+  categories: Category[],
+  rules: Array<{ merchantKey: string; categorySlug: string }>,
+): Set<string> {
+  const bySlug = new Map(categories.map((category) => [category.slug, category]));
+  const manual = new Set<string>();
+  for (const tx of transactions) {
+    try {
+      const kind = tx.type === "INCOME" ? "INCOME" : "EXPENSE";
+      const categorization = categorize({
+        description: tx.description,
+        amount: tx.amount,
+        merchantRules: rules as any,
+        categories,
+        type: kind,
+      });
+      let predicted: Category | undefined;
+      if (tx.type === "INCOME") {
+        const candidate = bySlug.get(categorization.categorySlug);
+        predicted =
+          (candidate && candidate.kind === "INCOME" ? candidate : undefined) ??
+          bySlug.get("outras-receitas") ??
+          bySlug.get("salario") ??
+          categories.find((category) => category.kind === "INCOME");
+      } else if (tx.type === "EXPENSE" || tx.type === "REFUND") {
+        const candidate = bySlug.get(categorization.categorySlug);
+        predicted =
+          (candidate && candidate.kind !== "INCOME" ? candidate : undefined) ??
+          bySlug.get("outros") ??
+          bySlug.get("compras-outros") ??
+          categories.find((category) => category.kind !== "INCOME");
+      }
+      const categoryManual = Boolean(
+        tx.categoryId && predicted && tx.categoryId !== predicted.id,
+      );
+      const merchantKey = normalizeMerchantKey(tx.description);
+      const compatibleRules = rules.filter((rule) => {
+        const ruleCategory = bySlug.get(rule.categorySlug);
+        if (!ruleCategory) return false;
+        return tx.type === "INCOME"
+          ? ruleCategory.kind === "INCOME"
+          : ruleCategory.kind !== "INCOME";
+      });
+      const inference = inferScopeWithReason({
+        type: tx.type as TransactionType,
+        description: tx.description,
+        merchant: merchantKey,
+        categorySlug: predicted?.slug ?? categorization.categorySlug,
+        paymentMethod: tx.paymentMethod,
+        merchantRules: compatibleRules as any,
+      });
+      const effectiveScope = tx.scope ?? "PERSONAL";
+      const scopeManual =
+        tx.type !== "TRANSFER" &&
+        Boolean(effectiveScope) &&
+        effectiveScope !== inference.scope;
+      const statusManual =
+        tx.reimbursementStatus === "RECEIVED" || tx.reimbursementStatus === "REJECTED";
+      if (categoryManual || scopeManual || statusManual) manual.add(tx.id);
+    } catch {
+      // Detecção de curadoria é apenas indicativa; nunca bloqueia o diff.
+    }
+  }
+  return manual;
+}
+
+/**
+ * Leituras auxiliares estritamente read-only para o preview de diff: não
+ * provisionam categorias padrão nem criam RefundPocket ausente.
+ */
+async function getCategoriesReadOnly(userId: string): Promise<Category[]> {
+  if (isDemoMode()) {
+    const state = await getDemoState();
+    return state.categories.map((category) => ({ ...category }));
+  }
+  const rows = await db().category.findMany({ where: { userId }, orderBy: { name: "asc" } });
+  return rows.map(mapCategory);
+}
+
+async function getRefundPocketBalanceReadOnly(userId: string): Promise<number> {
+  if (isDemoMode()) {
+    const state = await getDemoState();
+    return state.refundPockets.get(userId) ?? 0;
+  }
+  const pocket = await db().refundPocket.findUnique({ where: { userId } });
+  return pocket ? n(pocket.balance) : 0;
+}
+
+/**
+ * Monta o preview de diff (estritamente read-only) para o wizard/API.
+ * Re-sanitiza descrições no servidor e nunca persiste nada.
+ */
+export async function buildImportDiffPreview(
+  userId: string,
+  input: ImportDiffPreviewInput,
+): Promise<ImportDiffPreviewResult> {
+  const documentType = input.documentType ?? input.metadata?.documentType ?? null;
+  const metadata = input.metadata ?? null;
+  const documentMeta =
+    metadata && (!documentType || metadata.documentType === documentType)
+      ? metadata
+      : metadata;
+  const cardPlan = documentMeta?.creditCard
+    ? buildCardStatementPlan(documentMeta.creditCard)
+    : null;
+  const cardReferenceMonth = cardPlan?.referenceMonth ?? null;
+  const payslipMeta = documentType === "PAYSLIP" ? documentMeta?.payslip ?? null : null;
+  const payslipKind: PayslipKind = payslipMeta?.kind === "VACATION" ? "VACATION" : "MONTHLY";
+  const payslipReferenceMonth =
+    payslipMeta?.referenceMonth && /^\d{4}-\d{2}$/.test(payslipMeta.referenceMonth)
+      ? payslipMeta.referenceMonth
+      : payslipMeta?.payDate
+        ? payslipMeta.payDate.slice(0, 7)
+        : null;
+
+  const newItems: DiffNewItem[] = [];
+  for (let index = 0; index < input.rows.length; index += 1) {
+    const row = input.rows[index];
+    const sanitized = sanitizeDescription(row.description, { transactionContext: true });
+    if (!sanitized.text) continue;
+    const date = /^\d{4}-\d{2}-\d{2}$/.test(row.date) ? row.date : dateOnly(row.date);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) continue;
+    const occurredAt = new Date(`${date}T12:00:00`).toISOString();
+    const paymentMethod: PaymentMethod | null =
+      documentType === "PAYSLIP"
+        ? "PAYROLL"
+        : documentType === "CREDIT_CARD"
+          ? "CREDIT_CARD"
+          : normalizePaymentMethod(row.paymentMethod) ??
+            inferPaymentMethod({ documentType, description: sanitized.text });
+    newItems.push({
+      rowIndex: index,
+      date,
+      occurredAt,
+      description: sanitized.text,
+      amount: roundDiffMoney(row.amount),
+      type: row.type ?? "EXPENSE",
+      installmentCurrent: row.installmentCurrent ?? null,
+      installmentTotal: row.installmentTotal ?? null,
+      paymentMethod,
+      referenceMonth: cardReferenceMonth,
+      payslipCode:
+        documentType === "PAYSLIP" ? extractRubricCode(sanitized.text) : null,
+      payslipReferenceMonth,
+      payslipKind: documentType === "PAYSLIP" ? payslipKind : null,
+    });
+  }
+
+  const [categories, rules, allDebts, pocketBalance, accounts] = await Promise.all([
+    getCategoriesReadOnly(userId),
+    getMerchantRules(userId),
+    getDebts(userId),
+    getRefundPocketBalanceReadOnly(userId),
+    documentType === "BANK_STATEMENT" ? getAccounts(userId) : Promise.resolve([] as Account[]),
+  ]);
+  const targetAccountId =
+    documentType === "BANK_STATEMENT" && input.targetAccountId
+      ? input.targetAccountId
+      : null;
+  const targetAccount = targetAccountId
+    ? accounts.find((account) => account.id === targetAccountId) ?? null
+    : null;
+  const targetAccountIsNew = Boolean(input.targetAccountIsNew);
+  const payslips = documentType === "PAYSLIP" ? await getPayslips(userId, 240) : [];
+  const existingPayslip =
+    documentType === "PAYSLIP" && payslipReferenceMonth
+      ? payslips.find(
+          (payslip) =>
+            payslip.referenceMonth === payslipReferenceMonth && payslip.kind === payslipKind,
+        ) ?? null
+      : null;
+
+  const contentHash =
+    typeof input.contentHash === "string" && /^[0-9a-f]{64}$/.test(input.contentHash)
+      ? input.contentHash
+      : null;
+  const hashBatch = contentHash
+    ? await findImportBatchByContentHash(userId, {
+        documentType,
+        contentHash,
+        accountId: documentType === "BANK_STATEMENT" ? targetAccountId : null,
+        ignoreAccount: targetAccountIsNew,
+      })
+    : null;
+  const contentHashMatched = Boolean(hashBatch);
+  const latestBatchAt = await findLatestImportBatchAt(userId, documentType, {
+    accountId: documentType === "BANK_STATEMENT" ? targetAccountId : null,
+    ignoreAccount: targetAccountIsNew,
+  });
+
+  let existingTransactions: DiffExistingTransaction[] = [];
+  let existingCardStatement: CardStatementSnapshot | null = null;
+  let existingOtherMeta: Record<string, unknown> | null = null;
+
+  if (isDemoMode()) {
+    const state = await getDemoState();
+    if (documentType === "BANK_STATEMENT") {
+      const candidates = targetAccountId
+        ? state.transactions.filter((tx) => tx.accountId === targetAccountId)
+        : [];
+      existingTransactions = candidates
+        .map((tx) => toDiffExistingCandidate(tx))
+        .filter(
+          (tx) =>
+            tx.paymentMethod !== "CREDIT_CARD" && tx.paymentMethod !== "PAYROLL",
+        )
+        .sort((a, b) => a.occurredAt.localeCompare(b.occurredAt) || a.id.localeCompare(b.id));
+    } else if (documentType === "CREDIT_CARD") {
+      const statementRaw = cardReferenceMonth
+        ? state.creditCardStatements.find(
+            (statement) => statement.referenceMonth === cardReferenceMonth,
+          ) ?? null
+        : null;
+      existingCardStatement = statementRaw ? toCardStatementSnapshot(statementRaw) : null;
+      const rawCard = state.transactions.filter(
+        (tx) => normalizePaymentMethod(tx.paymentMethod) === "CREDIT_CARD",
+      );
+      const filtered = rawCard.filter((tx) => {
+        if (existingCardStatement) {
+          if (tx.statementId) return tx.statementId === existingCardStatement.id;
+          return inDateRange(
+            tx.occurredAt,
+            existingCardStatement.openingDate,
+            existingCardStatement.closingDate,
+          );
+        }
+        if (cardPlan) return inDateRange(tx.occurredAt, cardPlan.openingDate, cardPlan.closingDate);
+        if (cardReferenceMonth) return tx.occurredAt.slice(0, 7) === cardReferenceMonth;
+        return false;
+      });
+      existingTransactions = filtered
+        .map((tx) =>
+          toDiffExistingCandidate(tx, {
+            referenceMonth: existingCardStatement?.referenceMonth ?? cardReferenceMonth,
+          }),
+        )
+        .sort((a, b) => a.occurredAt.localeCompare(b.occurredAt) || a.id.localeCompare(b.id));
+    } else if (documentType === "PAYSLIP") {
+      if (existingPayslip) {
+        existingTransactions = state.transactions
+          .filter((tx) => tx.payslipId === existingPayslip.id)
+          .map((tx) =>
+            toDiffExistingCandidate(tx, {
+              referenceMonth: existingPayslip.referenceMonth,
+              payslipKind: existingPayslip.kind,
+              rubricCode: extractRubricCode(tx.description),
+            }),
+          )
+          .sort((a, b) => a.occurredAt.localeCompare(b.occurredAt) || a.id.localeCompare(b.id));
+      }
+    } else {
+      const rawLoose = state.transactions.filter((tx) => {
+        if (tx.accountId || tx.statementId || tx.payslipId) return false;
+        const method = normalizePaymentMethod(tx.paymentMethod);
+        return method !== "CREDIT_CARD" && method !== "PAYROLL";
+      });
+      existingTransactions = rawLoose
+        .map((tx) => toDiffExistingCandidate(tx))
+        .sort((a, b) => a.occurredAt.localeCompare(b.occurredAt) || a.id.localeCompare(b.id));
+      if (documentType === "OTHER_EXPENSE") {
+        const latest = state.importBatches
+          .filter((batch) => batch.userId === userId && batch.documentType === "OTHER_EXPENSE")
+          .sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0];
+        existingOtherMeta = latest
+          ? sanitizeLegacyImportMetadata(latest.metadata ?? {}) ?? {}
+          : null;
+      }
+    }
+  } else {
+    const client = db();
+    const baseOrder = [
+      { occurredAt: "asc" as const },
+      { createdAt: "asc" as const },
+      { id: "asc" as const },
+    ];
+    if (documentType === "BANK_STATEMENT") {
+      const rows = targetAccountId
+        ? await client.transaction.findMany({
+            where: { userId, accountId: targetAccountId },
+            orderBy: baseOrder,
+          })
+        : [];
+      existingTransactions = rows
+        .map((row: any) => toDiffExistingCandidate(row))
+        .filter(
+          (tx: DiffExistingTransaction) =>
+            tx.paymentMethod !== "CREDIT_CARD" && tx.paymentMethod !== "PAYROLL",
+        );
+    } else if (documentType === "CREDIT_CARD") {
+      const statementRaw = cardReferenceMonth
+        ? await client.creditCardStatement.findUnique({
+            where: {
+              userId_referenceMonth: { userId, referenceMonth: cardReferenceMonth },
+            },
+          })
+        : null;
+      existingCardStatement = statementRaw ? toCardStatementSnapshot(statementRaw) : null;
+      const rows = await client.transaction.findMany({
+        where: { userId, paymentMethod: "CREDIT_CARD" },
+        orderBy: baseOrder,
+      });
+      existingTransactions = rows
+        .filter((row: any) => {
+          if (existingCardStatement) {
+            if (row.statementId) return row.statementId === existingCardStatement.id;
+            return inDateRange(
+              iso(row.occurredAt) ?? "",
+              existingCardStatement.openingDate,
+              existingCardStatement.closingDate,
+            );
+          }
+          if (cardPlan) {
+            return inDateRange(
+              iso(row.occurredAt) ?? "",
+              cardPlan.openingDate,
+              cardPlan.closingDate,
+            );
+          }
+          if (cardReferenceMonth) {
+            return (iso(row.occurredAt) ?? "").slice(0, 7) === cardReferenceMonth;
+          }
+          return false;
+        })
+        .map((row: any) =>
+          toDiffExistingCandidate(row, {
+            referenceMonth: existingCardStatement?.referenceMonth ?? cardReferenceMonth,
+          }),
+        );
+    } else if (documentType === "PAYSLIP") {
+      if (existingPayslip) {
+        const rows = await client.transaction.findMany({
+          where: { userId, payslipId: existingPayslip.id },
+          orderBy: baseOrder,
+        });
+        existingTransactions = rows.map((row: any) =>
+          toDiffExistingCandidate(row, {
+            referenceMonth: existingPayslip.referenceMonth,
+            payslipKind: existingPayslip.kind,
+            rubricCode: extractRubricCode(row.description),
+          }),
+        );
+      }
+    } else {
+      const rows = await client.transaction.findMany({
+        where: { userId, accountId: null, statementId: null, payslipId: null },
+        orderBy: baseOrder,
+      });
+      existingTransactions = rows
+        .map((row: any) => toDiffExistingCandidate(row))
+        .filter(
+          (tx: DiffExistingTransaction) =>
+            tx.paymentMethod !== "CREDIT_CARD" && tx.paymentMethod !== "PAYROLL",
+        );
+      if (documentType === "OTHER_EXPENSE") {
+        const latest = await client.importBatch.findFirst({
+          where: { userId, documentType: "OTHER_EXPENSE" },
+          orderBy: { createdAt: "desc" },
+          select: { metadata: true },
+        });
+        existingOtherMeta = latest
+          ? sanitizeLegacyImportMetadata(latest.metadata) ?? {}
+          : null;
+      }
+    }
+  }
+
+  // Financiamento: correlação pelo externalRef (hash do contrato) com
+  // fallback apenas quando existe uma única dívida ativa do mesmo tipo.
+  let matchedFinancingDebt: Debt | null = null;
+  let financingContract:
+    | {
+        before: FinancingContractSnapshot | null;
+        after: FinancingContractSnapshot | null;
+        updatedAt?: string | null;
+      }
+    | null = null;
+  if (
+    documentType === "FINANCING_VEHICLE" ||
+    documentType === "FINANCING_REAL_ESTATE"
+  ) {
+    const financingKind: Debt["kind"] =
+      documentType === "FINANCING_REAL_ESTATE" ? "REAL_ESTATE" : "VEHICLE";
+    const activeFinancing = allDebts.filter(
+      (debt) => debt.isActive && debt.kind === financingKind,
+    );
+    const explicitUpdate = (input.contracts ?? []).find(
+      (contract) => contract.mode === "UPDATE" && contract.debtId,
+    );
+    if (explicitUpdate?.debtId) {
+      matchedFinancingDebt =
+        allDebts.find((debt) => debt.id === explicitUpdate.debtId) ?? null;
+    }
+    const afterRef = documentMeta?.financing?.externalRef ?? null;
+    if (!matchedFinancingDebt && afterRef) {
+      matchedFinancingDebt =
+        activeFinancing.find((debt) => debt.externalRef === afterRef) ?? null;
+      if (!matchedFinancingDebt && activeFinancing.length === 1) {
+        matchedFinancingDebt = activeFinancing[0];
+      }
+    }
+    if (!matchedFinancingDebt && activeFinancing.length === 1) {
+      matchedFinancingDebt = activeFinancing[0];
+    }
+    const afterContract = financingContractAfter(documentMeta?.financing);
+    const beforeContract = matchedFinancingDebt
+      ? financingContractFromDebt(matchedFinancingDebt)
+      : null;
+    if (afterContract) {
+      financingContract = {
+        before: beforeContract,
+        after: afterContract,
+        updatedAt: matchedFinancingDebt?.updatedAt ?? null,
+      };
+    }
+  }
+
+  const manualEditedIds = detectManualEditedIds(existingTransactions, categories, rules);
+  const items = correlateImportItems(newItems, {
+    documentType: documentType ?? "OTHER_EXPENSE",
+    existingTransactions,
+    accountId: targetAccountId,
+    referenceMonth: cardReferenceMonth,
+    payslip:
+      documentType === "PAYSLIP"
+        ? {
+            referenceMonth: payslipReferenceMonth,
+            kind: payslipKind,
+            existingDefinitive: Boolean(existingPayslip && !existingPayslip.isProvisional),
+            newProvisional: Boolean(payslipMeta?.isProvisional),
+          }
+        : null,
+    financingContract,
+    manualEditedIds,
+  });
+
+  const roundedPocketBalance = roundDiffMoney(pocketBalance);
+  for (const item of items) {
+    if (item.affectsRefundPocket && item.refundPocketImpact) {
+      item.refundPocketImpact = {
+        ...item.refundPocketImpact,
+        currentPocketBalance: roundedPocketBalance,
+        projectedPocketBalance: roundDiffMoney(
+          Math.max(0, roundedPocketBalance + item.refundPocketImpact.delta),
+        ),
+      };
+    }
+  }
+
+  const metadataDiff: ImportMetadataDiffEntry[] = [];
+  const pushMeta = (entry: ImportMetadataDiffEntry | null) => {
+    if (entry) metadataDiff.push(entry);
+  };
+
+  if (!contentHashMatched) {
+    if (documentType === "BANK_STATEMENT" && documentMeta?.bank && targetAccount) {
+      const hasPriorStatement = Boolean(
+        targetAccount.lastStatementDate ||
+          latestBatchAt ||
+          existingTransactions.length > 0,
+      );
+      if (hasPriorStatement) {
+        const bank = documentMeta.bank;
+        pushMeta(
+          makeMetadataDiffEntry(
+            "closingBalance",
+            targetAccount.balance,
+            typeof bank.closingBalance === "number" ? bank.closingBalance : null,
+            "money",
+          ),
+        );
+        pushMeta(
+          makeMetadataDiffEntry(
+            "openingBalance",
+            targetAccount.openingBalance ?? null,
+            typeof bank.openingBalance === "number" ? bank.openingBalance : null,
+            "money",
+          ),
+        );
+        pushMeta(
+          makeMetadataDiffEntry(
+            "overdraftLimit",
+            targetAccount.overdraftLimit ?? null,
+            typeof bank.overdraftLimit === "number" && bank.overdraftLimit > 0
+              ? bank.overdraftLimit
+              : null,
+            "money",
+          ),
+        );
+        if (typeof bank.balanceVerified === "boolean") {
+          pushMeta(
+            makeMetadataDiffEntry(
+              "balanceVerified",
+              targetAccount.lastBalanceVerified ?? null,
+              bank.balanceVerified,
+              "boolean",
+            ),
+          );
+        }
+      }
+    } else if (
+      documentType === "CREDIT_CARD" &&
+      documentMeta?.creditCard &&
+      existingCardStatement
+    ) {
+      const card = documentMeta.creditCard;
+      pushMeta(
+        makeMetadataDiffEntry(
+          "invoiceTotal",
+          existingCardStatement.totalInvoiceAmount,
+          typeof card.invoiceTotal === "number" ? card.invoiceTotal : null,
+          "money",
+        ),
+      );
+      pushMeta(
+        makeMetadataDiffEntry(
+          "chargesAmount",
+          existingCardStatement.chargesAmount,
+          typeof card.chargesAmount === "number" ? card.chargesAmount : null,
+          "money",
+        ),
+      );
+      pushMeta(
+        makeMetadataDiffEntry(
+          "totalPurchasesAmount",
+          existingCardStatement.totalPurchasesAmount,
+          typeof card.totalPurchasesAmount === "number" ? card.totalPurchasesAmount : null,
+          "money",
+        ),
+      );
+      pushMeta(
+        makeMetadataDiffEntry(
+          "futureCommitted",
+          existingCardStatement.futureInstallmentsTotal ?? null,
+          typeof card.futureCommitted === "number" ? card.futureCommitted : null,
+          "money",
+        ),
+      );
+      pushMeta(
+        makeMetadataDiffEntry(
+          "creditLimitTotal",
+          existingCardStatement.creditLimitTotal ?? null,
+          typeof card.creditLimitTotal === "number"
+            ? card.creditLimitTotal
+            : typeof card.creditLimit === "number"
+              ? card.creditLimit
+              : null,
+          "money",
+        ),
+      );
+      pushMeta(
+        makeMetadataDiffEntry(
+          "creditLimitUsed",
+          existingCardStatement.creditLimitUsed ?? null,
+          typeof card.creditLimitUsed === "number" ? card.creditLimitUsed : null,
+          "money",
+        ),
+      );
+      pushMeta(
+        makeMetadataDiffEntry(
+          "creditLimitAvailable",
+          existingCardStatement.creditLimitAvailable ?? null,
+          typeof card.creditLimitAvailable === "number" ? card.creditLimitAvailable : null,
+          "money",
+        ),
+      );
+    } else if (documentType === "PAYSLIP" && payslipMeta && existingPayslip) {
+      if (Boolean(payslipMeta.isProvisional) !== Boolean(existingPayslip.isProvisional)) {
+        pushMeta(
+          makeMetadataDiffEntry(
+            "isProvisional",
+            Boolean(existingPayslip.isProvisional),
+            Boolean(payslipMeta.isProvisional),
+            "boolean",
+          ),
+        );
+      }
+      const numericFields: Array<[keyof Payslip, string]> = [
+        ["grossTotal", "grossTotal"],
+        ["deductionsTotal", "deductionsTotal"],
+        ["netTotal", "netTotal"],
+        ["fgtsMonth", "fgtsMonth"],
+        ["fgts13", "fgts13"],
+        ["fgtsBase", "fgtsBase"],
+        ["fgts13Base", "fgts13Base"],
+        ["inssBase", "inssBase"],
+        ["irBase", "irBase"],
+        ["inssTotal", "inssTotal"],
+        ["irrfTotal", "irrfTotal"],
+        ["consignadoTotal", "consignadoTotal"],
+      ];
+      for (const [recordKey, metaKey] of numericFields) {
+        const after = (payslipMeta as unknown as Record<string, unknown>)[metaKey];
+        const before = existingPayslip[recordKey] as number | null | undefined;
+        if (typeof after === "number") {
+          pushMeta(makeMetadataDiffEntry(metaKey, before ?? null, after, "money"));
+        }
+      }
+    } else if (
+      (documentType === "FINANCING_VEHICLE" ||
+        documentType === "FINANCING_REAL_ESTATE") &&
+      matchedFinancingDebt &&
+      financingContract?.after
+    ) {
+      const before = financingContract.before;
+      const after = financingContract.after;
+      pushMeta(makeMetadataDiffEntry("payoffBalance", before?.payoffBalance ?? null, after.payoffBalance, "money"));
+      pushMeta(makeMetadataDiffEntry("onTimeBalance", before?.onTimeBalance ?? null, after.onTimeBalance, "money"));
+      pushMeta(makeMetadataDiffEntry("installment", before?.installment ?? null, after.installment, "money"));
+      pushMeta(makeMetadataDiffEntry("totalInstallments", before?.totalInstallments ?? null, after.totalInstallments, "number"));
+      pushMeta(makeMetadataDiffEntry("paidInstallments", before?.paidInstallments ?? null, after.paidInstallments, "number"));
+      pushMeta(makeMetadataDiffEntry("system", before?.system ?? null, after.system, "text"));
+      pushMeta(makeMetadataDiffEntry("cetMonthly", before?.cetMonthly ?? null, after.cetMonthly, "rate"));
+      pushMeta(makeMetadataDiffEntry("cetAnnual", before?.cetAnnual ?? null, after.cetAnnual, "rate"));
+    } else if (documentType === "OTHER_EXPENSE" && documentMeta?.other && existingOtherMeta) {
+      const previous = (existingOtherMeta.other ?? null) as Record<string, unknown> | null;
+      if (previous) {
+        pushMeta(
+          makeMetadataDiffEntry(
+            "total",
+            typeof previous.total === "number" ? previous.total : null,
+            typeof documentMeta.other.total === "number" ? documentMeta.other.total : null,
+            "money",
+          ),
+        );
+        pushMeta(
+          makeMetadataDiffEntry(
+            "boletos",
+            typeof previous.boletos === "number" ? previous.boletos : null,
+            typeof documentMeta.other.boletos === "number" ? documentMeta.other.boletos : null,
+            "money",
+          ),
+        );
+        pushMeta(
+          makeMetadataDiffEntry(
+            "receipts",
+            typeof previous.receipts === "number" ? previous.receipts : null,
+            typeof documentMeta.other.receipts === "number" ? documentMeta.other.receipts : null,
+            "money",
+          ),
+        );
+      }
+    }
+  }
+
+  const resolved = resolveImportDocumentStatus({
+    contentHashMatched,
+    items,
+    metadataDiffCount: metadataDiff.length,
+  });
+  const previousImportAt =
+    resolved.documentStatus === "NEW_DOCUMENT"
+      ? null
+      : hashBatch?.createdAt ?? latestBatchAt ?? null;
+
+  return {
+    documentStatus: resolved.documentStatus,
+    previousImportAt,
+    documentAlreadyImported: resolved.documentAlreadyImported,
+    metadataDiff,
+    hasMetadataDiff: metadataDiff.length > 0,
+    counts: resolved.counts,
+    items,
+    allUnchangedNoMetadata: resolved.allUnchangedNoMetadata,
+    targetAccount: targetAccount
+      ? { id: targetAccount.id, displayAlias: targetAccount.displayAlias ?? "Conta 01" }
+      : null,
+    targetAccountIsNew,
+  };
+}
+
+export type ReplaceImportedTransactionResult =
+  | {
+      ok: true;
+      transaction: Transaction;
+      pocketAdjusted: boolean;
+      pocketDelta: number;
+      pocketBalance: number | null;
+    }
+  | {
+      ok: false;
+      code:
+        | "NOT_FOUND"
+        | "EXPECTED_UPDATED_AT_MISMATCH"
+        | "CONFIRM_REVERSE_POCKET_REQUIRED";
+      expectedUpdatedAt?: string | null;
+      refundPocketImpact?: {
+        previousAmount: number;
+        newAmount: number;
+        delta: number;
+        currentPocketBalance?: number | null;
+        projectedPocketBalance?: number | null;
+      };
+    };
+
+export type ReplaceImportedTransactionInput = {
+  transactionId: string;
+  expectedUpdatedAt?: string | null;
+  occurredAt: string;
+  amount: number;
+  description: string;
+  type: TransactionType;
+  installmentCurrent: number | null;
+  installmentTotal: number | null;
+  paymentMethod: PaymentMethod | null;
+  cleanFingerprint: string;
+  overwriteManualFields?: boolean;
+  curation?: {
+    categoryId?: string | null;
+    merchant?: string | null;
+    scope?: TransactionScope;
+    isReimbursable?: boolean;
+  } | null;
+  confirmReversePocket?: boolean;
+};
+
+function sameVersionTimestamp(expected?: string | null, current?: string | null): boolean {
+  if (!expected) return true;
+  if (!current) return false;
+  const expectedMs = Date.parse(expected);
+  const currentMs = Date.parse(current);
+  if (Number.isFinite(expectedMs) && Number.isFinite(currentMs)) {
+    return expectedMs === currentMs;
+  }
+  return expected === current;
+}
+
+/**
+ * Substitui um lançamento existente pelos campos de origem do documento:
+ * - atualiza por padrão apenas occurredAt, amount, description, cleanFingerprint,
+ *   parcelas e paymentMethod; categoria/escopo/reembolso/conciliação ficam
+ *   preservados (salvo `overwriteManualFields`);
+ * - optimistic locking por `expectedUpdatedAt` dentro de transação com
+ *   `SELECT ... FOR UPDATE`;
+ * - se o valor de despesa PROFESSIONAL RECEIVED mudar, exige
+ *   `confirmReversePocket` e ajusta o RefundPocket atomicamente.
+ */
+export async function replaceImportedTransaction(
+  userId: string,
+  input: ReplaceImportedTransactionInput,
+): Promise<ReplaceImportedTransactionResult> {
+  const newAmount = roundDiffMoney(input.amount);
+  const nextOccurredAt = new Date(input.occurredAt);
+  const normalizedMethod = normalizePaymentMethod(input.paymentMethod);
+
+  if (isDemoMode()) {
+    const state = await getDemoState();
+    const tx = state.transactions.find((item) => item.id === input.transactionId);
+    if (!tx) return { ok: false, code: "NOT_FOUND" };
+    const currentUpdatedAt = tx.updatedAt ?? tx.createdAt;
+    if (!sameVersionTimestamp(input.expectedUpdatedAt, currentUpdatedAt)) {
+      return { ok: false, code: "EXPECTED_UPDATED_AT_MISMATCH", expectedUpdatedAt: currentUpdatedAt };
+    }
+    const effectiveScope = effectiveTransactionScope(tx);
+    const receivedProfessional =
+      tx.type === "EXPENSE" &&
+      effectiveScope === "PROFESSIONAL" &&
+      tx.reimbursementStatus === "RECEIVED";
+    const previousAmount = roundDiffMoney(tx.amount);
+    const amountChanged = roundDiffMoney(previousAmount) !== newAmount;
+    const pocketBalanceBefore = roundDiffMoney(state.refundPockets.get(userId) ?? 0);
+    if (receivedProfessional && amountChanged && !input.confirmReversePocket) {
+      const delta = roundDiffMoney(newAmount - previousAmount);
+      return {
+        ok: false,
+        code: "CONFIRM_REVERSE_POCKET_REQUIRED",
+        refundPocketImpact: {
+          previousAmount,
+          newAmount,
+          delta,
+          currentPocketBalance: pocketBalanceBefore,
+          projectedPocketBalance: roundDiffMoney(Math.max(0, pocketBalanceBefore + delta)),
+        },
+      };
+    }
+    const reconciliationLinked =
+      tx.type === "TRANSFER" ||
+      Boolean(tx.statementId || tx.payslipId || tx.transferGroupId);
+    tx.description = input.description;
+    tx.amount = newAmount;
+    tx.occurredAt = nextOccurredAt.toISOString();
+    tx.installmentCurrent = input.installmentCurrent ?? null;
+    tx.installmentTotal = input.installmentTotal ?? null;
+    tx.paymentMethod = normalizedMethod;
+    tx.cleanFingerprint = input.cleanFingerprint;
+    if (input.overwriteManualFields && input.curation) {
+      if (input.curation.categoryId !== undefined) {
+        tx.categoryId = input.curation.categoryId;
+        tx.category = state.categories.find((category) => category.id === input.curation!.categoryId) ?? null;
+      }
+      if (input.curation.merchant !== undefined) tx.merchant = input.curation.merchant;
+      if (!receivedProfessional && input.curation.scope) {
+        tx.scope = input.curation.scope;
+        tx.isReimbursable = Boolean(input.curation.isReimbursable);
+      }
+      if (!reconciliationLinked) tx.type = input.type;
+    }
+    tx.updatedAt = nextUpdatedAt(currentUpdatedAt);
+    let pocketAdjusted = false;
+    let pocketDelta = 0;
+    let pocketBalance: number | null = pocketBalanceBefore;
+    if (receivedProfessional && amountChanged) {
+      pocketDelta = roundDiffMoney(newAmount - previousAmount);
+      pocketBalance = demoAdjustRefundPocket(state, userId, pocketDelta);
+      pocketAdjusted = true;
+    }
+    return {
+      ok: true,
+      transaction: { ...tx, scope: effectiveTransactionScope(tx) },
+      pocketAdjusted,
+      pocketDelta,
+      pocketBalance,
+    };
+  }
+
+  const client = db();
+  return client.$transaction(async (tx: any) => {
+    await tx.$queryRaw`SELECT "id" FROM "Transaction" WHERE "id" = ${input.transactionId} AND "userId" = ${userId} FOR UPDATE`;
+    const currentRow = await tx.transaction.findFirst({
+      where: { id: input.transactionId, userId },
+      include: { category: true },
+    });
+    if (!currentRow) return { ok: false as const, code: "NOT_FOUND" as const };
+    const existing = mapTransaction(currentRow);
+    const currentUpdatedAt = iso(currentRow.updatedAt) ?? existing.updatedAt ?? null;
+    if (!sameVersionTimestamp(input.expectedUpdatedAt, currentUpdatedAt)) {
+      return {
+        ok: false as const,
+        code: "EXPECTED_UPDATED_AT_MISMATCH" as const,
+        expectedUpdatedAt: currentUpdatedAt,
+      };
+    }
+    const effectiveScope = effectiveTransactionScope(existing);
+    const receivedProfessional =
+      existing.type === "EXPENSE" &&
+      effectiveScope === "PROFESSIONAL" &&
+      existing.reimbursementStatus === "RECEIVED";
+    const previousAmount = roundDiffMoney(existing.amount);
+    const amountChanged = previousAmount !== newAmount;
+    const pocket = await tx.refundPocket.findUnique({ where: { userId } });
+    const pocketBalanceBefore = pocket ? roundDiffMoney(n(pocket.balance)) : 0;
+    if (receivedProfessional && amountChanged && !input.confirmReversePocket) {
+      const delta = roundDiffMoney(newAmount - previousAmount);
+      return {
+        ok: false as const,
+        code: "CONFIRM_REVERSE_POCKET_REQUIRED" as const,
+        refundPocketImpact: {
+          previousAmount,
+          newAmount,
+          delta,
+          currentPocketBalance: pocketBalanceBefore,
+          projectedPocketBalance: roundDiffMoney(Math.max(0, pocketBalanceBefore + delta)),
+        },
+      };
+    }
+    const reconciliationLinked =
+      existing.type === "TRANSFER" ||
+      Boolean(existing.statementId || existing.payslipId || existing.transferGroupId);
+    const data: any = {
+      description: input.description,
+      amount: newAmount,
+      occurredAt: nextOccurredAt,
+      installmentCurrent: input.installmentCurrent ?? null,
+      installmentTotal: input.installmentTotal ?? null,
+      paymentMethod: normalizedMethod as any,
+      cleanFingerprint: input.cleanFingerprint,
+      updatedAt: new Date(nextUpdatedAt(currentUpdatedAt)),
+    };
+    if (input.overwriteManualFields && input.curation) {
+      if (input.curation.categoryId !== undefined) data.categoryId = input.curation.categoryId;
+      if (input.curation.merchant !== undefined) data.merchant = input.curation.merchant;
+      if (!receivedProfessional && input.curation.scope) {
+        data.scope = input.curation.scope as any;
+        data.isReimbursable = Boolean(input.curation.isReimbursable);
+      }
+      if (!reconciliationLinked) data.type = input.type as any;
+    }
+    let pocketAdjusted = false;
+    let pocketDelta = 0;
+    let pocketBalance: number | null = pocketBalanceBefore;
+    if (receivedProfessional && amountChanged) {
+      await tx.$queryRaw`SELECT "id" FROM "RefundPocket" WHERE "userId" = ${userId} FOR UPDATE`;
+      pocketDelta = roundDiffMoney(newAmount - previousAmount);
+      pocketBalance = await adjustRefundPocketInTx(tx, userId, pocketDelta);
+      pocketAdjusted = true;
+    }
+    const updated = await tx.transaction.update({
+      where: { id: existing.id },
+      data,
+      include: { category: true },
+    });
+    return {
+      ok: true as const,
+      transaction: mapTransaction(updated),
+      pocketAdjusted,
+      pocketDelta,
+      pocketBalance,
+    };
   });
 }
 

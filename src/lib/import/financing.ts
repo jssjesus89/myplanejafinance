@@ -1,3 +1,4 @@
+import { extractFinancingContractRef } from "@/lib/import/contract-ref";
 import {
   extractFirstDate,
   extractLabeledInteger,
@@ -120,6 +121,7 @@ export function parseFinancing(
     payoffBalance,
     onTimeBalance,
     savings,
+    externalRef: extractFinancingContractRef(text),
   };
 
   const documentMetadata: DocumentMetadata = {

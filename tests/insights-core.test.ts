@@ -757,7 +757,9 @@ describe("endpoints de insights — auth, anti-IDOR, CSRF, cache e auditoria", (
       anonymizedIndex: true,
     });
     expect(log?.ipHash).toBeTruthy();
-    const serialized = JSON.stringify(log);
+    // `id` é um UUID aleatório (pode conter dígitos por acaso); os demais
+    // campos são estáveis e não podem carregar PII/valores do dataset.
+    const serialized = JSON.stringify({ ...log, id: undefined });
     expect(serialized).not.toContain("9876");
     expect(serialized).not.toContain("http://evil");
     expect(serialized).not.toContain("123.456.789-00");

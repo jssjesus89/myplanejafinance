@@ -54,8 +54,22 @@ import { countPayslipPII } from "@/lib/import/payslip";
 import { inferPaymentMethod, normalizePaymentMethod } from "@/lib/finance/payment-method";
 import { summarizePayslipItems } from "@/lib/finance/payslip";
 import { buildStatementAccountMatchKey } from "@/lib/import/account-token";
+import { computeFileContentHash } from "@/lib/import/content-hash";
 import { parserLayerFromStatementInfo } from "@/lib/import/metadata";
 import { nextAccountAlias } from "@/lib/accounts/alias";
+import {
+  defaultResolutionForDiffItem,
+  isProvisionalPayslipUpgrade,
+} from "@/lib/import/diff-resolution";
+import type {
+  ImportDiffItem,
+  ImportDocumentStatus,
+  ImportResolutionAction,
+} from "@/lib/import/diff";
+import {
+  ImportDiffReviewPanel,
+  type ImportDiffPreviewResponse,
+} from "./import-diff-review-panel";
 import type { PublicAccountDto } from "@/lib/accounts/consolidated";
 import type {
   BankStatementParseInfo,
@@ -129,6 +143,14 @@ type ImportResult = {
   accountId?: string | null;
   accountDisplayAlias?: string | null;
   crossAccountPairs?: number;
+  documentStatus?: ImportDocumentStatus;
+  documentAlreadyImported?: boolean;
+  previousImportAt?: string | null;
+  skippedIdenticalCount?: number;
+  replacedCount?: number;
+  keptCount?: number;
+  createdCount?: number;
+  replacedMetadata?: boolean;
   payslip?: {
     id: string | null;
     replacedProvisional: boolean;
@@ -347,6 +369,16 @@ export function ImportWizard({
   >("idle");
   const [scopeRuleSaveError, setScopeRuleSaveError] = React.useState<string | null>(null);
   const [linkableOpportunity, setLinkableOpportunity] = React.useState(false);
+  const [contentHash, setContentHash] = React.useState<string | null>(null);
+  const [diffPreview, setDiffPreview] = React.useState<ImportDiffPreviewResponse | null>(null);
+  const [diffLoading, setDiffLoading] = React.useState(false);
+  const [diffError, setDiffError] = React.useState<string | null>(null);
+  const [diffReloadNonce, setDiffReloadNonce] = React.useState(0);
+  const [diffActions, setDiffActions] = React.useState<
+    Record<number, ImportResolutionAction>
+  >({});
+  const [replaceDocumentMetadata, setReplaceDocumentMetadata] = React.useState(true);
+  const [confirmReversePocket, setConfirmReversePocket] = React.useState(false);
 
   const refreshAccounts = React.useCallback(async (): Promise<PublicAccountDto[]> => {
     const list = await fetchAccountsList();
@@ -363,6 +395,174 @@ export function ImportWizard({
       active = false;
     };
   }, []);
+
+  const tRef = React.useRef(t);
+  tRef.current = t;
+
+  const parserLayerForPayload = React.useMemo<StatementParserLayer | undefined>(() => {
+    if (!(documentType === "BANK_STATEMENT" && statementInfo)) return undefined;
+    return smartParseAssist === "used"
+      ? "SMART_PARSE"
+      : parserLayerFromStatementInfo({
+          layer: statementInfo.layer,
+          manual: statementInfo.adapterId === "manual-mapping",
+        });
+  }, [documentType, statementInfo, smartParseAssist]);
+
+  // Payload base (sanitizado) compartilhado pelo preview-diff e pelo POST final.
+  const importBasePayload = React.useMemo(() => {
+    const existingAccountId = accountSelection.startsWith("existing:")
+      ? accountSelection.slice("existing:".length)
+      : null;
+    const isNewSelection = accountSelection === "new";
+    const payload: Record<string, unknown> = {
+      source,
+      documentType,
+      metadata: metadata
+        ? metadataPayload(metadata, {
+            accountId: existingAccountId,
+            parserLayer: parserLayerForPayload,
+          })
+        : undefined,
+      rows: rows.map((row) => {
+        const scope = row.type === "TRANSFER" ? "PERSONAL" : rowScope(row);
+        return {
+          date: row.date,
+          description: row.description,
+          amount: row.amount,
+          type: row.type ?? "EXPENSE",
+          installmentCurrent: row.installmentCurrent ?? null,
+          installmentTotal: row.installmentTotal ?? null,
+          categorySlug: row.categorySlug,
+          scope,
+          isReimbursable: row.type === "EXPENSE" && scope === "PROFESSIONAL",
+          paymentMethod: row.paymentMethod ?? undefined,
+          reconciliationKind: row.reconciliationKind ?? null,
+          source,
+        };
+      }),
+    };
+    if (contentHash) payload.contentHash = contentHash;
+    if (documentType === "BANK_STATEMENT" && statementInfo) {
+      if (isNewSelection) {
+        payload.targetAccount = { mode: "NEW" };
+      } else if (existingAccountId) {
+        payload.targetAccount = { mode: "EXISTING", accountId: existingAccountId };
+      }
+      if (accountMatchKey) payload.accountMatchKey = accountMatchKey;
+    }
+    const financing = metadata?.financing;
+    if (contract.mode !== "NONE" && financing) {
+      payload.contracts = [
+        {
+          mode: contract.mode,
+          debtId: contract.mode === "UPDATE" ? contract.debtId : undefined,
+          name: contract.name.trim(),
+          kind: contract.kind,
+          outstandingBalance: financing.payoffBalance ?? financing.installment ?? 0,
+          payoffBalance: financing.payoffBalance,
+          onTimeBalance: financing.onTimeBalance,
+          installmentAmount: financing.installment,
+          monthlyRate: financing.cetMonthly ?? financing.monthlyRate ?? 0,
+          totalInstallments: financing.totalInstallments,
+          paidInstallments: financing.paidInstallments ?? 0,
+          amortizationSystem: financing.system,
+          cetMonthly: financing.cetMonthly,
+          cetAnnual: financing.cetAnnual,
+          externalRef: financing.externalRef ?? null,
+        },
+      ];
+    }
+    return payload;
+  }, [
+    source,
+    documentType,
+    metadata,
+    rows,
+    contentHash,
+    accountSelection,
+    statementInfo,
+    accountMatchKey,
+    parserLayerForPayload,
+    contract,
+  ]);
+
+  const previewPayloadRef = React.useRef(importBasePayload);
+  previewPayloadRef.current = importBasePayload;
+
+  // Só os campos de origem disparam nova comparação; edições de curadoria
+  // (categoria/escopo da pré-visualização) não refazem a chamada read-only.
+  const previewRequestKey = React.useMemo(
+    () =>
+      JSON.stringify({
+        documentType,
+        source,
+        contentHash,
+        metadata: importBasePayload.metadata ?? null,
+        targetAccount: importBasePayload.targetAccount ?? null,
+        accountMatchKey: importBasePayload.accountMatchKey ?? null,
+        contracts: importBasePayload.contracts ?? null,
+        rows: rows.map((row) => ({
+          date: row.date,
+          description: row.description,
+          amount: row.amount,
+          type: row.type ?? "EXPENSE",
+          installmentCurrent: row.installmentCurrent ?? null,
+          installmentTotal: row.installmentTotal ?? null,
+          paymentMethod: row.paymentMethod ?? null,
+          reconciliationKind: row.reconciliationKind ?? null,
+        })),
+      }),
+    [documentType, source, contentHash, importBasePayload, rows],
+  );
+
+  React.useEffect(() => {
+    const needsAccount =
+      documentType === "BANK_STATEMENT" && Boolean(statementInfo) && !accountSelection;
+    if (parsing || !metadata || rows.length === 0 || !contentHash || needsAccount) {
+      setDiffPreview(null);
+      setDiffLoading(false);
+      setDiffError(null);
+      return;
+    }
+    let cancelled = false;
+    setDiffLoading(true);
+    setDiffError(null);
+    setDiffActions({});
+    setReplaceDocumentMetadata(true);
+    setConfirmReversePocket(false);
+    void postJson<ImportDiffPreviewResponse>(
+      "/api/import/preview-diff",
+      previewPayloadRef.current,
+    )
+      .then((data) => {
+        if (cancelled) return;
+        setDiffPreview(data);
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        setDiffPreview(null);
+        setDiffError(
+          err instanceof ApiError ? err.message : tRef.current("import.diff.error"),
+        );
+      })
+      .finally(() => {
+        if (!cancelled) setDiffLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    previewRequestKey,
+    diffReloadNonce,
+    parsing,
+    metadata,
+    rows.length,
+    contentHash,
+    documentType,
+    statementInfo,
+    accountSelection,
+  ]);
 
   const reset = () => {
     setFileInfo(null);
@@ -397,6 +597,13 @@ export function ImportWizard({
     setScopeRuleSaveState("idle");
     setScopeRuleSaveError(null);
     setLinkableOpportunity(false);
+    setContentHash(null);
+    setDiffPreview(null);
+    setDiffLoading(false);
+    setDiffError(null);
+    setDiffActions({});
+    setReplaceDocumentMetadata(true);
+    setConfirmReversePocket(false);
     if (inputRef.current) inputRef.current.value = "";
   };
 
@@ -421,16 +628,28 @@ export function ImportWizard({
     setStatementInfo(null);
     setManualTable(null);
     setManualMappingDraft(null);
+    setRows([]);
+    setFutureRows([]);
+    setMetadata(null);
     setAccountSelection("");
     setAccountMatchKey(null);
     setAccountResolveState("idle");
     setSmartParseAssist("idle");
+    setContentHash(null);
+    setDiffPreview(null);
+    setDiffLoading(false);
+    setDiffError(null);
+    setDiffActions({});
+    setReplaceDocumentMetadata(true);
+    setConfirmReversePocket(false);
     setParsing(true);
     setFileInfo({ name: file.name, size: file.size });
     setPendingFile(file);
     setOcrProgress(null);
 
     try {
+      const localContentHash = await computeFileContentHash(file);
+      setContentHash(localContentHash);
       const parsed = await parseDocument(file, documentType, {
         selectedSheets: sheetSelection,
         ocrPageLimit,
@@ -499,7 +718,6 @@ export function ImportWizard({
 
       const holderName = detectHolderName(parsed.text ?? "");
       const redactionResults: Array<ReturnType<typeof sanitizeDescription>> = [];
-      const seen = new Set<string>();
       const sanitizedRows: SanitizedRow[] = [];
       let rowsWithPii = 0;
 
@@ -513,10 +731,6 @@ export function ImportWizard({
           redactionResults.push(redaction);
           if (redaction.hadPII) rowsWithPii += 1;
           if (!redaction.text) continue;
-
-          const key = `${raw.date}|${raw.amount.toFixed(2)}|${redaction.text.toLowerCase()}`;
-          if (seen.has(key)) continue;
-          seen.add(key);
 
           const isPayslipDoc = documentType === "PAYSLIP";
           const installment = extractInstallment(raw.description);
@@ -922,75 +1136,48 @@ export function ImportWizard({
       return;
     }
 
-    const parserLayerForPayload: StatementParserLayer | undefined =
-      documentType === "BANK_STATEMENT" && statementInfo
-        ? smartParseAssist === "used"
-          ? "SMART_PARSE"
-          : parserLayerFromStatementInfo({
-              layer: statementInfo.layer,
-              manual: statementInfo.adapterId === "manual-mapping",
-            })
-        : undefined;
+    const submitUpgrade = isProvisionalPayslipUpgrade(diffPreview?.metadataDiff ?? []);
+    const actionForItem = (item: ImportDiffItem): ImportResolutionAction =>
+      diffActions[item.rowIndex] ??
+      defaultResolutionForDiffItem(item, { provisionalUpgrade: submitUpgrade });
+    const pendingDiffResolutions = (diffPreview?.items ?? [])
+      .filter((item) => item.status === "DIFF_FOUND")
+      .map((item) => {
+        const action = actionForItem(item);
+        return {
+          rowIndex: item.rowIndex,
+          action,
+          ...(action === "REPLACE"
+            ? {
+                ...(item.existingTransactionId
+                  ? { existingTransactionId: item.existingTransactionId }
+                  : {}),
+                ...(item.expectedUpdatedAt
+                  ? { expectedUpdatedAt: item.expectedUpdatedAt }
+                  : {}),
+              }
+            : {}),
+        };
+      });
+    const pocketReplacePending = (diffPreview?.items ?? []).some(
+      (item) =>
+        item.status === "DIFF_FOUND" &&
+        item.affectsRefundPocket &&
+        actionForItem(item) === "REPLACE",
+    );
+    if (pocketReplacePending && !confirmReversePocket) {
+      setError(t("import.diff.pocket.required"));
+      setSending(false);
+      return;
+    }
 
     // Payload mínimo: nenhum nome de arquivo, CPF, conta, cartão, banco ou texto bruto.
     const payload: Record<string, unknown> = {
-      source,
-      documentType,
-      metadata: metadata
-        ? metadataPayload(metadata, {
-            accountId: existingAccountId,
-            parserLayer: parserLayerForPayload,
-          })
-        : undefined,
-      rows: rows.map((row) => {
-        const scope = row.type === "TRANSFER" ? "PERSONAL" : rowScope(row);
-        return {
-          date: row.date,
-          description: row.description,
-          amount: row.amount,
-          type: row.type ?? "EXPENSE",
-          installmentCurrent: row.installmentCurrent ?? null,
-          installmentTotal: row.installmentTotal ?? null,
-          categorySlug: row.categorySlug,
-          scope,
-          isReimbursable: row.type === "EXPENSE" && scope === "PROFESSIONAL",
-          paymentMethod: row.paymentMethod ?? undefined,
-          reconciliationKind: row.reconciliationKind ?? null,
-          source,
-        };
-      }),
+      ...importBasePayload,
+      replaceDocumentMetadata,
     };
-
-    if (documentType === "BANK_STATEMENT" && statementInfo) {
-      if (isNewAccountSelection) {
-        payload.targetAccount = { mode: "NEW" };
-      } else if (existingAccountId) {
-        payload.targetAccount = { mode: "EXISTING", accountId: existingAccountId };
-      }
-      // Token efêmero: usado só no HMAC do servidor e descartado; nunca persistido.
-      if (accountMatchKey) payload.accountMatchKey = accountMatchKey;
-    }
-
-    if (contract.mode !== "NONE" && financing) {
-      payload.contracts = [
-        {
-          mode: contract.mode,
-          debtId: contract.mode === "UPDATE" ? contract.debtId : undefined,
-          name: contract.name.trim(),
-          kind: contract.kind,
-          outstandingBalance: financing.payoffBalance ?? financing.installment ?? 0,
-          payoffBalance: financing.payoffBalance,
-          onTimeBalance: financing.onTimeBalance,
-          installmentAmount: financing.installment,
-          monthlyRate: financing.cetMonthly ?? financing.monthlyRate ?? 0,
-          totalInstallments: financing.totalInstallments,
-          paidInstallments: financing.paidInstallments ?? 0,
-          amortizationSystem: financing.system,
-          cetMonthly: financing.cetMonthly,
-          cetAnnual: financing.cetAnnual,
-        },
-      ];
-    }
+    if (pendingDiffResolutions.length > 0) payload.resolutions = pendingDiffResolutions;
+    if (pocketReplacePending && confirmReversePocket) payload.confirmReversePocket = true;
 
     // Atalho pós-importação: créditos INCOME PROFISSIONAL não PAYROLL +
     // despesas PROFISSIONAL (criadas como PENDING) => vincular em view=work.
@@ -1017,6 +1204,13 @@ export function ImportWizard({
       setAccountSelection("");
       setAccountMatchKey(null);
       setAccountResolveState("idle");
+      setContentHash(null);
+      setDiffPreview(null);
+      setDiffLoading(false);
+      setDiffError(null);
+      setDiffActions({});
+      setReplaceDocumentMetadata(true);
+      setConfirmReversePocket(false);
       setScopeEditNotice(null);
       setCategoryEditNotice(null);
       void refreshAccounts();
@@ -1026,6 +1220,9 @@ export function ImportWizard({
       router.refresh();
     } catch (err) {
       setError(err instanceof ApiError ? err.message : t("import.errImport"));
+      if (err instanceof ApiError && err.code === "IMPORT_CONFLICT") {
+        setDiffReloadNonce((value) => value + 1);
+      }
     } finally {
       setSending(false);
     }
@@ -1097,6 +1294,48 @@ export function ImportWizard({
         normalizeMerchantKey(item.description) === scopeEditNotice.merchantKey,
     ).length;
   }, [rows, scopeEditNotice]);
+
+  const provisionalUpgrade = isProvisionalPayslipUpgrade(diffPreview?.metadataDiff ?? []);
+  const resolveDiffAction = (item: ImportDiffItem): ImportResolutionAction =>
+    diffActions[item.rowIndex] ??
+    defaultResolutionForDiffItem(item, { provisionalUpgrade });
+  const diffConflictItems = (diffPreview?.items ?? []).filter(
+    (item) => item.status === "DIFF_FOUND",
+  );
+  const pocketReplaceItems = diffConflictItems.filter(
+    (item) => item.affectsRefundPocket && resolveDiffAction(item) === "REPLACE",
+  );
+  const pocketConfirmationNeeded = pocketReplaceItems.length > 0;
+  const duplicateBlocked = Boolean(diffPreview?.allUnchangedNoMetadata);
+  const submitDisabled =
+    sending ||
+    accountChoiceMissing ||
+    diffLoading ||
+    !diffPreview ||
+    Boolean(diffError) ||
+    duplicateBlocked ||
+    (pocketConfirmationNeeded && !confirmReversePocket);
+
+  const handleDiffAction = (rowIndex: number, action: ImportResolutionAction) => {
+    setDiffActions((current) => ({ ...current, [rowIndex]: action }));
+    setConfirmReversePocket(false);
+  };
+
+  const handleKeepAllDiffs = () => {
+    const next: Record<number, ImportResolutionAction> = {};
+    for (const item of diffConflictItems) next[item.rowIndex] = "KEEP_EXISTING";
+    setDiffActions(next);
+    setConfirmReversePocket(false);
+  };
+
+  const handleReplaceAllDiffs = () => {
+    const next: Record<number, ImportResolutionAction> = {};
+    for (const item of diffConflictItems) {
+      if (!item.provisionalBlocked) next[item.rowIndex] = "REPLACE";
+    }
+    setDiffActions(next);
+    setConfirmReversePocket(false);
+  };
 
   return (
     <div className="space-y-6">
@@ -1830,6 +2069,21 @@ export function ImportWizard({
 
       {rows.length > 0 ? (
         <>
+          <ImportDiffReviewPanel
+            preview={diffPreview}
+            loading={diffLoading}
+            error={diffError}
+            actions={diffActions}
+            onAction={handleDiffAction}
+            onKeepAll={handleKeepAllDiffs}
+            onReplaceAll={handleReplaceAllDiffs}
+            replaceMetadata={replaceDocumentMetadata}
+            onReplaceMetadataChange={setReplaceDocumentMetadata}
+            confirmPocket={confirmReversePocket}
+            onConfirmPocketChange={setConfirmReversePocket}
+            duplicateBlocked={duplicateBlocked}
+            onRetry={() => setDiffReloadNonce((value) => value + 1)}
+          />
           <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
             <Card className="p-4">
               <p className="text-[10px] uppercase tracking-wider text-muted-foreground">{t("import.sanitizedRows")}</p>
@@ -2413,11 +2667,15 @@ export function ImportWizard({
                 <Button
                   size="lg"
                   onClick={submit}
-                  disabled={sending || accountChoiceMissing}
+                  disabled={submitDisabled}
                   data-testid="import-submit"
                 >
                   {sending ? <Loader2 className="size-4 animate-spin" /> : <ShieldCheck className="size-4" />}
-                  {sending ? t("import.sendingClean") : t("import.preview.send", { count: rows.length })}
+                  {sending
+                    ? t("import.sendingClean")
+                    : duplicateBlocked
+                      ? t("import.diff.noChangesToSend")
+                      : t("import.preview.send", { count: rows.length })}
                 </Button>
               </div>
             </CardContent>

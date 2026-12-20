@@ -253,6 +253,11 @@ export const importMetadataSchema = z
         payoffBalance: metric,
         onTimeBalance: metric,
         savings: metric,
+        externalRef: z
+          .string()
+          .regex(/^c[0-9a-f]{16}$/, "Referência de contrato inválida.")
+          .nullable()
+          .optional(),
       })
       .strict()
       .optional(),
@@ -469,6 +474,11 @@ export const importContractSchema = z
     amortizationSystem: z.enum(["PRICE", "SAC"]).nullable().optional(),
     cetMonthly: z.coerce.number().min(0).max(1).nullable().optional(),
     cetAnnual: z.coerce.number().min(0).max(10).nullable().optional(),
+    externalRef: z
+      .string()
+      .regex(/^c[0-9a-f]{16}$/, "Referência de contrato inválida.")
+      .nullable()
+      .optional(),
   })
   .strict()
   .superRefine((data, ctx) => {
@@ -527,26 +537,66 @@ export const accountUpdateSchema = z
     { message: "Informe displayAlias, sortOrder ou isActive." },
   );
 
+/** Ação por linha conflitante no diff (default seguro: KEEP_EXISTING). */
+export const importResolutionActionSchema = z.enum([
+  "KEEP_EXISTING",
+  "REPLACE",
+  "CREATE_NEW",
+]);
+
+export const importResolutionSchema = z
+  .object({
+    rowIndex: z.coerce.number().int().min(0).max(MAX_IMPORT_ROWS - 1),
+    action: importResolutionActionSchema,
+    existingTransactionId: z.string().trim().min(1).max(64).optional(),
+    /** Token de versão devolvido pelo preview (optimistic locking anti-TOCTOU). */
+    expectedUpdatedAt: z.string().trim().min(1).max(64).optional(),
+    overwriteManualFields: z.boolean().optional(),
+  })
+  .strict();
+
+const contentHashSchema = z
+  .string()
+  .regex(/^[0-9a-f]{64}$/, "Hash de documento inválido.")
+  .optional();
+
+const importBatchBaseFields = {
+  source: z.enum(["CSV", "OFX", "PDF", "IMAGE"]),
+  documentType: importDocumentTypeSchema.optional(),
+  metadata: importMetadataSchema.optional(),
+  contracts: z.array(importContractSchema).max(20).optional(),
+  /** Desambiguação explícita da conta (wizard); nunca contém banco/COMPE. */
+  targetAccount: targetAccountSchema.optional(),
+  /**
+   * Chave efêmera de correspondência (perfil + sufixo de 4 dígitos) usada só
+   * em memória para calcular o HMAC-SHA256; nunca persistida nem logada.
+   */
+  accountMatchKey: z
+    .string()
+    .trim()
+    .min(4)
+    .max(160)
+    .regex(/^[a-z0-9:|._-]+$/i, "Token de correspondência inválido.")
+    .optional(),
+  /** SHA-256 hex do conteúdo normalizado/bytes locais (calculado no navegador). */
+  contentHash: contentHashSchema,
+  rows: z.array(importRowSchema).min(1).max(MAX_IMPORT_ROWS),
+};
+
+/** Payload read-only de `POST /api/import/preview-diff` (sem resoluções). */
+export const importPreviewDiffSchema = z
+  .object({ ...importBatchBaseFields })
+  .strict();
+
 export const importBatchSchema = z
   .object({
-    source: z.enum(["CSV", "OFX", "PDF", "IMAGE"]),
-    documentType: importDocumentTypeSchema.optional(),
-    metadata: importMetadataSchema.optional(),
-    contracts: z.array(importContractSchema).max(20).optional(),
-    /** Desambiguação explícita da conta (wizard); nunca contém banco/COMPE. */
-    targetAccount: targetAccountSchema.optional(),
-    /**
-     * Chave efêmera de correspondência (perfil + sufixo de 4 dígitos) usada só
-     * em memória para calcular o HMAC-SHA256; nunca persistida nem logada.
-     */
-    accountMatchKey: z
-      .string()
-      .trim()
-      .min(4)
-      .max(160)
-      .regex(/^[a-z0-9:|._-]+$/i, "Token de correspondência inválido.")
-      .optional(),
-    rows: z.array(importRowSchema).min(1).max(MAX_IMPORT_ROWS),
+    ...importBatchBaseFields,
+    /** Resoluções explícitas dos conflitos; ausência ⇒ KEEP_EXISTING. */
+    resolutions: z.array(importResolutionSchema).max(MAX_IMPORT_ROWS).optional(),
+    /** Confirm/recusa a atualização de metadados do cabeçalho divergente. */
+    replaceDocumentMetadata: z.boolean().optional(),
+    /** Confirmação explícita do ajuste no cofre blindado (RefundPocket). */
+    confirmReversePocket: z.boolean().optional(),
   })
   .strict();
 

@@ -160,13 +160,17 @@ test.describe("extratos multi-banco — /importar (4 camadas, LGPD e i18n)", () 
     // Captura o POST /api/import e confirma payload mínimo sem PII.
     const importBodies: string[] = [];
     page.on("request", (request) => {
-      if (request.url().includes("/api/import") && request.method() === "POST") {
+      if (
+        new URL(request.url()).pathname === "/api/import" &&
+        request.method() === "POST"
+      ) {
         importBodies.push(request.postData() ?? "");
       }
     });
     const importResponsePromise = page.waitForResponse(
       (response) =>
-        response.url().includes("/api/import") && response.request().method() === "POST",
+        new URL(response.url()).pathname === "/api/import" &&
+        response.request().method() === "POST",
     );
     await page.getByRole("button", { name: /Enviar 4 lançamento\(s\) sanitizado\(s\)/ }).click();
     const importResponse = await importResponsePromise;

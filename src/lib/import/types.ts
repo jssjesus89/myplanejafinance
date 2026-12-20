@@ -206,6 +206,12 @@ export type FinancingMetadata = {
   payoffBalance: number | null;
   onTimeBalance: number | null;
   savings: number | null;
+  /**
+   * Hash opaco do contrato (FNV-1a duplo, formato `c<16 hex>`) calculado no
+   * navegador a partir do número do contrato. Usado para correlacionar
+   * reimportações de financiamento sem persistir o número completo.
+   */
+  externalRef?: string | null;
 };
 
 export type OtherExpenseMetadata = {

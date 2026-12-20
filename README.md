@@ -22,7 +22,9 @@ Vercel, com HTTPS automático e sem custo de domínio/DNS.
 - **Dashboard** — patrimônio líquido, dívida total, reembolsos pendentes, fluxo de caixa livre,
   comprometimento da renda e três gráficos.
 - **Importação local** — CSV, OFX e PDF processados no navegador, com sanitização por regex, selo de
-  privacidade, pré-visualização e deduplicação por fingerprint.
+  privacidade, pré-visualização e deduplicação por fingerprint. Reimportações detectam documentos
+  idênticos por hash local, mostram diferenças lado a lado (**Atual × Novo**) e permitem substituição
+  assistida com confirmação explícita, preservando curadoria, conciliação e o cofre blindado.
 - **Categorização automática** — 9 categorias principais, dicionário de palavras-chave e regras por
   comerciante. Uber fora da RMSP é marcado como reembolsável.
 - **Reembolsos** — cofre blindado e ciclo pendente → recebido/rejeitado.

@@ -346,6 +346,9 @@ model ImportBatch {
   id           String              @id @default(cuid())
   userId       String
   accountId    String?
+  /// SHA-256 hex (64 chars) do conteúdo normalizado/bytes locais do documento.
+  /// Identifica reimportações idênticas sem persistir arquivo, nome ou PII.
+  contentHash  String?
   rows         Int
   source       ImportSource
   documentType ImportDocumentType?
@@ -356,6 +359,7 @@ model ImportBatch {
 
   @@index([userId, createdAt])
   @@index([userId, accountId])
+  @@index([userId, documentType, contentHash])
 }
 
 enum InvestmentKind {

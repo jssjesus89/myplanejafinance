@@ -74,6 +74,10 @@ export type Transaction = {
   transferGroupId?: string | null;
   city?: string | null;
   notes?: string | null;
+  /** Fingerprint canônico (data + valor + descrição limpa) usado no diff. */
+  cleanFingerprint?: string | null;
+  /** Versão do registro para optimistic locking no diff de importação. */
+  updatedAt?: string;
   createdAt: string;
 };
 
@@ -171,6 +175,7 @@ export type Debt = {
   cetAnnual?: number | null;
   /** Hash estável do contrato (ex.: consignado) — nunca o número completo. */
   externalRef?: string | null;
+  updatedAt?: string;
   hasPrestamista?: boolean;
   institution?: string | null;
 };

@@ -1,6 +1,6 @@
 # Manual do Usuário — Consultor Financeiro
 
-> Versão 1.6 · Atualizado em dezembro de 2026
+> Versão 1.7 · Atualizado em dezembro de 2026
 >
 > Este manual é a fonte oficial de uso do produto. A página **Manual do usuário** dentro da aplicação
 > renderiza exatamente este arquivo.
@@ -604,7 +604,8 @@ também roda com worker local e `isEvalSupported: false`.
    seletor **Definir escopo das linhas filtradas: Pessoal | Profissional** aplica o escopo em lote às
    linhas visíveis. A barra de **Resumo ao vivo** atualiza a cada clique com `AmountValue` (Receitas
    Pessoais/Profissionais e Despesas Pessoais/Profissionais) e o selo de privacidade mostra o que foi
-   removido.
+   removido. Depois do processamento (e da escolha de conta em extratos), o cartão **Conferência com
+   lançamentos já importados** mostra o status e as diferenças lado a lado — veja a seção 6.16.
 5. **Confirmar** — somente o payload sanitizado (com `scope` por linha; sem nome de arquivo, PII ou
    texto livre) é enviado. Se houver créditos `INCOME` `PROFESSIONAL` (não `PAYROLL`) e despesas
    pendentes, o resumo final exibe o botão **Vincular Reembolsos Recebidos** → `/dashboard?view=work`.
@@ -680,10 +681,15 @@ pré-visualização antes de enviar.
   de reconciliação): pagamentos duplicados são convertidos em transferência e os consolidados mensais
   são recalculados.
 
-### 6.10 Deduplicação
+### 6.10 Deduplicação e detecção de documento já importado
 
-Cada linha gera uma impressão digital SHA-256 de `data + valor + descrição limpa`. Reimportar o mesmo
-documento não duplica lançamentos.
+Cada linha gera uma impressão digital SHA-256 de `data + valor + descrição limpa`. Além disso, o app
+calcula **no seu navegador** um hash SHA-256 do conteúdo do arquivo (`contentHash`) — o arquivo e o
+nome do arquivo nunca são enviados. Ao reimportar um documento, o wizard compara o hash e os
+lançamentos com o que já foi importado e mostra um dos três status: **Documento novo**, **Documento
+idêntico já importado em [data]** ou **Já importado com diferenças**. Reimportar um documento idêntico
+não duplica nada e o envio fica bloqueado. Veja a seção 6.16 para revisar diferenças e substituir
+lançamentos com segurança.
 
 ### 6.11 Categorização e reembolso automáticos
 
@@ -847,6 +853,49 @@ O campo `paymentMethod` é inferido por tipo de documento e descrição:
 | TED / DOC / transferência | `TED_DOC` |
 | Saque / caixa eletrônico | `CASH` |
 | Demais lançamentos | `OTHER` |
+
+### 6.16 Revisão de diferenças e substituição assistida
+
+Depois que o arquivo é processado localmente (e, no caso de extrato bancário, após você escolher a
+conta de destino), o wizard consulta os lançamentos já importados **sem salvar nada** e exibe um
+cartão de conferência:
+
+- **Banner de status e contadores** — *Documento novo*, *Documento idêntico já importado em [data]* ou
+  *Já importado com diferenças*, seguido de `X novos · Y idênticos (ignorados) · Z com diferenças`.
+  Os lançamentos idênticos são ignorados automaticamente.
+- **100% idêntico** — se todos os lançamentos já existem e não há diferença de metadados, o app mostra
+  o aviso *“100% dos lançamentos são idênticos aos já importados”* com um atalho **Voltar ao Dashboard**
+  e mantém o botão de envio desabilitado. Nenhuma duplicação é criada.
+- **Painel “Revisar diferenças encontradas”** — para cada lançamento com diferença, o painel mostra
+  lado a lado **Atual no sistema × Novo no arquivo** (data, valor, descrição limpa, parcelas, forma de
+  pagamento ou campos do contrato de financiamento), a variação (delta) e selos quando há **curadoria
+  manual preservada**, **conciliação vinculada preservada**, **impacto no cofre blindado** ou
+  **provisório bloqueado**. Escolha por linha:
+  - **Manter atual** (padrão seguro) — preserva o lançamento que já está no sistema;
+  - **Substituir** — atualiza data, valor, descrição, parcelas e forma de pagamento, mantendo
+    categoria, regra de comerciante, escopo, status de reembolso e vínculos de conciliação que você
+    já tinha ajustado;
+  - **Importar como novo** — adiciona o lançamento do arquivo sem alterar o existente.
+  Use **Manter todos os atuais** ou **Substituir todos** para aplicar a mesma decisão ao lote.
+- **Alerta de metadados do cabeçalho** — quando saldos, limite de cheque especial, totais/encargos do
+  cartão, totais/bases/FGTS do holerite, dados do contrato de financiamento ou totais de outras
+  despesas divergem do que está salvo, o app mostra o valor atual e o novo e pergunta se deseja
+  atualizar os metadados. Campos não informados no documento nunca sobrescrevem o valor salvo (por
+  exemplo, um extrato sem limite de cheque especial preserva o limite atual). Em extratos, a
+  importação retroativa continua sem alterar o saldo/data de corte atuais.
+- **Cofre blindado** — se você escolher **Substituir** em uma despesa profissional com reembolso já
+  recebido e o valor mudar, o app exige marcar a confirmação *“Confirmo o ajuste no cofre blindado”*
+  antes de enviar; o saldo do cofre é ajustado automaticamente (nunca fica negativo).
+- **Holerite** — um demonstrativo **provisório** nunca sobrescreve o **definitivo** da mesma
+  competência (o botão de substituição fica desabilitado e há um selo de bloqueio). Ao importar o
+  **definitivo** de uma competência que estava provisória, ele substitui o provisório por padrão. Se
+  você substituir uma rubrica mantendo os metadados atuais, os totais/bases já salvos são preservados.
+- **Modo Discreto** — pressione `Ctrl+Shift+H` (ou `Cmd+Shift+H` no Mac) para mascarar os valores
+  atuais, os novos valores e as variações do painel, útil para revisar em tela compartilhada.
+
+> A comparação é apenas uma conferência: nada é gravado até você clicar em enviar. Escolhas de
+> *Manter atual* preservam os lançamentos existentes; apenas as linhas com *Substituir* ou
+> *Importar como novo* (e a atualização de metadados, se aceita) alteram os dados.
 
 ---
 

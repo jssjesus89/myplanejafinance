@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { ACCOUNT_ALIAS_MAX_LENGTH, ACCOUNT_ALIAS_MIN_LENGTH, collapseAccountAliasWhitespace, isSafeAccountAlias } from "@/lib/accounts/alias";
 
 const name = z
   .string()
@@ -137,20 +138,14 @@ export const importMetadataSchema = z
         subscriptions: metric,
         overdraftInterest: metric,
         iof: metric,
-        // Metadados fechados de seleção/reconciliação (slug/enum/números; nunca PII).
-        adapterId: z
+        // Metadados fechados e anônimos: nenhum adapterId/profileId/bankCode.
+        accountId: z
           .string()
-          .regex(/^[a-z0-9-]{1,64}$/, "Identificador de adaptador inválido.")
-          .optional(),
-        profileId: z
-          .string()
-          .regex(/^[a-z0-9-]{1,64}$/, "Identificador de perfil inválido.")
+          .regex(/^[A-Za-z0-9_-]{1,64}$/, "Identificador de conta inválido.")
           .nullable()
           .optional(),
-        bankCode: z
-          .string()
-          .regex(/^\d{3,8}$/, "Código de banco inválido.")
-          .nullable()
+        parserLayer: z
+          .enum(["DEDICATED", "PROFILE", "GENERIC", "SMART_PARSE", "MANUAL"])
           .optional(),
         balanceVerified: z.boolean().nullable().optional(),
         openingBalance: metric,
@@ -489,12 +484,68 @@ export const importContractSchema = z
 export const MAX_IMPORT_ROWS = 5000;
 export const MAX_IMPORT_BYTES = 2 * 1024 * 1024;
 
+/**
+ * Desambiguação explícita da conta de destino para extratos bancários:
+ * - EXISTING: associa o extrato a uma conta anonimizada já existente do usuário;
+ * - NEW: cria uma nova conta anonimizada com alias sequencial gerado no servidor.
+ */
+export const targetAccountSchema = z.union([
+  z
+    .object({
+      mode: z.literal("EXISTING"),
+      accountId: z.string().trim().min(1).max(64),
+    })
+    .strict(),
+  z.object({ mode: z.literal("NEW") }).strict(),
+]);
+
+export const accountUpdateSchema = z
+  .object({
+    displayAlias: z
+      .string()
+      .transform((value) => collapseAccountAliasWhitespace(value))
+      .pipe(
+        z
+          .string()
+          .min(ACCOUNT_ALIAS_MIN_LENGTH, "Informe ao menos 2 caracteres.")
+          .max(ACCOUNT_ALIAS_MAX_LENGTH, "Máximo de 40 caracteres."),
+      )
+      .refine(
+        (value) => isSafeAccountAlias(value),
+        "Use um rótulo neutro (ex.: Conta 01), sem nome de instituição, CPF/CNPJ ou números longos.",
+      )
+      .optional(),
+    sortOrder: z.coerce.number().int().min(0).max(999).optional(),
+    isActive: z.boolean().optional(),
+  })
+  .strict()
+  .refine(
+    (data) =>
+      data.displayAlias !== undefined ||
+      data.sortOrder !== undefined ||
+      data.isActive !== undefined,
+    { message: "Informe displayAlias, sortOrder ou isActive." },
+  );
+
 export const importBatchSchema = z
   .object({
     source: z.enum(["CSV", "OFX", "PDF", "IMAGE"]),
     documentType: importDocumentTypeSchema.optional(),
     metadata: importMetadataSchema.optional(),
     contracts: z.array(importContractSchema).max(20).optional(),
+    /** Desambiguação explícita da conta (wizard); nunca contém banco/COMPE. */
+    targetAccount: targetAccountSchema.optional(),
+    /**
+     * Chave efêmera de correspondência (perfil + sufixo de 4 dígitos) usada só
+     * em memória para calcular o HMAC-SHA256; nunca persistida nem logada.
+     */
+    accountMatchKey: z
+      .string()
+      .trim()
+      .min(4)
+      .max(160)
+      .regex(/^[a-z0-9:|._-]+$/i, "Token de correspondência inválido.")
+      .optional(),
     rows: z.array(importRowSchema).min(1).max(MAX_IMPORT_ROWS),
   })
   .strict();

@@ -111,8 +111,28 @@ function policiesTable() {
       "Arquitetura em 4 camadas: adaptadores dedicados (Itaú Uniclass e CAIXA \"Extrato por período\"), catálogo declarativo de 17 perfis (COMPE/ISPB), fallback heurístico universal e smart-parse sanitizado + mapeamento manual; checksum local `Saldo Inicial + Entradas − Saídas ≈ Saldo Final` (tolerância R$ 0,02, warning não bloqueante); arquivo bruto nunca sai do navegador",
     ],
     [
-      "Persistência de extrato",
-      "`Account.balance` atualizado pelo saldo final; `Account.overdraftLimit` só é sobrescrito quando o extrato informa limite explícito positivo (ausente preserva o valor existente); pré-visualização exibe aviso de conta única ao importar de outra instituição",
+      "Multi-conta anonimizada",
+      "`Account` 1:N por usuário com `displayAlias` neutro (`Conta 01`, `Conta 02`...), `sortOrder`, `isActive`, `openingBalance`, `lastStatementDate`, `lastBalanceVerified`, `accountFingerprintHash` e `fingerprintKeyVersion`; `Transaction.accountId`/`transferGroupId` e `ImportBatch.accountId`; nenhum nome/COMPE/ISPB/logotipo/cor de instituição é persistido, exibido ou exportado",
+    ],
+    [
+      "Pseudonimização de conta (HMAC)",
+      "`HMAC-SHA256(ACCOUNT_HASH_PEPPER, userId + ':' + normalizedKey)` com pepper secreto de servidor `ACCOUNT_HASH_PEPPER` >= 32 bytes obrigatório em produção (fail-closed; nunca SHA-256 simples de código de banco); token efêmero de correspondência (perfil + 4 últimos dígitos) usado só em memória no servidor e nunca persistido/logado",
+    ],
+    [
+      "Persistência de extrato por conta",
+      "`balance`, `openingBalance`, `lastStatementDate` e `lastBalanceVerified` atualizados somente na conta alvo; importação retroativa (data de corte mais antiga) não sobrescreve saldo/data atuais; `Account.overdraftLimit` só é sobrescrito quando o extrato informa limite explícito positivo (ausente preserva o valor existente)",
+    ],
+    [
+      "Consolidação de saldos e cheque especial",
+      "Saldo consolidado = Σ saldo das contas ativas; saldos positivos = Σ saldo > 0; uso total de cheque especial = Σ |saldo| com saldo < 0 (nunca abate saldo positivo de outra conta); limite total = Σ limites > 0; limite disponível total = Σ max(0, limite + min(0, saldo)) por conta; alerta âmbar quando datas de corte divergem (> 3 dias ou meses distintos)",
+    ],
+    [
+      "Reconciliação entre contas próprias",
+      "`reconcileCrossAccountTransfers(userId)` pareia PIX/TED_DOC (EXPENSE na conta A ↔ INCOME na conta B ≠ A) com valor exato (tolerância R$ 0,00) e data ±1 dia; correspondência única converte ambas as pontas em `TRANSFER` com o mesmo `transferGroupId`, badge \"Transferência entre contas próprias\" e reconstrói `MonthlySnapshot`; execução automática após importações e em `POST /api/transactions/reconcile`",
+    ],
+    [
+      "Metadados e legado de importação",
+      "`ImportBatch.metadata.bank` fechado por Zod `.strict()` com `{ accountId, balanceVerified, openingBalance, parserLayer: DEDICATED|PROFILE|GENERIC|SMART_PARSE|MANUAL }` e agregados numéricos (sem `adapterId`/`profileId`/`bankCode`); `npm run import:clean-metadata` remove identificadores legados de forma idempotente e DTOs de leitura/exportação redigem esses campos",
     ],
     ["Dependências client-side", "SheetJS 0.20.3 (tarball oficial), `pdfjs-dist` com `isEvalSupported: false`, OCR self-hosted em `/ocr/`"],
     ["Modo demonstração", "Fail-closed: `DEMO_MODE=true` proibido em `VERCEL_ENV=production`"],

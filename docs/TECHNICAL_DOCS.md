@@ -1,19 +1,26 @@
 # Documentação Técnica — Consultor Financeiro
 
-> **Versão:** 1.5 · **Atualizado em:** 19/12/2026 · **Escopo desta revisão:** suporte multi-banco
-> ao `BANK_STATEMENT` com arquitetura em 4 camadas — adaptadores dedicados Itaú Uniclass (regressão
-> preservada) e CAIXA “Extrato por período” (PDF textual por coordenadas, OCR e CSV), catálogo
-> declarativo de 17 perfis de bancos brasileiros (COMPE/ISPB), fallback heurístico estrutural universal
-> e smart-parse sanitizado + mapeamento manual assistido no wizard. Inclui endurecimento da
-> sanitização client-side (CPF/CNPJ parcialmente mascarados, contas CAIXA/multibanco e titular truncado
-> com anti-ReDoS), metadados de importação fechados (`adapterId`, `profileId`, `bankCode`,
-> `balanceVerified`, `openingBalance`), preservação de `Account.overdraftLimit` quando o extrato não
-> informa limite, aviso de conta única na pré-visualização, validação contábil local
-> (`Saldo Inicial + Entradas − Saídas ≈ Saldo Final`, tolerância R$ 0,02), correção do bloco estático
-> duplicado desta documentação e regeneração de `docs/REFERENCE.md` e dos PDFs oficiais. Mantém o
-> hardening das Fases 1 e 2, o **Laboratório Visual** LGPD by design, o PWA instalável e a correção do
-> bloqueio eterno de login (Upstash `EVAL` atômico, `503 SERVICE_UNAVAILABLE`, lockout UTC por
-> `(email, ipHash)` com hard cap e contador regressivo real).
+> **Versão:** 1.6 · **Atualizado em:** 20/12/2026 · **Escopo desta revisão:** suporte real a
+> **múltiplas contas bancárias anonimizadas** com conciliação individual por conta e
+> **Demonstrativo Consolidado (soma entre contas)** no `/dashboard`. Inclui:
+> (1) `Account` 1:N com `displayAlias` neutro (`Conta 01`, `Conta 02`...), `sortOrder`, `isActive`,
+> `openingBalance`, `lastStatementDate`, `lastBalanceVerified`, `accountFingerprintHash` e
+> `fingerprintKeyVersion`; `Transaction.accountId`/`transferGroupId` e `ImportBatch.accountId`;
+> migração idempotente `20261223000000_multi_account_anonymous` com backfill das transações de extrato
+> e lotes legados; (2) pseudonimização `HMAC-SHA256(ACCOUNT_HASH_PEPPER, userId + ":" + normalizedKey)`
+> com pepper secreto `>= 32 bytes` obrigatório em produção (sem SHA-256 simples de código de banco),
+> token efêmero de correspondência (perfil + 4 últimos dígitos) apenas em memória e seletor obrigatório
+> de conta no wizard; (3) consolidação rigorosa de saldos/cheque especial sem abater saldos positivos,
+> alerta âmbar de datas de corte divergentes, filtro `?account=all|<id>` sincronizado e competência
+> retroativa por conta; (4) reconciliação cross-account PIX/TED_DOC (valor exato, ±1 dia) convertendo
+> ambas as pontas em `TRANSFER` com o mesmo `transferGroupId`; (5) `ImportBatch.metadata.bank` fechado
+> `{ accountId, balanceVerified, openingBalance, parserLayer }` (sem `adapterId`/`profileId`/`bankCode`),
+> limpeza idempotente de legado e DTOs/UI/exportações 100% sem identidade de instituição (sem nome,
+> sigla, COMPE/ISPB, logo ou cor de marca); (6) preservação de `overdraftLimit` quando ausente e de
+> saldo/data em importações retroativas; (7) atualização de docs/PDFs oficiais e testes Vitest/E2E.
+> Mantém o suporte multi-banco em 4 camadas, a sanitização reforçada, o hardening das Fases 1 e 2, o
+> **Laboratório Visual** LGPD by design, o PWA instalável e a correção do bloqueio eterno de login
+> (Upstash `EVAL` atômico, `503 SERVICE_UNAVAILABLE`, lockout UTC por `(email, ipHash)` com hard cap).
 
 > Documento vivo. Partes geradas por `scripts/generate-docs.ts` são marcadas com
 > `<!-- BEGIN GENERATED -->` e `<!-- END GENERATED -->`; não edite esse bloco manualmente.
@@ -90,6 +97,11 @@ Helpers centrais do hardening:
 - `src/lib/retry-after.ts` — conversões explícitas ms→segundos, decomposição/decomposição de duração
   (`< 60 s` segundos, `>= 60 s` minutos, `>= 3600 s` horas e minutos), formatação pt-BR/localizada e
   relógio regressivo da UI.
+- `src/lib/accounts/privacy.ts` / `src/lib/accounts/alias.ts` / `src/lib/accounts/consolidated.ts` —
+  pseudonimização HMAC-SHA256 de contas com `ACCOUNT_HASH_PEPPER` (fail-closed em produção), validação
+  de aliases neutros e fórmulas/CSV do demonstrativo consolidado anonimizado.
+- `src/lib/import/account-token.ts` / `src/lib/import/metadata.ts` — token efêmero de correspondência
+  de conta (memória do navegador) e contrato fechado/sanitização de `ImportBatch.metadata.bank`.
 - `src/lib/auth/rate-limit-keys.ts` — chaves lógicas hasheadas (SHA-256 do e-mail normalizado, hash
   HMAC do IP) usadas por rotas e pelo CLI de destravamento.
 - `scripts/unlock-login.ts` (`npm run auth:unlock`) — runbook CLI de status/limpeza de bloqueios por
@@ -239,6 +251,9 @@ scripts/
   (receita profissional nunca é despesa pendente; estorno herda o escopo); `TRANSFER` é neutro/N/A
   (`scope=PERSONAL`, `isReimbursable=false`, `NONE`). A fonte única no código é `src/lib/finance/scope.ts`
   (`effectiveTransactionScope`, `resolveScopeFields`, `predictScopeUpdate`, `needsPocketReversal`).
+  `accountId` (FK opcional para `Account`, `onDelete: SetNull`) vincula a transação à conta anonimizada;
+  `transferGroupId` agrupa as duas pontas de uma transferência entre contas próprias (índices
+  `([userId, accountId, occurredAt])` e `([userId, transferGroupId])`).
 - **Payslip** — holerite por `(userId, referenceMonth, kind)` (`MONTHLY | VACATION`), com
   `referenceLabel`, `isProvisional`, `payDate` (data de caixa), totais de vencimentos/descontos/líquido,
   FGTS do mês e 13º, bases INSS/IR/FGTS e totais de INSS/IRRF/consignado. Um definitivo substitui o
@@ -249,7 +264,15 @@ scripts/
 - **PayslipLoan** — linhas da tabela de consignados: banco, `contractRef` (hash estável de 64 bits do
   contrato, nunca o número completo), valor integral, valor descontado e `outstandingReported`
   (o “Valor devedor” do rodapé, que não zera o saldo de quitação em `Debt`).
-- **Account** — conta corrente e limite de cheque especial.
+- **Account** — **múltiplas contas bancárias anonimizadas por usuário** (1:N). Campos: `name`/`kind`/
+  `monthlyRate` legados, `displayAlias` (rótulo neutro gerado sequencialmente no servidor: `Conta 01`,
+  `Conta 02`, `Conta 03`...; editável pelo usuário com bloqueio de nomes de bancos, CPF/CNPJ e
+  sequências longas de dígitos), `sortOrder`, `isActive` (arquivamento sem apagar histórico),
+  `balance`, `overdraftLimit`, `openingBalance`, `lastStatementDate`, `lastBalanceVerified`,
+  `accountFingerprintHash` e `fingerprintKeyVersion` (`@@unique([userId, accountFingerprintHash])`).
+  Nenhum nome/COMPE/ISPB/logotipo/cor de instituição é persistido. A conta única legada de cada usuário
+  vira automaticamente `Conta 01` (`sortOrder: 1`, `isActive: true`) na migração idempotente
+  `20261223000000_multi_account_anonymous`.
 - **Debt** — dívidas com taxa, parcelas e saldos de quitação. `DebtKind` inclui `REAL_ESTATE`.
   Campos `amortizationSystem` (`PRICE | SAC`), `cetMonthly`, `cetAnnual` e `externalRef` (hash do
   contrato de consignado) alimentam o classificador N1–N4 e a transição de contratos antigos
@@ -267,9 +290,13 @@ scripts/
   tipo: regra de categoria `INCOME` só se aplica a `INCOME`; regra de saída (`EXPENSE`/`REFUND`) só se
   aplica a saídas. O autoaprendizado de importação grava regras apenas para `EXPENSE`; a memorização
   explícita do usuário pode criar regra `INCOME`.
-- **ImportBatch** — auditoria de importações com `documentType` e `metadata` (JSONB agregado, incluindo
-  `scopeSummary` estrito com apenas contadores/valores numéricos: `personalCount`, `professionalCount`,
-  `personalExpenseTotal`, `professionalExpenseTotal`, `professionalIncomeTotal`).
+- **ImportBatch** — auditoria de importações com `documentType`, `accountId` (FK opcional para a conta
+  alvo; `null` em cartão/holerite) e `metadata` (JSONB agregado, incluindo `scopeSummary` estrito com
+  apenas contadores/valores numéricos: `personalCount`, `professionalCount`, `personalExpenseTotal`,
+  `professionalExpenseTotal`, `professionalIncomeTotal`). Em extratos, `metadata.bank` é fechado por
+  Zod `.strict()`: agregados numéricos + `accountId`, `balanceVerified`, `openingBalance` e
+  `parserLayer` (`DEDICATED | PROFILE | GENERIC | SMART_PARSE | MANUAL`); **nunca** persiste
+  `adapterId`, `profileId`, `bankCode`, nome de banco ou texto livre.
 - **CreditCardStatement** — ciclo de fatura por `userId`/`referenceMonth`: abertura, fechamento,
   próximo fechamento, vencimento, total da fatura, compras, encargos, limites e parcelas futuras.
   As compras são vinculadas por `Transaction.statementId`.
@@ -290,12 +317,19 @@ scripts/
 - `ImportBatch.metadata` guarda somente números, enums, slugs fechados e booleanos, validados por
   `importMetadataSchema` (Zod `.strict()`, incluindo o bloco estrito `scopeSummary` apenas numérico,
   recalculado no servidor). No extrato bancário (`metadata.bank`), além dos agregados numéricos,
-  aceita apenas os campos fechados opcionais `adapterId` e `profileId` (regex `^[a-z0-9-]{1,64}$`),
-  `bankCode` (`^\d{3,8}$` ou `null`), `balanceVerified` (booleano ou `null`) e `openingBalance`
-  (número ou `null`). Nunca armazena texto livre, descrição, estabelecimento, nome de arquivo ou PII.
-- O modelo atual possui **uma única `Account`** por usuário, sem código de banco por conta. O suporte
-  multi-conta (instituição/`bankCode`, saldos e limites por conta) permanece como evolução futura do
-  schema Prisma; até lá, o wizard exibe aviso explícito ao importar extratos de outras instituições.
+  aceita apenas os campos fechados opcionais `accountId` (id opaco `^[A-Za-z0-9_-]{1,64}$` ou `null`),
+  `balanceVerified` (booleano ou `null`), `openingBalance` (número ou `null`) e `parserLayer`
+  (`DEDICATED | PROFILE | GENERIC | SMART_PARSE | MANUAL`). Campos legados `adapterId`, `profileId` e
+  `bankCode` são rejeitados pelo `.strict()`, removidos em leitura/exportação e saneados pela rotina
+  idempotente `npm run import:clean-metadata`. Nunca armazena texto livre, descrição, estabelecimento,
+  nome de arquivo, PII ou identidade de instituição.
+- **Multi-conta e retrocompatibilidade:** `Account` é 1:N por usuário (`Conta 01`, `Conta 02`...),
+  com `Transaction.accountId`/`transferGroupId` e `ImportBatch.accountId`. A migração
+  `20261223000000_multi_account_anonymous` cria `Conta 01` para usuários sem conta, numera as contas
+  existentes por usuário (`displayAlias`/`sortOrder`), faz backfill de `Transaction.accountId` apenas
+  nas transações de extrato legadas (não-cartão, não-holerite, não-`MANUAL`) e de
+  `ImportBatch.accountId` nos lotes `BANK_STATEMENT`, mantendo cartão e holerite isolados. A conta
+  única existente vira `Conta 01` sem perda de dados.
 
 ### Regras
 
@@ -843,6 +877,8 @@ receitas, descontos com base legal, indicadores informativos e contratos detecta
 {
   "source": "OFX",
   "documentType": "BANK_STATEMENT",
+  "targetAccount": { "mode": "EXISTING", "accountId": "cm4conta01anonimizada" },
+  "accountMatchKey": "v1|perfil|9876",
   "metadata": {
     "bank": {
       "closingBalance": 5200,
@@ -858,9 +894,8 @@ receitas, descontos com base legal, indicadores informativos e contratos detecta
       "subscriptions": 55.9,
       "overdraftInterest": 0,
       "iof": 0,
-      "adapterId": "itau-bank-statement",
-      "profileId": "itau",
-      "bankCode": "341",
+      "accountId": "cm4conta01anonimizada",
+      "parserLayer": "DEDICATED",
       "balanceVerified": true,
       "openingBalance": 28.9
     }
@@ -890,12 +925,25 @@ Para holerites, o bloco `metadata.payslip` inclui `referenceMonth`, `referenceLa
 `amount`, `quantity`, `kind`) e `loans` (`bank`, `contractRef`, `totalAmount`, `discountedAmount`,
 `outstandingReported`). O schema `importMetadataSchema` é `.strict()` e rejeita campos extras.
 
-No extrato, `metadata.bank` aceita apenas os campos fechados opcionais `adapterId` e `profileId`
-(regex `^[a-z0-9-]{1,64}$`), `bankCode` (`^\d{3,8}$` ou `null`), `balanceVerified` (booleano ou `null`) e
-`openingBalance` (número ou `null`), além dos agregados numéricos já existentes. A flag
+No extrato, `metadata.bank` aceita apenas os campos fechados opcionais `accountId` (id opaco da conta),
+`balanceVerified` (booleano ou `null`), `openingBalance` (número ou `null`) e `parserLayer`
+(`DEDICATED | PROFILE | GENERIC | SMART_PARSE | MANUAL`), além dos agregados numéricos já existentes.
+**Não existem** `adapterId`, `profileId`, `bankCode` ou nome de instituição no contrato. A flag
 `needsReview` (transferência entre contas do mesmo titular) é apenas de interface: marca **A revisar**
 na pré-visualização e não é serializada no payload; o lançamento segue como `TRANSFER` neutro
 (`PERSONAL`, `isReimbursable: false`).
+
+**Desambiguação e token efêmero de conta:** para `BANK_STATEMENT`, o wizard exibe um seletor
+obrigatório de conta. O cliente envia `targetAccount: { mode: "EXISTING", accountId }` ou
+`{ mode: "NEW" }` e, quando há combinação confiável (Camadas 1/2 + sufixo de 4 dígitos da conta no
+texto), envia `accountMatchKey` (≤ 160 chars) **apenas em memória na requisição** para calcular o
+`HMAC-SHA256` no servidor; esse token nunca é persistido nem logado. `POST /api/accounts/resolve`
+recebe o mesmo token e devolve somente `{ accountId: string | null }` (conta ativa correspondente),
+sem hash, perfil, COMPE/ISPB ou banco. Sem correspondência, a confirmação fica bloqueada até o usuário
+escolher **“Associar à conta existente (Conta 01...)”** ou **“Criar nova conta anonimizada (Conta 02...)”**.
+A interface, os erros, os DTOs e os payloads RSC usam apenas rótulos neutros por camada
+(“Extrato reconhecido (padrão dedicado)”, “Extrato reconhecido (perfil)”, “Extrato bancário
+(genérico)”, “Mapeamento manual”) — nunca nome, sigla, COMPE/ISPB, logotipo ou cor de instituição.
 
 O endpoint `/api/import` usa Zod `.strict()` e limites estritos: corpo máximo de **2 MB**
 (`MAX_IMPORT_BYTES`, checando `Content-Length` e tamanho real antes do parse → `413 PAYLOAD_TOO_LARGE`)
@@ -926,15 +974,23 @@ arquivo → parseDocument
         → metadados numéricos agregados + lançamentos futuros separados
         → validação local de saldo (abertura + créditos − débitos ≈ fechamento, tolerância R$ 0,02)
         → sanitização (titular completo/truncado, terceiros, homoglyphs, PII, mascarados, conta CAIXA)
-        → pré-visualização + adaptador/confiança/camada + selo de saldo + aviso de conta única + contratos
-        → POST /api/import (payload limpo)
+        → token efêmero de conta (perfil + 4 dígitos; em memória) → /api/accounts/resolve
+        → pré-visualização + layout/confiança/camada neutros + selo de saldo + seletor obrigatório de conta + contratos
+        → POST /api/import (payload limpo + targetAccount + accountMatchKey efêmero)
+        → servidor: HMAC da conta, transações com accountId, sync isolado, reconciliação cross-account
 ```
 
 - `src/lib/import/document.ts` orquestra extração + adaptador por `documentType`. Para
   `BANK_STATEMENT`, injeta no contexto `statementTable` (PDF textual), `rawTables` (CSV/Excel/ODS),
   `source` e `referenceDate`, repassa `adapterId`/`manualMapping` opcionais e devolve
   `statementInfo` (adaptador, camada, confiança, perfil, banco, saldo verificado) e `manualTable`
-  (rótulos/colunas para o mapeamento manual) apenas em memória no cliente.
+  (rótulos/colunas para o mapeamento manual) apenas em memória no cliente. A UI consome somente
+  rótulos neutros derivados da camada; identificadores internos de perfil/adaptador nunca são
+  renderizados no DOM/RSC nem persistidos em `ImportBatch.metadata.bank`.
+- `src/lib/import/account-token.ts` constrói o token efêmero de correspondência no navegador
+  (`v1|<perfil>|<4 últimos dígitos>`) apenas para Camadas 1/2 com conta reconhecível; Camadas 3/4 ou
+  ausência de sufixo retornam `null` (seletor explícito obrigatório). O número completo da conta nunca
+  sai do navegador.
 - `src/lib/import/adapters.ts` define o contrato `DocumentAdapter` (id, tipo, pistas e parser) e o
   registro extensível. `parseWithAdapter` delega `BANK_STATEMENT` ao motor em camadas
   (`statement-engine.ts`); os demais tipos seguem nos adaptadores próprios.
@@ -1016,10 +1072,13 @@ de titularidade permanecem 100% no navegador.
 **Camada 1 — Itaú Uniclass (regressão preservada).** `itau-bank-statement.ts` envolve
 `buildBankStatementOutput` (refatoração de `parseBankStatement`, que permanece disponível e idêntico
 para regressão). Preserva saldo em conta, limite da conta utilizado/disponível/total, cheque especial,
-lançamentos futuros/agendados, encargos/IOF, seguros, assinaturas e débitos automáticos; os metadados
-do adaptador (`adapterId: "itau-bank-statement"`, `profileId: "itau"`, `bankCode: "341"`,
-`layer: 1`, confiança) são adicionados sem alterar números, linhas ou warnings. A fixture golden
-sintética em `tests/bank-statements.test.ts` compara o resultado ao parser legado.
+lançamentos futuros/agendados, encargos/IOF, seguros, assinaturas e débitos automáticos; os
+identificadores internos do adaptador (`adapterId`, `profileId`, `bankCode` — usados apenas em memória
+no navegador para detecção e token efêmero) e `statementInfo` (`layer: 1`, confiança) não são
+renderizados no DOM/RSC nem persistidos: `metadata.bank` recebe somente `parserLayer`, agregados
+numéricos, `balanceVerified`/`openingBalance` e `accountId`. A fixture golden sintética em
+`tests/bank-statements.test.ts` compara o resultado ao parser legado e garante ausência de
+`adapterId`/`profileId`/`bankCode` em `metadata.bank`.
 
 **Camada 1 — CAIXA “Extrato por período”.** `caixa-bank-statement.ts` calcula score por marcadores
 (`Extrato por período`, `Alô CAIXA`, `SAC CAIXA`, `Ouvidoria`, `Lançamentos do dia`, `Período dos
@@ -1105,6 +1164,99 @@ inédito/ambíguo, o cartão **Mapeamento manual assistido** exibe seletores de 
 Valor (ou Crédito/Débito), coluna `Tipo D/C` opcional, linha inicial (1-based), inversão de sinal e
 aplicação 100% local (`StatementManualMapping` → camada 4, confiança 100% quando há linhas válidas);
 os rótulos das colunas são sanitizados antes de aparecer na tela.
+
+### Multi-conta anonimizada, pseudonimização HMAC e demonstrativo consolidado
+
+**Modelo e pseudonimização.** `Account` passa a ser 1:N por usuário com `displayAlias` neutro
+(`Conta 01`, `Conta 02`, `Conta 03`... gerado sequencialmente no servidor), `sortOrder`, `isActive`,
+`openingBalance`, `lastStatementDate`, `lastBalanceVerified`, `accountFingerprintHash` e
+`fingerprintKeyVersion`. `Transaction` recebe `accountId` e `transferGroupId`; `ImportBatch` recebe
+`accountId`. O fingerprint nunca é SHA-256 simples de `bankCode`/3 dígitos (reversível por dicionário):
+é `HMAC-SHA256(ACCOUNT_HASH_PEPPER, userId + ":" + normalizedKey)` (hex), calculado em
+`src/lib/accounts/privacy.ts` com `ACCOUNT_HASH_PEPPER` de pelo menos 32 bytes, **obrigatório em
+produção** (fail-closed no boot via `assertProductionSecrets` e erro controlado
+`503 ACCOUNT_PEPPER_UNAVAILABLE` nas rotas de conta/importação); em dev/demo local usa-se a chave
+efêmera documentada `DEV_ACCOUNT_HASH_PEPPER`. A versão da chave fica em `fingerprintKeyVersion` para
+rotação futura. Aliases editáveis são validados em `src/lib/accounts/alias.ts`: bloqueiam nomes/
+termos de instituições (`Itaú`, `CAIXA`, `Nubank`, `Bradesco`, `Santander` etc.), CPF/CNPJ, fórmulas,
+URLs e sequências de 5+ dígitos. A rotina `npm run import:clean-metadata`
+(`scripts/sanitize-import-metadata.ts`) remove `bankCode`/`profileId`/`adapterId` de lotes legados de
+forma idempotente, preservando `balanceVerified`/`openingBalance`; leitura (`getLatestImportSummary`) e
+`GET /api/account` também redigem esses campos.
+
+**Resolução e desambiguação na importação.** `resolveImportAccount(userId, input)` em
+`src/lib/repository.ts` resolve a conta alvo de `BANK_STATEMENT` nesta ordem: seleção explícita do
+wizard (`targetAccount` `EXISTING`/`NEW`), `metadata.bank.accountId`, correspondência por HMAC do token
+efêmero `accountMatchKey` (conta ativa), ou fallback legado para a conta primária ativa (ou criação de
+`Conta 01`). Contas inexistentes/de outro usuário retornam `422 ACCOUNT_NOT_FOUND`; contas arquivadas
+retornam `422 ACCOUNT_INACTIVE`. O wizard sempre exige uma escolha explícita quando não há
+correspondência confiável: pré-seleciona a conta casada com opção de troca ou exige **“Associar à conta
+existente (Conta 01...)”** / **“Criar nova conta anonimizada (Conta 02...)”**, exibindo o aviso
+*“Este extrato atualizará apenas o saldo da Conta 01/02...”*. O token `accountMatchKey` existe somente
+em memória na requisição, não é persistido nem logado, e o nome original do arquivo não é exibido no
+DOM. Nenhum ponto da UI, RSC, APIs, erros, `AuditLog` ou exportações expõe nome, sigla, COMPE/ISPB,
+logotipo ou cor de banco; `statementInfo` interno nunca é renderizado.
+
+**Sincronização isolada por conta (`syncEntitiesFromImport`).** Para `BANK_STATEMENT`, atualiza
+`balance`, `openingBalance`, `lastStatementDate` (data de corte derivada da maior data das linhas) e
+`lastBalanceVerified` **somente** da `Account` alvo (`accountId`). `overdraftLimit` só é sobrescrito
+quando o extrato informa valor numérico positivo explícito; `null`/ausente preserva o limite atual.
+Se a data de corte recebida for mais antiga que `lastStatementDate` já salvo (importação retroativa),
+`retroactiveStatement=true` e o saldo/abertura/data/checksum atuais **não** são sobrescritos — apenas
+as transações são gravadas e os snapshots históricos recalculados. Transações de cartão/holerite
+permanecem isoladas (`accountId` nulo).
+
+**Fórmulas consolidadas e alerta de defasagem.** O resumo do topo da aba **Conta corrente** e o objeto
+`consolidated` de `GET /api/accounts` consideram apenas contas ativas (`src/lib/accounts/consolidated.ts`):
+
+- **Saldo Consolidado (Soma das Contas):** `Σ balance` das contas ativas.
+- **Total de Saldos Positivos:** `Σ balance` onde `balance > 0`.
+- **Uso Total de Cheque Especial:** `Σ |balance|` onde `balance < 0` — **jamais** abate saldo positivo
+  de outra conta para mascarar cheque especial em uso.
+- **Limite Total de Cheque Especial:** `Σ overdraftLimit` onde `overdraftLimit > 0`.
+- **Limite Disponível Total:** `Σ max(0, overdraftLimit + min(0, balance))`, calculado individualmente
+  por conta (ex.: `5.000,00 − 1.500,00 = 3.500,00`; saldo positivo de conta sem limite não compensa
+  outra conta).
+
+O card **“Demonstrativo Consolidado por Conta (Anonimizado)”** lista as contas ativas apenas por
+`displayAlias` com colunas Conta | Data de corte | Checksum (`Verificado` / `Verificar`) | Saldo atual |
+Cheque especial usado | Limite disponível | `% da liquidez / dívida de conta` e rodapé fixo
+`TOTAL CONSOLIDADO` batendo centavo a centavo com os cards superiores. Quando as contas ativas têm
+`lastStatementDate` divergentes (> 3 dias ou meses distintos, ou conta sem corte), exibe alerta âmbar:
+*“Saldos com datas de corte distintas — a soma combina posições de datas diferentes”*. Em competência
+retroativa (`?month=YYYY-MM`), o saldo histórico é calculado individualmente por conta com
+`accumulatedBalanceUntil` sobre as transações daquela conta (transações legadas sem `accountId` são
+atribuídas à conta primária), somado no consolidado e sinalizando contas sem movimentação/extrato até o
+período. O filtro `?account=all|<id>` (em `BankPeriodFilter`) alterna entre **Todas as contas
+(Consolidado)** e uma conta específica, filtrando o demonstrativo, o período e a URL de forma
+sincronizada. A exportação CSV do demonstrativo usa `buildSafeCsv` (`CWE-1236`) e a impressão/PDF não
+contêm nome de banco; ambas auditam `privacy.report_exported` via `POST /api/insights/export-audit`
+com `chartId: "accountsConsolidated"` (sem valores no log). Os valores monetários usam
+`<AmountValue />`/`<PrivacyTemplate />`/`usePrivacy().formatShare`, compatíveis com o
+`PrivacyShieldBar` (Modo Discreto `Ctrl/Cmd+Shift+H` mascara DOM, `aria-label`, `title` e exportação
+visual) e com o modo Índice Base 100 do Laboratório Visual.
+
+**Reconciliação cross-account.** `findCrossAccountTransferPairs` (`src/lib/import/reconcile.ts`) e
+`reconcileCrossAccountTransfers(userId)` (`src/lib/repository.ts`, executada automaticamente após
+importações e em `POST /api/transactions/reconcile`) cruzam saídas `EXPENSE` com `paymentMethod`
+`PIX`/`TED_DOC` de uma conta A com entradas `INCOME` `PIX`/`TED_DOC` de outra conta B ≠ A do mesmo
+usuário, mesmo valor exato (tolerância R$ 0,00, comparação em centavos) e data a até ±1 dia. Apenas
+correspondências únicas e não ambíguas convertem **ambas as pontas** em `TRANSFER` (`PERSONAL`,
+`isReimbursable: false`, `NONE`) com o mesmo `transferGroupId`, anotação neutra
+*“Transferência entre contas próprias (neutra)”* e badge **“Transferência entre contas próprias”**
+(`reconciliation-display.ts`); os `MonthlySnapshot` são reconstruídos e não há duplicação de
+receitas/despesas. As reconciliações existentes Extrato ↔ Fatura e Holerite ↔ Extrato permanecem
+inalteradas.
+
+**APIs de contas.** `GET /api/accounts` retorna somente
+`{ accounts: [{ id, displayAlias, sortOrder, isActive, balance, overdraftLimit, usedOverdraft,
+availableOverdraft, openingBalance, lastStatementDate, lastBalanceVerified }], consolidated }` (zero
+nome/kind/hash/banco/COMPE/ISPB/perfil/adaptador). `PATCH /api/accounts/[id]` aceita apenas
+`{ displayAlias?, sortOrder?, isActive? }` em Zod `.strict()` (com validação de alias neutro), exige
+`guardRequest` + `requireApiUser`, aplica escopo por `userId` (404 anti-IDOR), audita
+`account.updated` com `{ accountId, changedFields }` (sem valores monetários ou nomes de banco) e
+revalida os paths financeiros. `POST /api/accounts/resolve` recebe `{ accountMatchKey }` efêmero e
+retorna apenas `{ accountId: string | null }`.
 
 ## 8. Categorização automática
 
@@ -1268,10 +1420,13 @@ O escopo é unificado para `INCOME` e `EXPENSE`/`REFUND` na mesma fonte de verda
 | DELETE | `/api/transactions/[id]` | Exclui lançamento. Para `EXPENSE` `PROFESSIONAL` `RECEIVED` exige `confirmReversePocket=true` (query string e/ou body JSON `{ confirmReversePocket: boolean }` validado por Zod `.strict()`): sem confirmação → `409 CONFIRM_REVERSE_POCKET_REQUIRED`; com confirmação estorna `max(0, saldo - valor)` atomicamente, audita `transaction.delete` (`id`, `reversedPocketAmount`) e chama `revalidateFinancialPaths()`. |
 | PATCH | `/api/transactions/bulk-category` | Reclassifica vários lançamentos de uma vez (`transactionIds` min 1 / **max 500**, `categoryId`, `memorizeRules?`) com escopo por `userId`. |
 | PATCH | `/api/transactions/bulk-scope` | Atualiza escopo Pessoal/Profissional em lote (`transactionIds` min 1 / **max 500**, `scope`, `memorizeRules?`, `confirmReversePocket?`; Zod `.strict()`), ignora `TRANSFER`, valida todos os IDs por `userId` sem atualização parcial, estorna o cofre atomicamente apenas para transições efetivas (`RECEIVED → NONE`, sem double reversal), grava regras distintas e audita `transaction.bulk_scope`. |
-| POST | `/api/transactions/reconcile` | Saneamento retroativo idempotente (`reconcileExistingUserDuplicates`) com rate limit 10/15 min por usuário (`429 RATE_LIMITED` + `Retry-After`). |
+| POST | `/api/transactions/reconcile` | Saneamento retroativo idempotente (`reconcileExistingUserDuplicates` + `reconcileCrossAccountTransfers`) com rate limit 10/15 min por usuário (`429 RATE_LIMITED` + `Retry-After`); converte pagamentos de fatura e PIX/TED_DOC únicos entre contas próprias em `TRANSFER`, reconstrói snapshots e audita `transaction.reconcile` com `crossAccountPairs`. |
+| GET | `/api/accounts` | `requireApiUser`; lista contas anonimizadas somente com `{ id, displayAlias, sortOrder, isActive, balance, overdraftLimit, usedOverdraft, availableOverdraft, openingBalance, lastStatementDate, lastBalanceVerified }` + `consolidated` (Σ saldo ativo, positivos, uso total de cheque especial sem abater positivos, limite total e disponível por conta, defasagem de datas de corte); zero nome/COMPE/ISPB/hash/perfil/adaptador/banco. |
+| PATCH | `/api/accounts/[id]` | `guardRequest` + `requireApiUser` + Zod `.strict()` `{ displayAlias?, sortOrder?, isActive? }`; alias neutro validado (bloqueia nome de banco, CPF/CNPJ e 5+ dígitos); escopo por `userId` (404 anti-IDOR); audita `account.updated` com `{ accountId, changedFields }` sem valores/nomes de banco e revalida paths financeiros. |
+| POST | `/api/accounts/resolve` | `guardRequest` + `requireApiUser` + Zod `.strict()` `{ accountMatchKey }` efêmero (≤ 160 chars); calcula HMAC-SHA256 com `ACCOUNT_HASH_PEPPER` e devolve apenas `{ ok, accountId: string \| null }`; `503 ACCOUNT_PEPPER_UNAVAILABLE` se o pepper faltar em produção. |
 | GET/POST | `/api/categories` | Lista (com provisionamento idempotente de `outros`/`outras-receitas` e backfill de keywords) e cria categorias (`name`, `kind` obrigatório `INCOME`/`EXPENSE`, `color?`, `keywords?`; 409 `DUPLICATE_CATEGORY` em duplicidade). |
 | PATCH/DELETE | `/api/categories/[id]` | Edita nome/cor/palavras-chave preservando slug e tipo; exclui apenas categorias customizadas migrando transações e regras para `Outras Receitas` (INCOME) ou `Outros` (EXPENSE). |
-| POST | `/api/import` | Recebe lote sanitizado multi-documento (`documentType`, `metadata` estrito com `scopeSummary` numérico e, em extratos, `metadata.bank` fechado com `adapterId`/`profileId`/`bankCode`/`balanceVerified`/`openingBalance`, `contracts`, `rows` com `scope?` por linha). Limites: **2 MB** (`413 PAYLOAD_TOO_LARGE`) e **5.000 linhas** (`400 PAYLOAD_TOO_LARGE`); rate limit 10/5 min com `Retry-After`; reconciliação, normalização de escopo no servidor e persistência de dívidas; `Account.overdraftLimit` só é atualizado com limite explícito positivo. |
+| POST | `/api/import` | Recebe lote sanitizado multi-documento (`documentType`, `metadata` estrito com `scopeSummary` numérico e, em extratos, `metadata.bank` fechado com `accountId`/`balanceVerified`/`openingBalance`/`parserLayer`, `targetAccount` `EXISTING|NEW`, `accountMatchKey` efêmero, `contracts`, `rows` com `scope?` por linha). Resolve a conta anonimizada via HMAC/`ACCOUNT_HASH_PEPPER`, vincula `Transaction.accountId` e `ImportBatch.accountId`, atualiza somente a conta alvo (retroatividade não sobrescreve saldo/data; `overdraftLimit` só com limite positivo explícito), reconcilia cross-account e persiste apenas metadados fechados sem identidade de banco. Limites: **2 MB** (`413 PAYLOAD_TOO_LARGE`) e **5.000 linhas** (`400 PAYLOAD_TOO_LARGE`); rate limit 10/5 min com `Retry-After`; `503 ACCOUNT_PEPPER_UNAVAILABLE` se o pepper faltar em produção. |
 | POST | `/api/import/smart-parse` | Classifica texto/linhas sanitizados via Gemini 2.5 Flash ou heurística. Limites: **32 KB** de texto e **500 linhas** (`413 PAYLOAD_TOO_LARGE`); rate limit 20/15 min por usuário (`429 RATE_LIMITED` + `Retry-After`). |
 | GET/PATCH | `/api/refunds` | Lê/ajusta manualmente o cofre de reembolsos; ajustes auditam `refund_pocket.adjust` (direção e delta, sem PII). |
 | GET/POST/DELETE | `/api/merchant-rules` | Lista, cria/atualiza (`merchant_rule.create`/`merchant_rule.update`) e remove (`DELETE` com `{ merchantKey }` em Zod `.strict()`, audita `merchant_rule.delete`) regras de categorização/escopo. |
@@ -1284,7 +1439,7 @@ O escopo é unificado para `INCOME` e `EXPENSE`/`REFUND` na mesma fonte de verda
 | GET | `/api/health` | Health público minimizado: retorna somente `{ "status": "ok" }` (HTTP 200, `Cache-Control: no-store`), sem `mode`, `version` ou status de banco. |
 | GET | `/api/health/details` | Diagnóstico protegido: `Authorization: Bearer <HEALTHCHECK_TOKEN>` (comparação com `crypto.timingSafeEqual` sobre SHA-256) **ou** sessão autenticada. Retorna `{ status, mode, version, db: { configured } }`; sem credencial → `401 UNAUTHENTICATED`. |
 | GET | `/api/insights/charts` | `requireApiUser` + rate limit **60 req/min por usuário** + query Zod `.strict()` (`month`, `range=current|last`, `days` 1–365, `scopeView=all|personal|professional`, `mode=nominal|index`; rejeita `userId` e extras com `422`). Retorna somente `InsightsDataset` estrito (DTOs agregados sanitizados). Em `mode=index` a normalização Base 100 é feita no servidor — nenhum valor absoluto em reais trafega na resposta. Headers: `Cache-Control: private, no-store, max-age=0`, `Vary: Cookie`, `X-Content-Type-Options: nosniff`. `429 RATE_LIMITED` + `Retry-After` ao exceder. |
-| POST | `/api/insights/export-audit` | `guardRequest` (CSRF `Origin` + `Sec-Fetch-Site`) + `requireApiUser` + Zod `.strict()` `{ chartId: enum(10), format: "CSV"\|"PNG"\|"SVG"\|"PRINT", anonymizedIndex: boolean }`. Grava `AuditLog` `privacy.report_exported` com IP em hash e apenas esses três metadados (sem valores financeiros/descrições/PII). |
+| POST | `/api/insights/export-audit` | `guardRequest` (CSRF `Origin` + `Sec-Fetch-Site`) + `requireApiUser` + Zod `.strict()` `{ chartId: enum(10 gráficos + "accountsConsolidated"), format: "CSV"\|"PNG"\|"SVG"\|"PRINT", anonymizedIndex: boolean }`. Grava `AuditLog` `privacy.report_exported` com IP em hash e apenas esses três metadados (sem valores financeiros/descrições/PII); usado também pela exportação CSV/impressão do demonstrativo consolidado anonimizado. |
 
 Todas as rotas mutantes usam `await guardRequest(request)` (CSRF `Origin` + `Sec-Fetch-Site`) e
 `requireApiUser` (autenticação + escopo). Respostas `429` incluem `Retry-After` em segundos inteiros,
@@ -1346,11 +1501,14 @@ Cada item calcula:
 ### Dashboard e visão mensal
 
 - O Dashboard principal aceita `?month=YYYY-MM`, `?range=current|last`, `?days=N` (15, 30, 45,
-  60, 75, 90, 105, 120, 135, 150, 165, 180) e `?view=current|card|work|payslip`. O padrão é o mês
+  60, 75, 90, 105, 120, 135, 150, 165, 180), `?view=current|card|work|payslip` e
+  `?account=all|<id>` (filtro de conta anonimizada; `all` = consolidado, padrão). O padrão é o mês
   corrente (1º ao último dia) na aba **Conta corrente**.
 - A barra interna de painéis (`BankPeriodFilter`) oferece **Conta corrente**, **Cartão de crédito**,
   **Despesas de trabalho** e **Holerite**, preservando o período ativo (`?month=YYYY-MM`, `?range` ou
-  `?days`) ao alternar de aba.
+  `?days`) e o filtro de conta (`?account=all|<id>`) ao alternar de aba. O seletor
+  `dashboard-account-filter` lista **Todas as contas (Consolidado)** e as contas ativas apenas por
+  `displayAlias` (`Conta 01`, `Conta 02`...; `Account 01` em en-US), sincronizado com a URL.
 - **Seletor de meses retroativos (`Meses anteriores`):** ao lado de **Mês atual** e **Último mês**,
   `BankPeriodFilter` oferece setas **◀** (mês anterior) e **▶** (próximo mês, desabilitada no mês
   corrente) e o botão **Meses anteriores** com popover acessível (`role="dialog"`): seletor de ano
@@ -1371,11 +1529,20 @@ Cada item calcula:
   atual**, o selo *"Saldo histórico do mês"* no card de saldo e a variação MoM nos cards de entradas e
   saídas. A tabela detalhada usa `periodActivityTransactions` (inclui `TRANSFER`/`REFUND` para exibir
   conciliações), enquanto resumos e gráficos continuam contando apenas `INCOME`/`EXPENSE`.
-- **Conta corrente:** cards de saldo atualizado do banco (ou saldo histórico do mês com selo e variação
-  MoM quando retroativo), cheque especial utilizado, limite disponível (com total contratado), total de
-  entradas e total de saídas (com A Receber de reembolsos do período no rodapé); tabela detalhada com
-  filtros **Todas | Conta Corrente (Extrato) | Cartão de Crédito | Transferências Conciliadas**, filtro
-  Todas/Entradas/Saídas, busca, badges de tipo/conciliação e totalizadores.
+- **Conta corrente (consolidada por conta):** cards de **Saldo consolidado (soma das contas ativas)**
+  — exibindo o saldo histórico consolidado com selo *“Saldo histórico do mês”* e variação MoM quando
+  retroativo —, **Total de saldos positivos**, **Uso total de cheque especial** (Σ |saldo| das contas
+  negativas, sem abater saldos positivos de outras contas), **Limite total de cheque especial** (Σ
+  limites positivos) e **Limite disponível total** (Σ `max(0, limite + min(0, saldo))` por conta),
+  além de total de entradas e total de saídas (com A Receber de reembolsos do período no rodapé);
+  card **“Demonstrativo Consolidado por Conta (Anonimizado)”** com colunas Conta | Data de corte |
+  Checksum | Saldo atual | Cheque especial usado | Limite disponível | `% da liquidez / dívida de
+  conta`, rodapé `TOTAL CONSOLIDADO`, alerta âmbar de datas de corte divergentes, exportação CSV
+  (`CWE-1236`)/impressão e nota de privacidade (ver seção 7); tabela detalhada com filtros
+  **Todas | Conta Corrente (Extrato) | Cartão de Crédito | Transferências Conciliadas**, filtro
+  Todas/Entradas/Saídas, busca, badges de tipo/conciliação (incluindo **“Transferência entre contas
+  próprias”** para pares PIX/TED_DOC reconciliados) e totalizadores. O filtro `?account=<id>` restringe
+  transações, período, gráficos e demonstrativo àquela conta; `?account=all` mantém o consolidado.
 - **Gastos por categoria (drill-down):** as fatias, a legenda e o botão **Detalhar gastos** abrem um
   diálogo com o período preservado; a tabela mostra data, estabelecimento, categoria, forma de
   pagamento, flag editável `Pessoal`/`Profissional` (PATCH imediato em `/api/transactions/[id]`), opção
@@ -1489,15 +1656,21 @@ Cada item calcula:
 
 `POST /api/import` persiste as transações e chama `syncEntitiesFromImport`, que:
 
-- **Extrato:** atualiza `Account.balance` com o saldo final e só sobrescreve `Account.overdraftLimit`
-  quando o extrato informa um limite explícito positivo (`typeof overdraftLimit === "number" &&
-  overdraftLimit > 0`); quando o campo vem `null`/ausente (ex.: CAIXA e bancos digitais sem limite no
-  PDF), o limite existente da conta é preservado, nunca zerado. Faz upsert de `RecurringExpense`
-  (seguros, assinaturas, débitos automáticos e doações), calcula `totalIncome`/`totalExpenses` e ignora
-  saldo diário e lançamentos futuros. O modelo atual tem conta única sem código de banco por conta:
-  importar um extrato de outra instituição pode atualizar o saldo da conta principal, por isso o
-  wizard exibe aviso explícito de **conta única** na pré-visualização (multi-conta no schema Prisma é
-  evolução futura).
+- **Extrato:** atualiza **somente a conta alvo** (`accountId` resolvido por `targetAccount`,
+  `metadata.bank.accountId`, HMAC do token efêmero ou fallback para a conta primária ativa):
+  `balance`, `openingBalance`, `lastStatementDate` (maior data das linhas do extrato) e
+  `lastBalanceVerified`. `Account.overdraftLimit` só é sobrescrito quando o extrato informa um limite
+  explícito positivo (`typeof overdraftLimit === "number" && overdraftLimit > 0`); quando o campo vem
+  `null`/ausente (ex.: CAIXA e bancos digitais sem limite no PDF), o limite existente da conta é
+  preservado, nunca zerado. **Importação retroativa:** se a data de corte recebida for mais antiga que
+  `lastStatementDate` já salvo na conta, `retroactiveStatement=true` e o saldo/abertura/data/checksum
+  atuais **não** são sobrescritos; as transações são gravadas e os snapshots históricos recalculados.
+  Faz upsert de `RecurringExpense` (seguros, assinaturas, débitos automáticos e doações), calcula
+  `totalIncome`/`totalExpenses` e ignora saldo diário e lançamentos futuros. O wizard exige seletor
+  explícito de conta anonimizada (pré-seleciona a conta casada por HMAC ou exige “Associar à conta
+  existente (Conta 01...)” / “Criar nova conta anonimizada (Conta 02...)” com aviso
+  *“Este extrato atualizará apenas o saldo da Conta 01/02...”*); nenhum nome/COMPE/ISPB de banco é
+  exibido. Ao final, `reconcileCrossAccountTransfers` pareia PIX/TED_DOC entre contas próprias.
 - **Holerite (estruturado):** `importPayslip` persiste `Payslip`, `PayslipItem` e `PayslipLoan` por
   `(userId, referenceMonth, kind)`. Um definitivo substitui o provisório apagando e recriando os
   lançamentos vinculados (`Transaction.payslipId`) sem duplicar; um provisório posterior é ignorado.
@@ -1594,6 +1767,7 @@ Chamadas usam `fetch` com `cache: "no-store"` e timeout. O campo `source` indica
 DATABASE_URL=postgresql://...            # obrigatória em produção
 AUTH_SECRET=...                          # >= 32 bytes, obrigatória em produção
 ENCRYPTION_KEY=...                       # base64 de 32 bytes, obrigatória em produção
+ACCOUNT_HASH_PEPPER=...                  # >= 32 bytes, OBRIGATÓRIA em produção (HMAC das contas)
 APP_URL=https://myplanejafinance.vercel.app          # unificada com NEXT_PUBLIC_APP_URL
 NEXT_PUBLIC_APP_URL=https://myplanejafinance.vercel.app  # HTTPS válida obrigatória em produção
 UPSTASH_REDIS_REST_URL=                  # OBRIGATÓRIA em produção (rate limit fail-closed)
@@ -1611,9 +1785,15 @@ EMAIL_FROM=                              # opcional/legado
 ```
 
 `assertProductionSecrets()` (fail-closed) impede o boot quando `VERCEL_ENV=production` sem
-`AUTH_SECRET`, `ENCRYPTION_KEY`, `DATABASE_URL`, `UPSTASH_REDIS_REST_URL`/`UPSTASH_REDIS_REST_TOKEN`
-ou URL pública HTTPS válida (`APP_URL`/`NEXT_PUBLIC_APP_URL`), e também rejeita `DEMO_MODE=true`,
-`ALLOW_LOCAL_DEMO_MODE=true` e `E2E_DISABLE_RATE_LIMIT=true` nesse ambiente. Em produção local
+`AUTH_SECRET`, `ENCRYPTION_KEY`, `DATABASE_URL`, `ACCOUNT_HASH_PEPPER` (>= 32 bytes),
+`UPSTASH_REDIS_REST_URL`/`UPSTASH_REDIS_REST_TOKEN` ou URL pública HTTPS válida
+(`APP_URL`/`NEXT_PUBLIC_APP_URL`), e também rejeita `DEMO_MODE=true`, `ALLOW_LOCAL_DEMO_MODE=true` e
+`E2E_DISABLE_RATE_LIMIT=true` nesse ambiente. Sem `ACCOUNT_HASH_PEPPER` (ou com menos de 32 bytes) em
+ambiente de produção, qualquer cálculo de HMAC de conta falha fechado com
+`AccountPepperUnavailableError` e as rotas de importação/resolução retornam
+`503 ACCOUNT_PEPPER_UNAVAILABLE` — nunca é gerado hash fraco com SHA-256 simples de `bankCode`. Em
+dev/demo local, `getAccountHashPepper()` usa a chave efêmera documentada `DEV_ACCOUNT_HASH_PEPPER`
+(somente para desenvolvimento/testes). Em produção local
 (`NODE_ENV=production` sem `VERCEL_ENV=production`), `DEMO_MODE=true` exige
 `ALLOW_LOCAL_DEMO_MODE=true` (usado apenas pelo Playwright na porta 3100).
 Sem `DATABASE_URL`, a aplicação só inicia em dev/test ou com a allowlist local acima (dados em memória).
@@ -1627,15 +1807,27 @@ Sem as chaves Turnstile, a proteção anti-bot degrada graciosamente (dev/test/E
 
 1. Importe o repositório `jssjesus89/myplanejafinance`.
 2. Configure as variáveis de ambiente obrigatórias (`AUTH_SECRET`, `ENCRYPTION_KEY`, `DATABASE_URL`,
-   `UPSTASH_REDIS_REST_URL`, `UPSTASH_REDIS_REST_TOKEN`,
+   `ACCOUNT_HASH_PEPPER` >= 32 bytes, `UPSTASH_REDIS_REST_URL`, `UPSTASH_REDIS_REST_TOKEN`,
    `APP_URL`/`NEXT_PUBLIC_APP_URL=https://myplanejafinance.vercel.app`) e opcionais
-   (`HEALTHCHECK_TOKEN`, `NEXT_PUBLIC_TURNSTILE_SITE_KEY`, `TURNSTILE_SECRET_KEY`).
+   (`HEALTHCHECK_TOKEN`, `NEXT_PUBLIC_TURNSTILE_SITE_KEY`, `TURNSTILE_SECRET_KEY`). Gere o pepper com
+   `node -e "console.log(require('crypto').randomBytes(48).toString('base64url'))"` e armazene-o como
+   segredo; **não** reutilize `AUTH_SECRET`/`ENCRYPTION_KEY` e não troque o pepper sem planejar a
+   rotação (`fingerprintKeyVersion`).
 3. Provisione PostgreSQL (Neon via Marketplace da Vercel) e mantenha `DEMO_MODE=false`. O boot é
-   fail-closed: qualquer ausência acima ou `DEMO_MODE=true`/`ALLOW_LOCAL_DEMO_MODE=true`/
-   `E2E_DISABLE_RATE_LIMIT=true` em `VERCEL_ENV=production` derruba a inicialização.
+   fail-closed: qualquer ausência acima (incluindo `ACCOUNT_HASH_PEPPER` < 32 bytes) ou
+   `DEMO_MODE=true`/`ALLOW_LOCAL_DEMO_MODE=true`/`E2E_DISABLE_RATE_LIMIT=true` em
+   `VERCEL_ENV=production` derruba a inicialização.
 4. Build command: `npm run build`.
-5. Aplique as migrações: `npm run db:deploy` (job separado ou local), incluindo
-   `20261221000000_transaction_scope` e `20261222000000_login_failure_lock`.
+5. **Antes do deploy do código v1.6**, aplique as migrações no banco de produção:
+   `npx prisma migrate deploy` (ou `npm run db:deploy`, com `DATABASE_URL` de produção), incluindo
+   `20261221000000_transaction_scope`, `20261222000000_login_failure_lock` e
+   `20261223000000_multi_account_anonymous` (idempotente: cria `Conta 01` para usuários sem conta,
+   numera contas existentes, faz backfill de `Transaction.accountId`/`ImportBatch.accountId` apenas
+   em extratos legados e mantém cartão/holerite isolados).
+6. Opcionalmente (recomendado uma vez após o deploy), execute `npm run import:clean-metadata` com
+   `DATABASE_URL` de produção para remover `bankCode`/`profileId`/`adapterId` de lotes legados de
+   forma idempotente; a leitura (`getLatestImportSummary`) e `GET /api/account` já redigem esses
+   campos mesmo antes da limpeza física.
 6. O seed é opcional e cria apenas dados fictícios (`npm run db:seed`, exige `SEED_PASSWORD` forte).
 7. Confirme `npm audit --audit-level=high` limpo (0 vulnerabilidades) antes do deploy.
 
@@ -1708,7 +1900,9 @@ na porta 3100 com `DEMO_MODE=true` e `ALLOW_LOCAL_DEMO_MODE=true`, allowlist que
 - `npm run ocr:vendor` — copia/baixa e verifica SHA-256 dos assets OCR em `public/ocr/`.
 - `npm run docs:generate` — regenera `docs/REFERENCE.md` e o Apêndice A de `docs/TECHNICAL_DOCS.md`.
 - `npm run docs:pdf` — regenera `docs/Documentacao-Tecnica.pdf` e `docs/Manual-do-Usuario.pdf`
-  (Playwright `page.pdf()`, versão 1.5).
+  (Playwright `page.pdf()`, versão 1.6).
+- `npm run import:clean-metadata` — limpeza idempotente de `ImportBatch.metadata.bank` legado
+  (remove `bankCode`/`profileId`/`adapterId`, preservando `balanceVerified`/`openingBalance`).
 
 ### Vitest
 
@@ -1716,8 +1910,17 @@ na porta 3100 com `DEMO_MODE=true` e `ALLOW_LOCAL_DEMO_MODE=true`, allowlist que
 npm test
 ```
 
-A suíte cobre **374 casos em 37 arquivos** em `tests/`, incluindo os **22 casos de
-`bank-statements.test.ts`** (regressão golden Itaú Uniclass contra o parser legado, CAIXA
+A suíte cobre **390 casos em 38 arquivos** em `tests/`, incluindo os **16 casos de
+`multi-account.test.ts`** (HMAC-SHA256 determinístico por `(userId, chave normalizada)`, isolamento
+entre usuários, rejeição de ausência/pepper curto em produção e chave efêmera em dev/demo, criação
+sequencial `Conta 01`/`Conta 02`/`Conta 03`, resolução por token efêmero e bloqueio de IDOR/conta
+arquivada, importação retroativa sem sobrescrever saldo/abertura/data/checksum, preservação de
+`overdraftLimit`, fórmulas consolidadas sem abater saldo positivo no cheque especial, defasagem de
+datas de corte, competência retroativa por conta, filtro `Todas as contas`/conta, reconciliação
+cross-account PIX/TED_DOC com valor exato/±1 dia/ambiguidade, badge
+`Transferência entre contas próprias`, `ImportBatch.metadata.bank` fechado e sanitização
+idempotente de legado, DTOs/CSV/demonstrativo sem identidade bancária e CSV `CWE-1236`), os **22
+casos de `bank-statements.test.ts`** (regressão golden Itaú Uniclass contra o parser legado, CAIXA
 OCR/texto/tabela de 7 colunas/CSV/checksum/titularidade truncada/prestação habitacional, tolerância a
 ruídos reais de OCR e renderização em alta resolução, catálogo de
 17 perfis + COMPE/ISPB/BANKID, Banco do Brasil/Santander/Inter/Nubank/Bradesco/Next/C6/Sicredi/Sicoob
@@ -1815,14 +2018,24 @@ npm run test:e2e
 
 A suíte sobe o app em modo demo na porta `3100` (`DEMO_MODE=true`, `ALLOW_LOCAL_DEMO_MODE=true`,
 `E2E_DISABLE_RATE_LIMIT=true`, `NEXT_PUBLIC_APP_URL=http://localhost:3100`). Em CI, o workflow instala o
-Chromium e publica o relatório em caso de falha. São **66 cenários E2E em 13 arquivos** (42 existentes + 9 de
+Chromium e publica o relatório em caso de falha. São **67 cenários E2E em 14 arquivos** (42 existentes + 9 de
 `e2e/security-hardening.spec.ts` + 6 de `e2e/insights-studio.spec.ts` + 5 de `e2e/pwa.spec.ts` + 4 de
-`e2e/import-multibank.spec.ts`). Os 4 cenários de `e2e/import-multibank.spec.ts` cobrem upload de
-fixture sintética Itaú Uniclass com badge/confiança/camada 1 e saldo não verificável; CAIXA “Extrato
-por período” com saldo reconciliado/fórmula, aviso de conta única, filtro **A revisar**,
-pré-visualização sem PII e payload de `POST /api/import` sem PII com `metadata.bank` fechado;
-fallback genérico camada 3 com selo de saldo e paridade pt-BR/en-US; layout inédito com mapeamento
-manual camada 4, confiança 100% e amostra do smart-parse sanitizada. As fixtures em
+`e2e/import-multibank.spec.ts` + 1 de `e2e/multi-account.spec.ts`). O cenário de
+`e2e/multi-account.spec.ts` importa dois extratos sintéticos em `Conta 01` e `Conta 02` pelo wizard
+(com seletor obrigatório de conta, aviso com `displayAlias` e DOM sem nome/sigla/COMPE/ISPB de
+banco), confere `GET /api/accounts` com DTO anônimo + `consolidated`, valida no `/dashboard` o
+**Demonstrativo Consolidado por Conta (Anonimizado)** (linhas = rodapé `TOTAL CONSOLIDADO` = card de
+saldo consolidado), o alerta âmbar de datas de corte divergentes, os cards de saldos positivos/uso
+total de cheque especial/limite total/limite disponível, o filtro `Todas as contas (Consolidado)` ↔
+`Conta 01` sincronizado com `?account=`, e o **Modo Discreto** (`Ctrl+Shift+H`) mascarando os
+montantes no DOM. Os 4 cenários de `e2e/import-multibank.spec.ts` cobrem upload de
+fixture sintética Itaú Uniclass com badge neutro (`Extrato reconhecido (padrão dedicado)`)/confiança/
+camada 1, saldo não verificável e exigência de escolha de conta; CAIXA “Extrato por período” com
+saldo reconciliado/fórmula, seletor obrigatório de conta, filtro **A revisar**, pré-visualização sem
+PII e payload de `POST /api/import` sem PII com `metadata.bank` fechado (`parserLayer`/`accountId`,
+sem `adapterId`/`profileId`/`bankCode`); fallback genérico camada 3 com selo de saldo e paridade
+pt-BR/en-US; layout inédito com mapeamento manual camada 4, confiança 100% e amostra do smart-parse
+sanitizada. As fixtures em
 `e2e/fixtures/statements/` usam somente dados fictícios. Os 5 cenários de `e2e/pwa.spec.ts`:
 `/manifest.webmanifest` público 200/standalone sem redirect; headers de `/sw.js` e ícones/apple-touch-icon
 200 `image/png`; `/offline` em desktop/mobile 390×844 pt-BR/en-US sem erros/CSP; Service Worker em
@@ -1933,7 +2146,19 @@ Itaú Uniclass (regressão zero) e CAIXA “Extrato por período”, catálogo d
 brasileiros (COMPE/ISPB/BANKID), fallback heurístico estrutural universal, smart-parse sanitizado
 para baixa confiança e mapeamento manual assistido; sanitização reforçada de PII mascarada/conta
 CAIXA/titular truncado com anti-ReDoS; metadados de importação fechados; preservação de
-`overdraftLimit` quando ausente; aviso de conta única; e testes Vitest/E2E com fixtures sintéticas.
+`overdraftLimit` quando ausente; e testes Vitest/E2E com fixtures sintéticas.
+
+Concluído nesta revisão o **modelo multi-conta anonimizado v1.6**: `Account` 1:N com alias neutro e
+campos de conciliação por conta; migração idempotente com backfill legado; pseudonimização
+`HMAC-SHA256` com `ACCOUNT_HASH_PEPPER` >= 32 bytes fail-closed em produção e token efêmero apenas em
+memória; seletor obrigatório de conta no wizard com rótulos neutros (zero nome/sigla/COMPE/ISPB/logo/cor
+de banco em UI/API/RSC/erros/auditoria/exportações); `ImportBatch.metadata.bank` fechado sem
+`adapterId`/`profileId`/`bankCode` + limpeza idempotente de legado; preservação de `overdraftLimit` e de
+saldo/data em importação retroativa; reconciliação cross-account PIX/TED_DOC; fórmulas consolidadas de
+saldo/positivos/cheque especial/limites; **Demonstrativo Consolidado por Conta (Anonimizado)** com
+rodapé, alerta âmbar de datas de corte divergentes, filtro `?account=all|<id>`, competência retroativa
+por conta, CSV `CWE-1236`, impressão/PDF e auditoria `privacy.report_exported`; e testes Vitest/E2E
+dedicados.
 
 Próximos passos planejados:
 
@@ -1942,11 +2167,9 @@ Próximos passos planejados:
 - `RefundPocketLedger` (livro-razão imutável de créditos/estornos) para auditoria financeira completa.
 - Reavaliar expiração de sessão/senha (15 dias) com opção de "lembrar dispositivo".
 - Opt-in explícito de Gemini (consentimento por usuário) e revisão de privacidade do provedor.
-- HMAC com pepper gerenciado (KMS/Vercel Secrets) para campos sensíveis.
+- Rotação gerenciada do `ACCOUNT_HASH_PEPPER` (KMS/Vercel Secrets) usando `fingerprintKeyVersion`.
 - Tabela `Session` (revogação individual por dispositivo) e RLS no Neon.
 - OpenTelemetry + Sentry com scrubbing de PII.
-- Modelo multi-conta no schema Prisma (`Account` com instituição/`bankCode`, saldos e limites por
-  conta) para importar extratos de várias instituições sem compartilhar a conta principal.
 - Suporte a múltiplas moedas e cartões e integração Open Finance.
 
 ## 17. Limitações conhecidas
@@ -1992,10 +2215,27 @@ Próximos passos planejados:
   (Compartilhar → Adicionar à Tela de Início), pois o sistema não expõe `beforeinstallprompt`.
 - O ícone Apple é servido pela convenção `src/app/apple-icon.png` (rota estática `/apple-icon.png`,
   sem hash de conteúdo no caminho); os ícones Android são servidos de `public/icons/`.
-- O modelo atual possui **conta única** (`Account` sem instituição/`bankCode` por conta): importar um
-  extrato de outra instituição pode atualizar o saldo da conta principal, e a pré-visualização exibe
-  aviso explícito de conta única. Multi-conta com saldos/limites por instituição é evolução futura do
-  schema Prisma (não alterado nesta entrega).
+- O modelo multi-conta é **anonimizado por design**: não existe campo de instituição/`bankCode`/
+  COMPE/ISPB no schema. A correspondência automática por token efêmero (`accountMatchKey`:
+  perfil + 4 últimos dígitos) só ocorre em extratos reconhecidos pelas Camadas 1/2 com sufixo de conta
+  identificável; em extratos genéricos (Camada 3), smart-parse/mapeamento manual (Camada 4) ou sem
+  sufixo, o wizard exige escolha explícita entre associar a uma conta existente ou criar uma nova
+  conta anonimizada. O token efêmero é usado apenas em memória no servidor para o HMAC e nunca é
+  persistido nem logado; apenas o hash opaco e `fingerprintKeyVersion` ficam no banco.
+- A migração `20261223000000_multi_account_anonymous` é idempotente e faz backfill de
+  `Transaction.accountId` apenas em transações de extrato legadas (source ≠ `MANUAL`, `statementId` e
+  `payslipId` nulos, `paymentMethod` diferente de `CREDIT_CARD`/`PAYROLL`) e de `ImportBatch.accountId`
+  somente em lotes `BANK_STATEMENT`. Cartão e holerite permanecem isolados (`accountId` nulo) e
+  transações manuais/legadas sem `accountId` são atribuídas à conta primária no histórico/filtro do
+  dashboard.
+- A importação retroativa (`lastStatementDate` mais antiga que a data de corte já salva na conta) grava
+  as transações e recalcula snapshots históricos, mas **não** sobrescreve saldo, abertura, data de corte
+  nem checksum atuais da conta; para atualizar a posição atual, importe o extrato mais recente.
+- O alerta âmbar de defasagem temporal compara `lastStatementDate` das contas ativas (> 3 dias ou meses
+  distintos, ou conta sem corte) e informa que a soma combina posições de datas diferentes; ele não
+  bloqueia a consolidação nem corrige divergências de datas automaticamente.
+- A consolidação considera apenas contas ativas; contas arquivadas (`isActive=false`) saem dos totais,
+  do demonstrativo e do filtro, mas mantêm histórico e podem ser reativadas via `PATCH /api/accounts/[id]`.
 - Extratos que não informam limite de cheque especial (ex.: CAIXA e bancos digitais) mantêm como
   `overdraftLimit: null` no payload e **preservam** o limite já cadastrado na conta; o limite só é
   sobrescrito quando o documento informa valor numérico positivo.
@@ -2159,7 +2399,7 @@ Próximos passos planejados:
 
 <!-- BEGIN GENERATED -->
 
-<!-- Gerado automaticamente por scripts/generate-docs.ts em 2026-12-19. -->
+<!-- Gerado automaticamente por scripts/generate-docs.ts em 2026-12-20. -->
 
 ### Categorias padrão
 
@@ -2223,7 +2463,12 @@ Próximos passos planejados:
 | Limites de payload | Importação: 2 MB / 5.000 linhas; smart-parse: 32 KB / 500 linhas; bulk: 500 IDs |
 | Sanitização client-side | Teto de 500.000 caracteres; CPF/CNPJ mascarados, conta CAIXA/multibanco e titular truncado; anti-ReDoS (< 200 ms em 50 KB); CSV de reembolso imune a Formula Injection (CWE-1236) |
 | Extratos bancários (multi-banco) | Arquitetura em 4 camadas: adaptadores dedicados (Itaú Uniclass e CAIXA "Extrato por período"), catálogo declarativo de 17 perfis (COMPE/ISPB), fallback heurístico universal e smart-parse sanitizado + mapeamento manual; checksum local `Saldo Inicial + Entradas − Saídas ≈ Saldo Final` (tolerância R$ 0,02, warning não bloqueante); arquivo bruto nunca sai do navegador |
-| Persistência de extrato | `Account.balance` atualizado pelo saldo final; `Account.overdraftLimit` só é sobrescrito quando o extrato informa limite explícito positivo (ausente preserva o valor existente); pré-visualização exibe aviso de conta única ao importar de outra instituição |
+| Multi-conta anonimizada | `Account` 1:N por usuário com `displayAlias` neutro (`Conta 01`, `Conta 02`...), `sortOrder`, `isActive`, `openingBalance`, `lastStatementDate`, `lastBalanceVerified`, `accountFingerprintHash` e `fingerprintKeyVersion`; `Transaction.accountId`/`transferGroupId` e `ImportBatch.accountId`; nenhum nome/COMPE/ISPB/logotipo/cor de instituição é persistido, exibido ou exportado |
+| Pseudonimização de conta (HMAC) | `HMAC-SHA256(ACCOUNT_HASH_PEPPER, userId + ':' + normalizedKey)` com pepper secreto de servidor `ACCOUNT_HASH_PEPPER` >= 32 bytes obrigatório em produção (fail-closed; nunca SHA-256 simples de código de banco); token efêmero de correspondência (perfil + 4 últimos dígitos) usado só em memória no servidor e nunca persistido/logado |
+| Persistência de extrato por conta | `balance`, `openingBalance`, `lastStatementDate` e `lastBalanceVerified` atualizados somente na conta alvo; importação retroativa (data de corte mais antiga) não sobrescreve saldo/data atuais; `Account.overdraftLimit` só é sobrescrito quando o extrato informa limite explícito positivo (ausente preserva o valor existente) |
+| Consolidação de saldos e cheque especial | Saldo consolidado = Σ saldo das contas ativas; saldos positivos = Σ saldo > 0; uso total de cheque especial = Σ |saldo| com saldo < 0 (nunca abate saldo positivo de outra conta); limite total = Σ limites > 0; limite disponível total = Σ max(0, limite + min(0, saldo)) por conta; alerta âmbar quando datas de corte divergem (> 3 dias ou meses distintos) |
+| Reconciliação entre contas próprias | `reconcileCrossAccountTransfers(userId)` pareia PIX/TED_DOC (EXPENSE na conta A ↔ INCOME na conta B ≠ A) com valor exato (tolerância R$ 0,00) e data ±1 dia; correspondência única converte ambas as pontas em `TRANSFER` com o mesmo `transferGroupId`, badge "Transferência entre contas próprias" e reconstrói `MonthlySnapshot`; execução automática após importações e em `POST /api/transactions/reconcile` |
+| Metadados e legado de importação | `ImportBatch.metadata.bank` fechado por Zod `.strict()` com `{ accountId, balanceVerified, openingBalance, parserLayer: DEDICATED|PROFILE|GENERIC|SMART_PARSE|MANUAL }` e agregados numéricos (sem `adapterId`/`profileId`/`bankCode`); `npm run import:clean-metadata` remove identificadores legados de forma idempotente e DTOs de leitura/exportação redigem esses campos |
 | Dependências client-side | SheetJS 0.20.3 (tarball oficial), `pdfjs-dist` com `isEvalSupported: false`, OCR self-hosted em `/ocr/` |
 | Modo demonstração | Fail-closed: `DEMO_MODE=true` proibido em `VERCEL_ENV=production` |
 | Privacidade visual | Modo Discreto (Ctrl/Cmd+Shift+H + auto-blur por aba/foco/inatividade 3 min) e Modo Índice Base 100 normalizado no servidor |

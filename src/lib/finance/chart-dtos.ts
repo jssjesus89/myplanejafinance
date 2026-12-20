@@ -67,6 +67,10 @@ export const CHART_IDS = [
 ] as const;
 export const chartIdSchema = z.enum(CHART_IDS);
 export type ChartId = z.infer<typeof chartIdSchema>;
+/** Identificador de auditoria para exportação do demonstrativo consolidado. */
+export const ACCOUNTS_CONSOLIDATED_EXPORT_ID = "accountsConsolidated" as const;
+export const exportReportIdSchema = z.enum([...CHART_IDS, ACCOUNTS_CONSOLIDATED_EXPORT_ID]);
+export type ExportReportId = z.infer<typeof exportReportIdSchema>;
 
 export const insightsModeSchema = z.enum(["nominal", "index"]);
 export type InsightsMode = z.infer<typeof insightsModeSchema>;
@@ -577,9 +581,15 @@ function buildLeaks(
     ? importMetadataSchema.safeParse(input.latestImport.metadata)
     : null;
   const bank = metaParsed?.success ? metaParsed.data.bank : undefined;
-  const checking = input.accounts.find((account) => account.kind === "checking") ?? input.accounts[0];
-  const overdraftUsed = Math.max(0, -toFiniteNumber(checking?.balance, 0));
-  const accountRate = Math.max(0, toFiniteNumber(checking?.monthlyRate, 0));
+  const activeAccounts = input.accounts.filter((account) => account.isActive !== false);
+  const overdraftUsed = activeAccounts.reduce(
+    (acc, account) => acc + Math.max(0, -toFiniteNumber(account.balance, 0)),
+    0,
+  );
+  const accountRate = Math.max(
+    0,
+    ...activeAccounts.map((account) => toFiniteNumber(account.monthlyRate, 0)),
+  );
 
   const period = input.periodTransactions;
   const expensesBySlug = new Map<string, number>();
@@ -818,8 +828,11 @@ function buildCorporateFloat(
     }
   }
   const totalRaw = personalRaw + professionalRaw;
-  const checking = input.accounts.find((account) => account.kind === "checking") ?? input.accounts[0];
-  const overdraftUsedRaw = Math.max(0, -toFiniteNumber(checking?.balance, 0));
+  const activeAccounts = input.accounts.filter((account) => account.isActive !== false);
+  const overdraftUsedRaw = activeAccounts.reduce(
+    (acc, account) => acc + Math.max(0, -toFiniteNumber(account.balance, 0)),
+    0,
+  );
   const cardInvoiceRaw = Math.max(0, toFiniteNumber(input.metrics.cardInvoice, 0));
   const pocketRaw = Math.max(0, toFiniteNumber(input.refundPocket, 0));
   const maskRaw = Math.min(pendingRaw, overdraftUsedRaw + cardInvoiceRaw);
@@ -1146,8 +1159,13 @@ function buildWealthCompass(
   mode: InsightsMode,
 ): InsightsWealthCompass {
   const classification = debtClassification(input);
-  const checking = input.accounts.find((account) => account.kind === "checking") ?? input.accounts[0];
-  const emergencyFundRaw = Math.max(0, input.refundPocket) + Math.max(0, toFiniteNumber(checking?.balance, 0));
+  const activeAccounts = input.accounts.filter((account) => account.isActive !== false);
+  const emergencyFundRaw =
+    Math.max(0, input.refundPocket) +
+    activeAccounts.reduce(
+      (acc, account) => acc + Math.max(0, toFiniteNumber(account.balance, 0)),
+      0,
+    );
   const monthlyExpensesRaw = Math.max(0, toFiniteNumber(input.metrics.monthlyExpenses, 0));
   const monthlyIncomeRaw = Math.max(0, toFiniteNumber(input.metrics.monthlyIncome, 0));
   const freeCashFlowRaw = normalizeZero(

@@ -352,6 +352,12 @@ test.describe("escopo unificado Pessoal x Profissional", () => {
 
     await expect(page.getByText("Pré-visualização sanitizada")).toBeVisible({ timeout: 30_000 });
     await expect(page.getByTestId("import-row-0")).toBeVisible();
+    // Extrato exige desambiguação explícita da conta anonimizada antes de confirmar.
+    await expect(page.getByTestId("import-account-select")).toBeVisible();
+    await page
+      .getByTestId("import-account-select")
+      .selectOption({ label: "Associar à conta existente (Conta 01)" });
+    await expect(page.getByTestId("import-account-warning")).toContainText("Conta 01");
 
     // Coluna Escopo com <ScopeToggle /> + <ScopeReasonBadge /> em INCOME e EXPENSE.
     await expect(page.getByTestId("import-scope-0")).toHaveAttribute("data-scope", "PROFESSIONAL");

@@ -38,7 +38,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input, Select } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { ApiError, postJson } from "@/lib/client";
+import { ApiError, getJson, postJson } from "@/lib/client";
 import {
   detectHolderName,
   mergeFindings,
@@ -53,7 +53,10 @@ import { extractInstallment } from "@/lib/import/parse";
 import { countPayslipPII } from "@/lib/import/payslip";
 import { inferPaymentMethod, normalizePaymentMethod } from "@/lib/finance/payment-method";
 import { summarizePayslipItems } from "@/lib/finance/payslip";
-import { listBankStatementAdapters } from "@/lib/import/statement-engine";
+import { buildStatementAccountMatchKey } from "@/lib/import/account-token";
+import { parserLayerFromStatementInfo } from "@/lib/import/metadata";
+import { nextAccountAlias } from "@/lib/accounts/alias";
+import type { PublicAccountDto } from "@/lib/accounts/consolidated";
 import type {
   BankStatementParseInfo,
   DocumentMetadata,
@@ -79,6 +82,7 @@ import type {
   ReconciliationKind,
   SanitizedRow,
   ScopeReason,
+  StatementParserLayer,
   TransactionScope,
   TransactionType,
 } from "@/lib/types";
@@ -108,16 +112,23 @@ type ImportResult = {
     accountUpdated: boolean;
     accountBalance: number | null;
     overdraftLimit: number | null;
+    accountId?: string | null;
+    accountDisplayAlias?: string | null;
+    retroactiveStatement?: boolean;
     recurringUpserted: number;
     debtsCreated: number;
     debtsUpdated: number;
     cardPaymentsReconciled?: number;
+    crossAccountPairs?: number;
     payslipId?: string | null;
     payslipReplaced?: boolean;
     payslipKeptDefinitive?: boolean;
     payslipBankReconciled?: number;
     payslipLoansClosed?: number;
   };
+  accountId?: string | null;
+  accountDisplayAlias?: string | null;
+  crossAccountPairs?: number;
   payslip?: {
     id: string | null;
     replacedProvisional: boolean;
@@ -166,10 +177,24 @@ function transactionTypeFor(
   return "EXPENSE";
 }
 
-function metadataPayload(metadata: DocumentMetadata) {
+function metadataPayload(
+  metadata: DocumentMetadata,
+  options?: { accountId?: string | null; parserLayer?: StatementParserLayer },
+) {
   const { documentType: _documentType, totals: _totals, ...rest } = metadata;
   void _documentType;
   void _totals;
+  if (rest.bank) {
+    const rawBank = rest.bank as Record<string, unknown>;
+    const safeBank: Record<string, unknown> = { ...rawBank };
+    // Defesa em profundidade: nunca envia identificadores de instituição.
+    for (const legacyKey of ["adapterId", "profileId", "bankCode", "bankName"]) {
+      delete safeBank[legacyKey];
+    }
+    if (options?.accountId) safeBank.accountId = options.accountId;
+    if (options?.parserLayer) safeBank.parserLayer = options.parserLayer;
+    (rest as { bank?: Record<string, unknown> }).bank = safeBank;
+  }
   return rest;
 }
 
@@ -220,6 +245,15 @@ function needsScopeReview(row: SanitizedRow): boolean {
   return AMBIGUOUS_SCOPE_EXPENSE_PATTERN.test(normalizeText(row.description ?? ""));
 }
 
+async function fetchAccountsList(): Promise<PublicAccountDto[]> {
+  try {
+    const data = await getJson<{ accounts?: PublicAccountDto[] }>("/api/accounts");
+    return Array.isArray(data.accounts) ? data.accounts : [];
+  } catch {
+    return [];
+  }
+}
+
 export function ImportWizard({
   categories,
   merchantRules,
@@ -234,14 +268,15 @@ export function ImportWizard({
   const { t, formatCurrency, formatPercent, categoryName } = useI18n();
   const docTypeLabel = (type: ImportDocumentType) => t(`import.docType.${type}` as MessageKey);
   const docTypeHint = (type: ImportDocumentType) => t(`import.docHint.${type}` as MessageKey);
-  const statementAdapterLabel = (info: BankStatementParseInfo | null | undefined) =>
-    info
-      ? info.adapterId === "generic-bank-statement"
-        ? t("import.adapter.genericLabel")
-        : info.adapterId === "manual-mapping"
-          ? t("import.adapter.manualLabel")
-          : info.adapterLabel
-      : "";
+  // Rótulo 100% neutro: nunca exibe nome/sigla/COMPE/ISPB do banco na UI/DOM.
+  const statementAdapterLabel = (info: BankStatementParseInfo | null | undefined) => {
+    if (!info) return "";
+    if (info.adapterId === "generic-bank-statement") return t("import.adapter.genericLabel");
+    if (info.adapterId === "manual-mapping") return t("import.adapter.manualLabel");
+    if (info.layer === 1) return t("import.adapter.dedicatedLabel");
+    if (info.layer === 2) return t("import.adapter.profileLabel");
+    return t("import.adapter.genericLabel");
+  };
   const inputRef = React.useRef<HTMLInputElement>(null);
   const [fileInfo, setFileInfo] = React.useState<{ name: string; size: number } | null>(null);
   const [documentType, setDocumentType] = React.useState<ImportDocumentType>("BANK_STATEMENT");
@@ -252,6 +287,12 @@ export function ImportWizard({
   const [statementInfo, setStatementInfo] = React.useState<BankStatementParseInfo | null>(null);
   const [manualTable, setManualTable] = React.useState<StatementManualTableInfo | null>(null);
   const [adapterOverride, setAdapterOverride] = React.useState<string>("");
+  const [accounts, setAccounts] = React.useState<PublicAccountDto[]>([]);
+  const [accountSelection, setAccountSelection] = React.useState<string>("");
+  const [accountMatchKey, setAccountMatchKey] = React.useState<string | null>(null);
+  const [accountResolveState, setAccountResolveState] = React.useState<
+    "idle" | "matched" | "unmatched"
+  >("idle");
   const [manualMappingDraft, setManualMappingDraft] =
     React.useState<StatementManualMapping | null>(null);
   const [smartParseAssist, setSmartParseAssist] = React.useState<"idle" | "used" | "fallback">(
@@ -307,6 +348,22 @@ export function ImportWizard({
   const [scopeRuleSaveError, setScopeRuleSaveError] = React.useState<string | null>(null);
   const [linkableOpportunity, setLinkableOpportunity] = React.useState(false);
 
+  const refreshAccounts = React.useCallback(async (): Promise<PublicAccountDto[]> => {
+    const list = await fetchAccountsList();
+    setAccounts(list);
+    return list;
+  }, []);
+
+  React.useEffect(() => {
+    let active = true;
+    void fetchAccountsList().then((list) => {
+      if (active) setAccounts(list);
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
   const reset = () => {
     setFileInfo(null);
     setRows([]);
@@ -315,6 +372,9 @@ export function ImportWizard({
     setStatementInfo(null);
     setManualTable(null);
     setAdapterOverride("");
+    setAccountSelection("");
+    setAccountMatchKey(null);
+    setAccountResolveState("idle");
     setManualMappingDraft(null);
     setSmartParseAssist("idle");
     setDetection(null);
@@ -361,6 +421,9 @@ export function ImportWizard({
     setStatementInfo(null);
     setManualTable(null);
     setManualMappingDraft(null);
+    setAccountSelection("");
+    setAccountMatchKey(null);
+    setAccountResolveState("idle");
     setSmartParseAssist("idle");
     setParsing(true);
     setFileInfo({ name: file.name, size: file.size });
@@ -384,6 +447,49 @@ export function ImportWizard({
       setManualMappingDraft(
         parseOverrides?.manualMapping ?? parsed.manualTable?.suggestedMapping ?? null,
       );
+
+      // Correspondência anônima de conta (BANK_STATEMENT): token efêmero
+      // perfil+sufixo(4) → /api/accounts/resolve devolve apenas accountId|null.
+      const matchKey =
+        documentType === "BANK_STATEMENT"
+          ? buildStatementAccountMatchKey({
+              statementInfo: parsed.statementInfo ?? null,
+              text: parsed.text ?? "",
+            })
+          : null;
+      setAccountMatchKey(matchKey);
+      if (documentType === "BANK_STATEMENT") {
+        const currentAccounts = await refreshAccounts();
+        let matchedAccountId: string | null = null;
+        if (matchKey) {
+          try {
+            const resolved = await postJson<{ accountId?: string | null }>(
+              "/api/accounts/resolve",
+              { accountMatchKey: matchKey },
+            );
+            if (
+              resolved.accountId &&
+              currentAccounts.some(
+                (account) => account.id === resolved.accountId && account.isActive !== false,
+              )
+            ) {
+              matchedAccountId = resolved.accountId;
+            }
+          } catch {
+            matchedAccountId = null;
+          }
+        }
+        if (matchedAccountId) {
+          setAccountSelection(`existing:${matchedAccountId}`);
+          setAccountResolveState("matched");
+        } else {
+          setAccountSelection("");
+          setAccountResolveState("unmatched");
+        }
+      } else {
+        setAccountSelection("");
+        setAccountResolveState("idle");
+      }
       setDetection({
         documentType: parsed.detection.documentType,
         confidence: parsed.detection.confidence,
@@ -601,7 +707,7 @@ export function ImportWizard({
 
       if (!sanitizedRows.length) {
         const actionable = parsed.warnings.find((warning) =>
-          /OCR do PDF indisponível|OCR local não reconheceu|Nenhum lançamento CAIXA|Baixa confiança|Estrutura do extrato|mapeamento manual/i.test(
+          /OCR do PDF indisponível|OCR local não reconheceu|Nenhum lançamento reconhecido|Baixa confiança|Estrutura do extrato|mapeamento manual/i.test(
             warning,
           ),
         );
@@ -791,6 +897,19 @@ export function ImportWizard({
 
   const submit = async () => {
     if (!rows.length) return;
+    const existingAccountId = accountSelection.startsWith("existing:")
+      ? accountSelection.slice("existing:".length)
+      : null;
+    const isNewAccountSelection = accountSelection === "new";
+    if (
+      documentType === "BANK_STATEMENT" &&
+      statementInfo &&
+      !existingAccountId &&
+      !isNewAccountSelection
+    ) {
+      setError(t("import.account.requiredText"));
+      return;
+    }
     setSending(true);
     setError(null);
 
@@ -803,11 +922,26 @@ export function ImportWizard({
       return;
     }
 
-    // Payload mínimo: nenhum nome de arquivo, CPF, conta, cartão ou texto bruto.
+    const parserLayerForPayload: StatementParserLayer | undefined =
+      documentType === "BANK_STATEMENT" && statementInfo
+        ? smartParseAssist === "used"
+          ? "SMART_PARSE"
+          : parserLayerFromStatementInfo({
+              layer: statementInfo.layer,
+              manual: statementInfo.adapterId === "manual-mapping",
+            })
+        : undefined;
+
+    // Payload mínimo: nenhum nome de arquivo, CPF, conta, cartão, banco ou texto bruto.
     const payload: Record<string, unknown> = {
       source,
       documentType,
-      metadata: metadata ? metadataPayload(metadata) : undefined,
+      metadata: metadata
+        ? metadataPayload(metadata, {
+            accountId: existingAccountId,
+            parserLayer: parserLayerForPayload,
+          })
+        : undefined,
       rows: rows.map((row) => {
         const scope = row.type === "TRANSFER" ? "PERSONAL" : rowScope(row);
         return {
@@ -826,6 +960,16 @@ export function ImportWizard({
         };
       }),
     };
+
+    if (documentType === "BANK_STATEMENT" && statementInfo) {
+      if (isNewAccountSelection) {
+        payload.targetAccount = { mode: "NEW" };
+      } else if (existingAccountId) {
+        payload.targetAccount = { mode: "EXISTING", accountId: existingAccountId };
+      }
+      // Token efêmero: usado só no HMAC do servidor e descartado; nunca persistido.
+      if (accountMatchKey) payload.accountMatchKey = accountMatchKey;
+    }
 
     if (contract.mode !== "NONE" && financing) {
       payload.contracts = [
@@ -869,8 +1013,13 @@ export function ImportWizard({
       setRows([]);
       setFutureRows([]);
       setMetadata(null);
+      setStatementInfo(null);
+      setAccountSelection("");
+      setAccountMatchKey(null);
+      setAccountResolveState("idle");
       setScopeEditNotice(null);
       setCategoryEditNotice(null);
+      void refreshAccounts();
       // Limpa o cache SWR e o cache de RSC para o Dashboard refletir na hora.
       await mutateSWR(() => true, undefined, { revalidate: false });
       router.prefetch("/dashboard");
@@ -889,6 +1038,19 @@ export function ImportWizard({
   ).length;
   const reconciledCount = rows.filter((row) => row.reconciliationKind).length;
   const total = rows.reduce((acc, row) => acc + row.amount, 0);
+  const activeAccounts = accounts.filter((account) => account.isActive !== false);
+  const selectedExistingAccountId = accountSelection.startsWith("existing:")
+    ? accountSelection.slice("existing:".length)
+    : null;
+  const selectedExistingAccount =
+    accounts.find((account) => account.id === selectedExistingAccountId) ?? null;
+  const nextAliasForNewAccount = nextAccountAlias(accounts);
+  const accountChoiceMissing =
+    documentType === "BANK_STATEMENT" && Boolean(statementInfo) && !accountSelection;
+  const selectedAccountAlias =
+    accountSelection === "new"
+      ? nextAliasForNewAccount
+      : selectedExistingAccount?.displayAlias ?? "";
 
   const visibleRows = React.useMemo(
     () =>
@@ -1051,15 +1213,10 @@ export function ImportWizard({
                   disabled={parsing}
                 >
                   <option value="">{t("import.adapter.auto")}</option>
-                  {listBankStatementAdapters().map((choice) => (
-                    <option key={choice.id} value={choice.id}>
-                      {choice.id === "generic-bank-statement"
-                        ? t("import.adapter.genericLabel")
-                        : choice.id === "manual-mapping"
-                          ? t("import.adapter.manualLabel")
-                          : choice.label}
-                    </option>
-                  ))}
+                  <option value="generic-bank-statement">
+                    {t("import.adapter.genericLabel")}
+                  </option>
+                  <option value="manual-mapping">{t("import.adapter.manualLabel")}</option>
                 </Select>
               </label>
               {statementInfo ? (
@@ -1295,8 +1452,7 @@ export function ImportWizard({
             </label>
             {fileInfo ? (
               <p className="mt-3 text-center text-[11px] text-muted-foreground">
-                {t("import.localFile", {
-                  name: fileInfo.name,
+                {t("import.localFileNeutral", {
                   size: (fileInfo.size / 1024).toFixed(0),
                 })}
               </p>
@@ -1378,13 +1534,54 @@ export function ImportWizard({
       ) : null}
 
       {documentType === "BANK_STATEMENT" && statementInfo ? (
-        <Alert
-          variant="warning"
-          title={t("import.singleAccount.title")}
-          data-testid="import-single-account-warning"
-        >
-          {t("import.singleAccount.text")}
-        </Alert>
+        <Card data-testid="statement-account-card">
+          <CardContent className="space-y-3 p-4">
+            <div className="space-y-1.5">
+              <Label htmlFor="import-account-select">{t("import.account.label")}</Label>
+              <Select
+                id="import-account-select"
+                data-testid="import-account-select"
+                value={accountSelection}
+                onChange={(event) => setAccountSelection(event.target.value)}
+                className="h-9 w-full max-w-md text-xs"
+              >
+                <option value="">{t("import.account.placeholder")}</option>
+                {activeAccounts.map((account) => (
+                  <option key={account.id} value={`existing:${account.id}`}>
+                    {t("import.account.existingOption", { alias: account.displayAlias })}
+                  </option>
+                ))}
+                <option value="new">
+                  {t("import.account.newOption", { alias: nextAliasForNewAccount })}
+                </option>
+              </Select>
+            </div>
+            {accountResolveState === "matched" ? (
+              <p className="text-[11px] text-muted-foreground" data-testid="import-account-matched">
+                {t("import.account.matchedHint")}
+              </p>
+            ) : null}
+            {accountChoiceMissing ? (
+              <Alert
+                variant="warning"
+                title={t("import.account.requiredTitle")}
+                data-testid="import-account-required"
+              >
+                {t("import.account.requiredText")}
+              </Alert>
+            ) : null}
+            {!accountChoiceMissing && accountSelection ? (
+              <Alert variant="info" data-testid="import-account-warning">
+                {accountSelection === "new"
+                  ? t("import.account.willCreate", { alias: selectedAccountAlias })
+                  : t("import.account.willUpdate", { alias: selectedAccountAlias })}
+              </Alert>
+            ) : null}
+            <p className="text-[11px] text-muted-foreground">
+              {t("import.account.privacyNote")}
+            </p>
+          </CardContent>
+        </Card>
       ) : null}
 
       {documentType === "BANK_STATEMENT" &&
@@ -2213,7 +2410,12 @@ export function ImportWizard({
                 <Button variant="ghost" onClick={reset} className="text-muted-foreground">
                   <Trash2 className="size-4" /> {t("import.discardFile")}
                 </Button>
-                <Button size="lg" onClick={submit} disabled={sending}>
+                <Button
+                  size="lg"
+                  onClick={submit}
+                  disabled={sending || accountChoiceMissing}
+                  data-testid="import-submit"
+                >
                   {sending ? <Loader2 className="size-4 animate-spin" /> : <ShieldCheck className="size-4" />}
                   {sending ? t("import.sendingClean") : t("import.preview.send", { count: rows.length })}
                 </Button>

@@ -15,7 +15,6 @@ import {
   summarizeTransactions,
 } from "@/lib/finance/periods";
 import {
-  accumulatedBalanceUntil,
   buildMonthHistory,
   buildPeriodComparison,
   isRetroactiveMonth,
@@ -29,12 +28,28 @@ import {
   resolveScopeFields,
 } from "@/lib/finance/scope";
 import {
+  CROSS_ACCOUNT_TRANSFER_NOTE,
+  findCrossAccountTransferPairs,
   isCardPaymentDescription,
   matchCardPaymentToStatement,
   type CardPaymentStatementMatch,
   type CardStatementPaymentCandidate,
 } from "@/lib/import/reconcile";
 import { SALARY_RECONCILED_NOTE } from "@/lib/reconciliation-display";
+import { nextAccountAlias, nextAccountSortOrder } from "@/lib/accounts/alias";
+import {
+  computeAccountFingerprintHash,
+  normalizeAccountMatchKey,
+} from "@/lib/accounts/privacy";
+import {
+  activeAccountsSorted,
+  buildAccountsConsolidatedReport,
+  summarizeConsolidatedAccounts,
+  toPublicAccountDto,
+  type AccountsConsolidatedSummary,
+  type PublicAccountDto,
+} from "@/lib/accounts/consolidated";
+import { sanitizeLegacyImportMetadata } from "@/lib/import/metadata";
 import { sanitizeDescription } from "@/lib/sanitizer";
 import { env } from "@/lib/env";
 import {
@@ -185,6 +200,8 @@ function mapTransaction(tx: any): Transaction {
     paymentMethod,
     statementId: tx.statementId ?? null,
     payslipId: tx.payslipId ?? null,
+    accountId: tx.accountId ?? null,
+    transferGroupId: tx.transferGroupId ?? null,
     city: tx.city ?? null,
     notes: tx.notesEncrypted ? decryptSensitive(tx.notesEncrypted) : tx.notes ?? null,
     createdAt: iso(tx.createdAt) ?? new Date().toISOString(),
@@ -332,9 +349,16 @@ function mapAccount(account: any): Account {
     id: account.id,
     name: account.name,
     kind: account.kind,
+    displayAlias: account.displayAlias ?? "Conta 01",
+    sortOrder: Number.isFinite(account.sortOrder) ? Number(account.sortOrder) : 1,
+    isActive: account.isActive !== false,
     balance: n(account.balance),
     overdraftLimit: account.overdraftLimit == null ? null : n(account.overdraftLimit),
     monthlyRate: n(account.monthlyRate),
+    openingBalance: account.openingBalance == null ? null : n(account.openingBalance),
+    lastStatementDate: iso(account.lastStatementDate),
+    lastBalanceVerified:
+      typeof account.lastBalanceVerified === "boolean" ? account.lastBalanceVerified : null,
   };
 }
 
@@ -986,6 +1010,7 @@ export async function deleteUserAccount(userId: string): Promise<void> {
     state.categories = [];
     state.transactions = [];
     state.accounts = [];
+    state.accountFingerprints = {};
     state.debts = [];
     state.recurring = [];
     state.refundPockets.clear();
@@ -1268,6 +1293,9 @@ export async function provisionUserData(userId: string) {
         userId,
         name: "Conta corrente",
         kind: "checking",
+        displayAlias: "Conta 01",
+        sortOrder: 1,
+        isActive: true,
         balance: MONTHLY_REFERENCE.overdraftBalance,
         overdraftLimit: MONTHLY_REFERENCE.overdraftLimit,
         monthlyRate: MONTHLY_REFERENCE.overdraftMonthlyRate,
@@ -1854,6 +1882,8 @@ export type TransactionInput = {
   paymentMethod?: PaymentMethod | null;
   statementId?: string | null;
   payslipId?: string | null;
+  accountId?: string | null;
+  transferGroupId?: string | null;
   city?: string | null;
   notes?: string | null;
 };
@@ -1889,6 +1919,8 @@ export async function createTransaction(userId: string, input: TransactionInput)
       paymentMethod: normalizePaymentMethod(input.paymentMethod),
       statementId: input.statementId ?? null,
       payslipId: input.payslipId ?? null,
+      accountId: input.accountId ?? null,
+      transferGroupId: input.transferGroupId ?? null,
       city: input.city ?? null,
       notes: input.notes ?? null,
       createdAt: new Date().toISOString(),
@@ -1914,6 +1946,8 @@ export async function createTransaction(userId: string, input: TransactionInput)
       paymentMethod: (normalizePaymentMethod(input.paymentMethod) ?? null) as any,
       statementId: input.statementId ?? null,
       payslipId: input.payslipId ?? null,
+      accountId: input.accountId ?? null,
+      transferGroupId: input.transferGroupId ?? null,
       city: input.city ?? null,
       notesEncrypted: input.notes ? encryptSensitive(input.notes) : null,
     },
@@ -3462,7 +3496,40 @@ export async function resetFinancialData(
     state.creditCardStatements = [];
     state.payslips = [];
     state.refundPockets.set(userId, 0);
-    for (const account of state.accounts) account.balance = 0;
+    state.accountFingerprints = {};
+    const primaryDemoAccount =
+      state.accounts
+        .slice()
+        .sort(
+          (a, b) =>
+            (a.sortOrder ?? 1) - (b.sortOrder ?? 1) || a.id.localeCompare(b.id),
+        )[0] ??
+      ({
+        id: `acc-${randomUUID()}`,
+        name: "Conta corrente",
+        kind: "checking",
+        displayAlias: "Conta 01",
+        sortOrder: 1,
+        isActive: true,
+        balance: 0,
+        overdraftLimit: null,
+        monthlyRate: 0.08,
+        openingBalance: null,
+        lastStatementDate: null,
+        lastBalanceVerified: null,
+      } satisfies Account);
+    Object.assign(primaryDemoAccount, {
+      name: "Conta corrente",
+      kind: "checking",
+      displayAlias: "Conta 01",
+      sortOrder: 1,
+      isActive: true,
+      balance: 0,
+      openingBalance: null,
+      lastStatementDate: null,
+      lastBalanceVerified: null,
+    });
+    state.accounts = [primaryDemoAccount];
     return counts;
   }
 
@@ -3471,6 +3538,11 @@ export async function resetFinancialData(
     const accountsWithBalance = await tx.account.count({
       where: { userId, NOT: { balance: 0 } },
     });
+    const existingAccounts = await tx.account.findMany({
+      where: { userId },
+      orderBy: [{ sortOrder: "asc" }, { createdAt: "asc" }, { id: "asc" }],
+    });
+    const primaryAccount = existingAccounts[0] ?? null;
     const transactions = await tx.transaction.deleteMany({ where: { userId } });
     const debts = await tx.debt.deleteMany({ where: { userId } });
     const recurring = await tx.recurringExpense.deleteMany({ where: { userId } });
@@ -3487,7 +3559,38 @@ export async function resetFinancialData(
       create: { userId, balance: 0 },
       update: { balance: 0 },
     });
-    await tx.account.updateMany({ where: { userId }, data: { balance: 0 } });
+    if (primaryAccount) {
+      await tx.account.deleteMany({
+        where: { userId, id: { not: primaryAccount.id } },
+      });
+      await tx.account.update({
+        where: { id: primaryAccount.id },
+        data: {
+          displayAlias: "Conta 01",
+          sortOrder: 1,
+          isActive: true,
+          balance: 0,
+          accountFingerprintHash: null,
+          fingerprintKeyVersion: 1,
+          openingBalance: null,
+          lastStatementDate: null,
+          lastBalanceVerified: null,
+        },
+      });
+    } else {
+      await tx.account.create({
+        data: {
+          userId,
+          name: "Conta corrente",
+          kind: "checking",
+          displayAlias: "Conta 01",
+          sortOrder: 1,
+          isActive: true,
+          balance: 0,
+          monthlyRate: 0.08,
+        },
+      });
+    }
 
     return {
       transactions: transactions.count,
@@ -3667,10 +3770,365 @@ function mapCreditCardStatement(row: any): CreditCardStatement {
 export async function getAccounts(userId: string): Promise<Account[]> {
   if (isDemoMode()) {
     const state = await getDemoState();
-    return state.accounts.map((a) => ({ ...a }));
+    return state.accounts
+      .slice()
+      .sort(
+        (a, b) =>
+          (a.sortOrder ?? 1) - (b.sortOrder ?? 1) || a.id.localeCompare(b.id),
+      )
+      .map((a) => ({ ...a }));
   }
-  const rows = await db().account.findMany({ where: { userId } });
+  const rows = await db().account.findMany({
+    where: { userId },
+    orderBy: [{ sortOrder: "asc" }, { createdAt: "asc" }, { id: "asc" }],
+  });
   return rows.map(mapAccount);
+}
+
+export type AccountUpdateInput = {
+  displayAlias?: string;
+  sortOrder?: number;
+  isActive?: boolean;
+};
+
+export type PublicAccountsOverview = {
+  accounts: PublicAccountDto[];
+  consolidated: AccountsConsolidatedSummary;
+};
+
+/** DTO público de contas: somente rótulo neutro e números (zero marca/banco/hash). */
+export async function getPublicAccountsOverview(
+  userId: string,
+): Promise<PublicAccountsOverview> {
+  const accounts = await getAccounts(userId);
+  const sorted = accounts
+    .slice()
+    .sort(
+      (a, b) => (a.sortOrder ?? 1) - (b.sortOrder ?? 1) || a.id.localeCompare(b.id),
+    );
+  return {
+    accounts: sorted.map(toPublicAccountDto),
+    consolidated: summarizeConsolidatedAccounts(sorted),
+  };
+}
+
+export async function updateAccountForUser(
+  userId: string,
+  id: string,
+  input: AccountUpdateInput,
+): Promise<PublicAccountDto | null> {
+  if (isDemoMode()) {
+    const state = await getDemoState();
+    const account = state.accounts.find((item) => item.id === id);
+    if (!account) return null;
+    if (input.displayAlias !== undefined) account.displayAlias = input.displayAlias;
+    if (input.sortOrder !== undefined) account.sortOrder = input.sortOrder;
+    if (input.isActive !== undefined) account.isActive = input.isActive;
+    return toPublicAccountDto(account);
+  }
+  const existing = await db().account.findFirst({ where: { id, userId } });
+  if (!existing) return null;
+  const updated = await db().account.update({
+    where: { id: existing.id },
+    data: {
+      ...(input.displayAlias !== undefined ? { displayAlias: input.displayAlias } : {}),
+      ...(input.sortOrder !== undefined ? { sortOrder: input.sortOrder } : {}),
+      ...(input.isActive !== undefined ? { isActive: input.isActive } : {}),
+    },
+  });
+  return toPublicAccountDto(mapAccount(updated));
+}
+
+export type ResolveImportAccountInput = {
+  documentType?: ImportDocumentType | null;
+  metadata?: DocumentMetadata | null;
+  targetAccount?:
+    | { mode: "EXISTING"; accountId: string }
+    | { mode: "NEW" }
+    | null;
+  /** Token efêmero (em memória) usado apenas para calcular o HMAC. */
+  accountMatchKey?: string | null;
+};
+
+export type ResolvedImportAccount = {
+  id: string;
+  displayAlias: string;
+  sortOrder: number;
+  isActive: boolean;
+  created: boolean;
+  fingerprintKeyVersion: number;
+};
+
+function resolvedAccountDto(
+  account: Account,
+  created: boolean,
+): ResolvedImportAccount {
+  return {
+    id: account.id,
+    displayAlias: account.displayAlias ?? "Conta 01",
+    sortOrder: account.sortOrder ?? 1,
+    isActive: account.isActive !== false,
+    created,
+    fingerprintKeyVersion: 1,
+  };
+}
+
+function ensureNotArchived(account: Account) {
+  if (account.isActive === false) {
+    const error = new Error("Conta arquivada. Reative a conta antes de importar.");
+    (error as Error & { code?: string }).code = "ACCOUNT_INACTIVE";
+    throw error;
+  }
+}
+
+function createDemoAnonymousAccount(
+  state: Awaited<ReturnType<typeof getDemoState>>,
+  matchHash: string | null,
+): Account {
+  state.accountFingerprints ??= {};
+  const alias = nextAccountAlias(state.accounts);
+  const sortOrder = nextAccountSortOrder(state.accounts);
+  if (matchHash) {
+    for (const [accountId, fp] of Object.entries(state.accountFingerprints)) {
+      if (fp.hash === matchHash) delete state.accountFingerprints[accountId];
+    }
+  }
+  const account: Account = {
+    id: `acc-${randomUUID()}`,
+    name: alias,
+    kind: "checking",
+    displayAlias: alias,
+    sortOrder,
+    isActive: true,
+    balance: 0,
+    overdraftLimit: null,
+    monthlyRate: 0.08,
+    openingBalance: null,
+    lastStatementDate: null,
+    lastBalanceVerified: null,
+  };
+  state.accounts.push(account);
+  if (matchHash) {
+    state.accountFingerprints[account.id] = { hash: matchHash, keyVersion: 1 };
+  }
+  return account;
+}
+
+function bindDemoFingerprint(
+  state: Awaited<ReturnType<typeof getDemoState>>,
+  account: Account,
+  matchHash: string | null,
+) {
+  if (!matchHash) return;
+  state.accountFingerprints ??= {};
+  if (state.accountFingerprints[account.id]) return;
+  for (const [accountId, fp] of Object.entries(state.accountFingerprints)) {
+    if (accountId !== account.id && fp.hash === matchHash) {
+      delete state.accountFingerprints[accountId];
+    }
+  }
+  state.accountFingerprints[account.id] = { hash: matchHash, keyVersion: 1 };
+}
+
+async function createPrismaAnonymousAccount(
+  client: any,
+  userId: string,
+  matchHash: string | null,
+): Promise<Account> {
+  const accounts = await client.account.findMany({
+    where: { userId },
+    select: { id: true, displayAlias: true, sortOrder: true, createdAt: true },
+  });
+  const alias = nextAccountAlias(accounts);
+  const sortOrder = nextAccountSortOrder(accounts);
+  if (matchHash) {
+    // Evita colisão no índice único (userId, accountFingerprintHash) quando o
+    // usuário escolhe criar nova conta mesmo com token semelhante.
+    await client.account.updateMany({
+      where: { userId, accountFingerprintHash: matchHash },
+      data: { accountFingerprintHash: null },
+    });
+  }
+  const created = await client.account.create({
+    data: {
+      userId,
+      name: alias,
+      kind: "checking",
+      displayAlias: alias,
+      sortOrder,
+      isActive: true,
+      balance: 0,
+      overdraftLimit: null,
+      monthlyRate: 0.08,
+      accountFingerprintHash: matchHash,
+      fingerprintKeyVersion: 1,
+    },
+  });
+  return mapAccount(created);
+}
+
+/**
+ * Resolve a conta anonimizada alvo de uma importação BANK_STATEMENT:
+ * 1) seleção explícita EXISTING/NEW do wizard;
+ * 2) `metadata.bank.accountId` (compatibilidade/API);
+ * 3) correspondência por HMAC do token efêmero (conta ativa);
+ * 4) fallback legado para a conta primária ativa (ou cria Conta 01).
+ * O token efêmero nunca é persistido nem logado; apenas o HMAC opaco é salvo.
+ */
+export async function resolveImportAccount(
+  userId: string,
+  input: ResolveImportAccountInput,
+): Promise<ResolvedImportAccount | null> {
+  if (input.documentType !== "BANK_STATEMENT") return null;
+  const normalizedKey = normalizeAccountMatchKey(input.accountMatchKey ?? "");
+  const matchHash = normalizedKey
+    ? computeAccountFingerprintHash(userId, normalizedKey)
+    : null;
+  const target = input.targetAccount ?? null;
+
+  if (isDemoMode()) {
+    const state = await getDemoState();
+    state.accountFingerprints ??= {};
+    state.accounts.forEach((account) => {
+      if (account.displayAlias == null) {
+        account.displayAlias = `Conta ${String(account.sortOrder ?? 1).padStart(2, "0")}`;
+      }
+      if (account.sortOrder == null) account.sortOrder = 1;
+      if (account.isActive == null) account.isActive = true;
+    });
+
+    if (target?.mode === "EXISTING") {
+      const account = state.accounts.find((item) => item.id === target.accountId);
+      if (!account) {
+        const error = new Error("Conta não encontrada.");
+        (error as Error & { code?: string }).code = "ACCOUNT_NOT_FOUND";
+        throw error;
+      }
+      ensureNotArchived(account);
+      bindDemoFingerprint(state, account, matchHash);
+      return resolvedAccountDto(account, false);
+    }
+    if (target?.mode === "NEW") {
+      const account = createDemoAnonymousAccount(state, matchHash);
+      return resolvedAccountDto(account, true);
+    }
+    const metadataAccountId = input.metadata?.bank?.accountId ?? null;
+    if (metadataAccountId) {
+      const account = state.accounts.find((item) => item.id === metadataAccountId);
+      if (!account) {
+        const error = new Error("Conta não encontrada.");
+        (error as Error & { code?: string }).code = "ACCOUNT_NOT_FOUND";
+        throw error;
+      }
+      ensureNotArchived(account);
+      bindDemoFingerprint(state, account, matchHash);
+      return resolvedAccountDto(account, false);
+    }
+    if (matchHash) {
+      const matchedId = Object.entries(state.accountFingerprints).find(
+        ([accountId, fp]) =>
+          fp.hash === matchHash &&
+          state.accounts.some((item) => item.id === accountId && item.isActive !== false),
+      )?.[0];
+      const matched = matchedId
+        ? state.accounts.find((item) => item.id === matchedId)
+        : null;
+      if (matched) return resolvedAccountDto(matched, false);
+    }
+    const primary =
+      activeAccountsSorted(state.accounts)[0] ??
+      createDemoAnonymousAccount(state, null);
+    return resolvedAccountDto(primary, false);
+  }
+
+  const client = db();
+  if (target?.mode === "EXISTING") {
+    const existing = await client.account.findFirst({ where: { id: target.accountId, userId } });
+    if (!existing) {
+      const error = new Error("Conta não encontrada.");
+      (error as Error & { code?: string }).code = "ACCOUNT_NOT_FOUND";
+      throw error;
+    }
+    const mapped = mapAccount(existing);
+    ensureNotArchived(mapped);
+    let updated = existing;
+    if (matchHash && !existing.accountFingerprintHash) {
+      await client.account.updateMany({
+        where: { userId, accountFingerprintHash: matchHash, id: { not: existing.id } },
+        data: { accountFingerprintHash: null },
+      });
+      updated = await client.account.update({
+        where: { id: existing.id },
+        data: { accountFingerprintHash: matchHash, fingerprintKeyVersion: 1 },
+      });
+    }
+    return resolvedAccountDto(mapAccount(updated), false);
+  }
+  if (target?.mode === "NEW") {
+    const created = await createPrismaAnonymousAccount(client, userId, matchHash);
+    return resolvedAccountDto(created, true);
+  }
+  const metadataAccountId = input.metadata?.bank?.accountId ?? null;
+  if (metadataAccountId) {
+    const existing = await client.account.findFirst({ where: { id: metadataAccountId, userId } });
+    if (!existing) {
+      const error = new Error("Conta não encontrada.");
+      (error as Error & { code?: string }).code = "ACCOUNT_NOT_FOUND";
+      throw error;
+    }
+    const mapped = mapAccount(existing);
+    ensureNotArchived(mapped);
+    let updated = existing;
+    if (matchHash && !existing.accountFingerprintHash) {
+      await client.account.updateMany({
+        where: { userId, accountFingerprintHash: matchHash, id: { not: existing.id } },
+        data: { accountFingerprintHash: null },
+      });
+      updated = await client.account.update({
+        where: { id: existing.id },
+        data: { accountFingerprintHash: matchHash, fingerprintKeyVersion: 1 },
+      });
+    }
+    return resolvedAccountDto(mapAccount(updated), false);
+  }
+  if (matchHash) {
+    const matched = await client.account.findFirst({
+      where: { userId, isActive: true, accountFingerprintHash: matchHash },
+    });
+    if (matched) return resolvedAccountDto(mapAccount(matched), false);
+  }
+  const primaryRow = await client.account.findFirst({
+    where: { userId, isActive: true },
+    orderBy: [{ sortOrder: "asc" }, { createdAt: "asc" }, { id: "asc" }],
+  });
+  if (primaryRow) return resolvedAccountDto(mapAccount(primaryRow), false);
+  const created = await createPrismaAnonymousAccount(client, userId, null);
+  return resolvedAccountDto(created, true);
+}
+
+/** Resolve token efêmero → id de conta ativa correspondente (sem expor hash/banco). */
+export async function findAccountIdByMatchKey(
+  userId: string,
+  rawMatchKey: string,
+): Promise<{ accountId: string } | null> {
+  const normalizedKey = normalizeAccountMatchKey(rawMatchKey);
+  if (!normalizedKey) return null;
+  const matchHash = computeAccountFingerprintHash(userId, normalizedKey);
+  if (isDemoMode()) {
+    const state = await getDemoState();
+    state.accountFingerprints ??= {};
+    const matchedId = Object.entries(state.accountFingerprints).find(
+      ([accountId, fp]) =>
+        fp.hash === matchHash &&
+        state.accounts.some((item) => item.id === accountId && item.isActive !== false),
+    )?.[0];
+    return matchedId ? { accountId: matchedId } : null;
+  }
+  const matched = await db().account.findFirst({
+    where: { userId, isActive: true, accountFingerprintHash: matchHash },
+    select: { id: true },
+  });
+  return matched ? { accountId: matched.id } : null;
 }
 
 export async function getDebts(userId: string): Promise<Debt[]> {
@@ -3878,15 +4336,22 @@ export async function deleteMerchantRule(
 export type ImportSyncInput = {
   documentType?: ImportDocumentType | null;
   metadata?: DocumentMetadata | null;
-  rows?: Array<{ description: string; amount: number; type?: TransactionType }>;
+  rows?: Array<{ description: string; amount: number; type?: TransactionType; date?: string }>;
   /** Evita duplicar o contrato quando `contracts` explícitos foram enviados. */
   skipFinancingDebt?: boolean;
+  /** Conta alvo resolvida no servidor (BANK_STATEMENT). */
+  accountId?: string | null;
+  /** Data de corte do extrato (YYYY-MM-DD); derivada de `rows[].date` se ausente. */
+  statementDate?: string | null;
 };
 
 export type ImportSyncResult = {
   accountUpdated: boolean;
   accountBalance: number | null;
   overdraftLimit: number | null;
+  accountId?: string | null;
+  accountDisplayAlias?: string | null;
+  retroactiveStatement?: boolean;
   recurringUpserted: number;
   debtsCreated: number;
   debtsUpdated: number;
@@ -3915,7 +4380,14 @@ type CardStatementPlan = {
 };
 
 type SyncPlan = {
-  account: { balance?: number; overdraftLimit?: number } | null;
+  account: {
+    targetAccountId?: string | null;
+    balance?: number;
+    overdraftLimit?: number;
+    openingBalance?: number | null;
+    lastStatementDate?: string | null;
+    lastBalanceVerified?: boolean | null;
+  } | null;
   recurring: Array<{
     name: string;
     amount: number;
@@ -4186,6 +4658,107 @@ export async function reconcileExistingUserDuplicates(userId: string): Promise<n
   return converted;
 }
 
+/**
+ * Reconciliação cross-account: pareia saídas EXPENSE (PIX/TED_DOC) de uma
+ * conta própria com entradas INCOME (PIX/TED_DOC) de OUTRA conta do mesmo
+ * usuário, mesmo valor exato e data a ±1 dia. Correspondências únicas e não
+ * ambíguas convertem ambas as pontas em TRANSFER com o mesmo transferGroupId,
+ * sem duplicar receitas/despesas; os snapshots mensais são reconstruídos.
+ * Retorna a quantidade de pares reconciliados (2 transações por par).
+ */
+export async function reconcileCrossAccountTransfers(userId: string): Promise<number> {
+  if (isDemoMode()) {
+    const state = await getDemoState();
+    if (!state.users.some((user) => user.id === userId)) return 0;
+    const pairs = findCrossAccountTransferPairs(
+      state.transactions.map((tx) => ({
+        id: tx.id,
+        type: tx.type,
+        amount: tx.amount,
+        occurredAt: tx.occurredAt,
+        paymentMethod: tx.paymentMethod,
+        accountId: tx.accountId ?? null,
+        transferGroupId: tx.transferGroupId ?? null,
+      })),
+    );
+    if (pairs.length === 0) return 0;
+    for (const pair of pairs) {
+      const groupId = `tgrp-${randomUUID()}`;
+      for (const id of [pair.outId, pair.inId]) {
+        const tx = state.transactions.find((item) => item.id === id);
+        if (!tx) continue;
+        tx.type = "TRANSFER";
+        tx.scope = "PERSONAL";
+        tx.isReimbursable = false;
+        tx.reimbursementStatus = "NONE";
+        tx.transferGroupId = groupId;
+        tx.notes = CROSS_ACCOUNT_TRANSFER_NOTE;
+      }
+    }
+    await rebuildSnapshotsAfterReconcile(userId);
+    return pairs.length;
+  }
+
+  const client = db();
+  const candidates = await client.transaction.findMany({
+    where: {
+      userId,
+      accountId: { not: null },
+      transferGroupId: null,
+      type: { in: ["EXPENSE", "INCOME"] },
+      paymentMethod: { in: ["PIX", "TED_DOC"] },
+    },
+    select: {
+      id: true,
+      type: true,
+      amount: true,
+      occurredAt: true,
+      paymentMethod: true,
+      accountId: true,
+      transferGroupId: true,
+    },
+  });
+  const pairs = findCrossAccountTransferPairs(
+    candidates.map((tx: any) => ({
+      id: tx.id,
+      type: tx.type,
+      amount: Number(tx.amount),
+      occurredAt:
+        tx.occurredAt instanceof Date ? tx.occurredAt.toISOString() : String(tx.occurredAt),
+      paymentMethod: tx.paymentMethod,
+      accountId: tx.accountId ?? null,
+      transferGroupId: tx.transferGroupId ?? null,
+    })),
+  );
+  if (pairs.length === 0) return 0;
+
+  await client.$transaction(async (tx: any) => {
+    for (const pair of pairs) {
+      const groupId = `tgrp-${randomUUID()}`;
+      for (const id of [pair.outId, pair.inId]) {
+        await tx.transaction.updateMany({
+          where: {
+            id,
+            userId,
+            accountId: { not: null },
+            type: { in: ["EXPENSE", "INCOME"] },
+          },
+          data: {
+            type: "TRANSFER",
+            scope: "PERSONAL",
+            isReimbursable: false,
+            reimbursementStatus: "NONE",
+            transferGroupId: groupId,
+            notesEncrypted: encryptSensitive(CROSS_ACCOUNT_TRANSFER_NOTE),
+          },
+        });
+      }
+    }
+  });
+  await rebuildSnapshotsAfterReconcile(userId);
+  return pairs.length;
+}
+
 function buildImportSyncPlan(input: ImportSyncInput): SyncPlan {
   const plan: SyncPlan = {
     account: null,
@@ -4207,12 +4780,38 @@ function buildImportSyncPlan(input: ImportSyncInput): SyncPlan {
 
   if (documentType === "BANK_STATEMENT" && metadata.bank) {
     const bank = metadata.bank;
-    const account: { balance?: number; overdraftLimit?: number } = {};
+    const account: NonNullable<SyncPlan["account"]> = {};
+    const targetAccountId = input.accountId ?? bank.accountId ?? null;
+    if (targetAccountId) account.targetAccountId = targetAccountId;
     if (typeof bank.closingBalance === "number") account.balance = round2(bank.closingBalance);
     if (typeof bank.overdraftLimit === "number" && bank.overdraftLimit > 0) {
       account.overdraftLimit = round2(bank.overdraftLimit);
     }
-    if (Object.keys(account).length > 0) plan.account = account;
+    if (typeof bank.openingBalance === "number") {
+      account.openingBalance = round2(bank.openingBalance);
+    }
+    if (typeof bank.balanceVerified === "boolean" || bank.balanceVerified === null) {
+      account.lastBalanceVerified = bank.balanceVerified ?? null;
+    }
+    const rowDates = (input.rows ?? [])
+      .map((row) => (typeof row.date === "string" ? row.date.slice(0, 10) : ""))
+      .filter((date) => /^\d{4}-\d{2}-\d{2}$/.test(date))
+      .sort();
+    const statementDateRaw =
+      (typeof input.statementDate === "string" ? input.statementDate.slice(0, 10) : "") ||
+      rowDates[rowDates.length - 1] ||
+      "";
+    if (/^\d{4}-\d{2}-\d{2}$/.test(statementDateRaw)) {
+      account.lastStatementDate = statementDateRaw;
+    }
+    const hasFinancialField =
+      account.balance !== undefined ||
+      account.overdraftLimit !== undefined ||
+      account.openingBalance !== undefined ||
+      account.lastStatementDate !== undefined ||
+      account.lastBalanceVerified !== undefined ||
+      Boolean(account.targetAccountId);
+    if (hasFinancialField) plan.account = account;
 
     addRecurring("Seguros bancários", bank.insurance, "seguros-taxas-assinaturas");
     addRecurring("Assinaturas e serviços", bank.subscriptions, "seguros-taxas-assinaturas");
@@ -4321,34 +4920,75 @@ async function applySyncPlanPrisma(client: any, userId: string, plan: SyncPlan):
   let accountBalance: number | null = null;
   let overdraftLimit: number | null = null;
   let accountUpdated = false;
+  let resolvedAccountId: string | null = null;
+  let accountDisplayAlias: string | null = null;
+  let retroactiveStatement = false;
 
   if (plan.account) {
-    let account = await client.account.findFirst({
-      where: { userId },
-      orderBy: { createdAt: "asc" },
-    });
+    let account: any = null;
+    if (plan.account.targetAccountId) {
+      account = await client.account.findFirst({
+        where: { id: plan.account.targetAccountId, userId },
+      });
+    }
     if (!account) {
+      account = await client.account.findFirst({
+        where: { userId, isActive: true },
+        orderBy: [{ sortOrder: "asc" }, { createdAt: "asc" }, { id: "asc" }],
+      });
+    }
+    if (!account) {
+      const allAccounts = await client.account.findMany({
+        where: { userId },
+        select: { id: true, displayAlias: true, sortOrder: true },
+      });
+      const alias = nextAccountAlias(allAccounts);
       account = await client.account.create({
         data: {
           userId,
-          name: "Conta principal",
+          name: alias,
           kind: "checking",
+          displayAlias: alias,
+          sortOrder: nextAccountSortOrder(allAccounts),
+          isActive: true,
           balance: plan.account.balance ?? 0,
           overdraftLimit: plan.account.overdraftLimit ?? null,
           monthlyRate: 0.08,
         },
       });
     } else {
-      account = await client.account.update({
-        where: { id: account.id },
-        data: {
-          ...(plan.account.balance !== undefined ? { balance: plan.account.balance } : {}),
-          ...(plan.account.overdraftLimit !== undefined
-            ? { overdraftLimit: plan.account.overdraftLimit }
-            : {}),
-        },
-      });
+      const incomingDate = plan.account.lastStatementDate?.slice(0, 10) ?? null;
+      const currentDate = account.lastStatementDate
+        ? new Date(account.lastStatementDate).toISOString().slice(0, 10)
+        : null;
+      retroactiveStatement = Boolean(
+        incomingDate && currentDate && incomingDate < currentDate,
+      );
+      const updateData: Record<string, unknown> = {};
+      if (!retroactiveStatement) {
+        if (plan.account.balance !== undefined) updateData.balance = plan.account.balance;
+        if (plan.account.openingBalance !== undefined) {
+          updateData.openingBalance = plan.account.openingBalance;
+        }
+        if (plan.account.lastStatementDate !== undefined) {
+          updateData.lastStatementDate = plan.account.lastStatementDate
+            ? new Date(`${plan.account.lastStatementDate.slice(0, 10)}T12:00:00.000Z`)
+            : null;
+        }
+        if (plan.account.lastBalanceVerified !== undefined) {
+          updateData.lastBalanceVerified = plan.account.lastBalanceVerified;
+        }
+      }
+      // Limite explícito positivo atualiza a conta alvo; null/ausente preserva o atual.
+      if (plan.account.overdraftLimit !== undefined) {
+        updateData.overdraftLimit = plan.account.overdraftLimit;
+      }
+      if (Object.keys(updateData).length > 0) {
+        account = await client.account.update({ where: { id: account.id }, data: updateData });
+      }
     }
+    resolvedAccountId = account.id;
+    accountDisplayAlias = account.displayAlias ?? null;
     accountBalance = Number(account.balance);
     overdraftLimit = account.overdraftLimit == null ? null : Number(account.overdraftLimit);
     accountUpdated = true;
@@ -4495,6 +5135,9 @@ async function applySyncPlanPrisma(client: any, userId: string, plan: SyncPlan):
     accountUpdated,
     accountBalance,
     overdraftLimit,
+    accountId: resolvedAccountId,
+    accountDisplayAlias,
+    retroactiveStatement,
     recurringUpserted: plan.recurring.length,
     debtsCreated,
     debtsUpdated,
@@ -4519,26 +5162,57 @@ export async function syncEntitiesFromImport(
       throw new Error("Conta não encontrada.");
     }
 
-    let account = state.accounts.find((item) => item.kind === "checking") ?? state.accounts[0];
+    let account = plan.account?.targetAccountId
+      ? state.accounts.find((item) => item.id === plan.account?.targetAccountId)
+      : undefined;
+    if (!account) account = activeAccountsSorted(state.accounts)[0];
     let accountBalance: number | null = null;
     let overdraftLimit: number | null = null;
+    let resolvedAccountId: string | null = null;
+    let accountDisplayAlias: string | null = null;
+    let retroactiveStatement = false;
     if (plan.account) {
       if (!account) {
-        account = {
-          id: `acc-${randomUUID()}`,
-          name: "Conta principal",
-          kind: "checking",
-          balance: plan.account.balance ?? 0,
-          overdraftLimit: plan.account.overdraftLimit ?? null,
-          monthlyRate: 0.08,
-        };
-        state.accounts.push(account);
-      } else {
+        account = createDemoAnonymousAccount(state, null);
         if (plan.account.balance !== undefined) account.balance = plan.account.balance;
         if (plan.account.overdraftLimit !== undefined) {
           account.overdraftLimit = plan.account.overdraftLimit;
         }
+        if (plan.account.openingBalance !== undefined) {
+          account.openingBalance = plan.account.openingBalance;
+        }
+        if (plan.account.lastStatementDate !== undefined) {
+          account.lastStatementDate = plan.account.lastStatementDate;
+        }
+        if (plan.account.lastBalanceVerified !== undefined) {
+          account.lastBalanceVerified = plan.account.lastBalanceVerified;
+        }
+      } else {
+        const incomingDate = plan.account.lastStatementDate?.slice(0, 10) ?? null;
+        const currentDate = account.lastStatementDate
+          ? account.lastStatementDate.slice(0, 10)
+          : null;
+        retroactiveStatement = Boolean(
+          incomingDate && currentDate && incomingDate < currentDate,
+        );
+        if (!retroactiveStatement) {
+          if (plan.account.balance !== undefined) account.balance = plan.account.balance;
+          if (plan.account.openingBalance !== undefined) {
+            account.openingBalance = plan.account.openingBalance;
+          }
+          if (plan.account.lastStatementDate !== undefined) {
+            account.lastStatementDate = plan.account.lastStatementDate;
+          }
+          if (plan.account.lastBalanceVerified !== undefined) {
+            account.lastBalanceVerified = plan.account.lastBalanceVerified;
+          }
+        }
+        if (plan.account.overdraftLimit !== undefined) {
+          account.overdraftLimit = plan.account.overdraftLimit;
+        }
       }
+      resolvedAccountId = account.id;
+      accountDisplayAlias = account.displayAlias ?? null;
       accountBalance = account.balance;
       overdraftLimit = account.overdraftLimit;
     }
@@ -4666,6 +5340,9 @@ export async function syncEntitiesFromImport(
       accountUpdated: Boolean(plan.account),
       accountBalance,
       overdraftLimit,
+      accountId: resolvedAccountId,
+      accountDisplayAlias,
+      retroactiveStatement,
       recurringUpserted: plan.recurring.length,
       debtsCreated,
       debtsUpdated,
@@ -4688,17 +5365,20 @@ export async function createImportBatch(
     source: ImportSource;
     documentType?: ImportDocumentType | null;
     metadata?: Record<string, unknown> | null;
+    accountId?: string | null;
   },
 ) {
+  const safeMetadata = sanitizeLegacyImportMetadata(data.metadata ?? null);
   if (isDemoMode()) {
     const state = await getDemoState();
     state.importBatches.unshift({
       id: `batch-${randomUUID()}`,
       userId,
+      accountId: data.accountId ?? null,
       rows: data.rows,
       source: data.source,
       documentType: data.documentType ?? null,
-      metadata: data.metadata ?? null,
+      metadata: safeMetadata,
       createdAt: new Date().toISOString(),
     });
     return;
@@ -4706,10 +5386,11 @@ export async function createImportBatch(
   await db().importBatch.create({
     data: {
       userId,
+      accountId: data.accountId ?? null,
       rows: data.rows,
       source: data.source as any,
       documentType: (data.documentType ?? null) as any,
-      metadata: (data.metadata ?? null) as any,
+      metadata: (safeMetadata ?? undefined) as any,
     },
   });
 }
@@ -4730,7 +5411,7 @@ export async function getLatestImportSummary(userId: string): Promise<ImportSumm
     if (!batch?.documentType) return null;
     return {
       documentType: batch.documentType as ImportDocumentType,
-      metadata: batch.metadata ?? {},
+      metadata: sanitizeLegacyImportMetadata(batch.metadata ?? {}) ?? {},
     };
   }
 
@@ -4742,7 +5423,7 @@ export async function getLatestImportSummary(userId: string): Promise<ImportSumm
   if (!row?.documentType) return null;
   return {
     documentType: row.documentType as ImportDocumentType,
-    metadata: (row.metadata as Record<string, unknown> | null) ?? {},
+    metadata: sanitizeLegacyImportMetadata(row.metadata) ?? {},
   };
 }
 
@@ -4850,7 +5531,13 @@ export async function addAuditLog(data: {
 
 export async function getDashboardData(
   userId: string,
-  options?: { month?: string; range?: "current" | "last"; days?: number; now?: Date },
+  options?: {
+    month?: string;
+    range?: "current" | "last";
+    days?: number;
+    now?: Date;
+    account?: string | null;
+  },
 ): Promise<DashboardData> {
   const now = options?.now ?? new Date();
   const period = resolveBankPeriod(options, now);
@@ -4872,10 +5559,31 @@ export async function getDashboardData(
       investments,
       now,
     });
-    const periodRows = filterPeriodTransactions(transactions, period, now);
+    const activeList = activeAccountsSorted(state.accounts);
+    const selectedAccountId =
+      options?.account && activeList.some((account) => account.id === options.account)
+        ? options.account
+        : null;
+    const primaryAccountId = activeList[0]?.id ?? null;
+    const transactionsForFilter = selectedAccountId
+      ? transactions.filter(
+          (tx) =>
+            tx.accountId === selectedAccountId ||
+            (!tx.accountId && selectedAccountId === primaryAccountId),
+        )
+      : transactions;
+    const periodRows = filterPeriodTransactions(transactionsForFilter, period, now);
     const periodSummary = summarizeTransactions(periodRows);
     const referenceMonth = period.month ?? period.end.slice(0, 7);
-    const checking = state.accounts.find((account) => account.kind === "checking") ?? state.accounts[0];
+    const accountsConsolidated = buildAccountsConsolidatedReport(state.accounts, {
+      selectedAccountId,
+      historical: retroactive
+        ? { transactions, periodEnd: period.end, now }
+        : null,
+    });
+    const historicalBalance = retroactive
+      ? accountsConsolidated.consolidated.totalBalance
+      : null;
     const monthHistory = buildMonthHistory({
       transactions,
       statements: state.creditCardStatements,
@@ -4897,22 +5605,17 @@ export async function getDashboardData(
       availableMonths: monthHistory.map((item) => item.month),
       period,
       periodSummary,
-      periodTransactions: periodActivityTransactions(transactions, period, now),
+      periodTransactions: periodActivityTransactions(transactionsForFilter, period, now),
       latestPayslip: sortPayslips(state.payslips)[0] ?? null,
       monthHistory,
       isRetroactive: retroactive,
-      historicalBalance: retroactive
-        ? accumulatedBalanceUntil({
-            transactions,
-            currentBalance: checking?.balance ?? 0,
-            periodEnd: period.end,
-            now,
-          })
-        : null,
+      historicalBalance,
+      accountsConsolidated,
+      selectedAccountId,
       periodComparison: buildPeriodComparison({
         period,
         current: periodSummary,
-        transactions,
+        transactions: transactionsForFilter,
         now,
       }),
       series: {
@@ -4990,11 +5693,28 @@ export async function getDashboardData(
     investments: investments.map(mapInvestment),
     now,
   });
-  const periodRows = filterPeriodTransactions(mappedTransactions, period, now);
+  const activeList = activeAccountsSorted(mappedAccounts);
+  const selectedAccountId =
+    options?.account && activeList.some((account) => account.id === options.account)
+      ? options.account
+      : null;
+  const primaryAccountId = activeList[0]?.id ?? null;
+  const transactionsForFilter = selectedAccountId
+    ? mappedTransactions.filter(
+        (tx) =>
+          tx.accountId === selectedAccountId ||
+          (!tx.accountId && selectedAccountId === primaryAccountId),
+      )
+    : mappedTransactions;
+  const periodRows = filterPeriodTransactions(transactionsForFilter, period, now);
   const periodSummary = summarizeTransactions(periodRows);
   const referenceMonth = period.month ?? period.end.slice(0, 7);
-  const checking =
-    mappedAccounts.find((account) => account.kind === "checking") ?? mappedAccounts[0];
+  const accountsConsolidated = buildAccountsConsolidatedReport(mappedAccounts, {
+    selectedAccountId,
+    historical: retroactive
+      ? { transactions: mappedTransactions, periodEnd: period.end, now }
+      : null,
+  });
   const monthHistory = buildMonthHistory({
     transactions: mappedTransactions,
     statements: mappedStatements,
@@ -5017,22 +5737,17 @@ export async function getDashboardData(
     availableMonths: monthHistory.map((item) => item.month),
     period,
     periodSummary,
-    periodTransactions: periodActivityTransactions(mappedTransactions, period, now),
+    periodTransactions: periodActivityTransactions(transactionsForFilter, period, now),
     latestPayslip: sortPayslips(mappedPayslips)[0] ?? null,
     monthHistory,
     isRetroactive: retroactive,
-    historicalBalance: retroactive
-      ? accumulatedBalanceUntil({
-          transactions: mappedTransactions,
-          currentBalance: checking?.balance ?? 0,
-          periodEnd: period.end,
-          now,
-        })
-      : null,
+    historicalBalance: retroactive ? accountsConsolidated.consolidated.totalBalance : null,
+    accountsConsolidated,
+    selectedAccountId,
     periodComparison: buildPeriodComparison({
       period,
       current: periodSummary,
-      transactions: mappedTransactions,
+      transactions: transactionsForFilter,
       now,
     }),
     series: {
@@ -5090,7 +5805,7 @@ export async function exportUserData(userId: string) {
     refundPocket,
     categories,
     transactions,
-    accounts,
+    accounts: accounts.map(toPublicAccountDto),
     debts,
     recurring,
     merchantRules,

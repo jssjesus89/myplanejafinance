@@ -68,6 +68,10 @@ export type Transaction = {
   paymentMethod?: PaymentMethod | null;
   statementId?: string | null;
   payslipId?: string | null;
+  /** Conta bancária anonimizada vinculada (opaca; nunca identifica instituição). */
+  accountId?: string | null;
+  /** Agrupa as duas pontas de transferência entre contas próprias. */
+  transferGroupId?: string | null;
   city?: string | null;
   notes?: string | null;
   createdAt: string;
@@ -126,13 +130,26 @@ export type DebtKind =
   | "REAL_ESTATE"
   | "OTHER";
 
+export type StatementParserLayer =
+  | "DEDICATED"
+  | "PROFILE"
+  | "GENERIC"
+  | "SMART_PARSE"
+  | "MANUAL";
+
 export type Account = {
   id: string;
   name: string;
   kind: string;
+  displayAlias?: string;
+  sortOrder?: number;
+  isActive?: boolean;
   balance: number;
   overdraftLimit: number | null;
   monthlyRate: number;
+  openingBalance?: number | null;
+  lastStatementDate?: string | null;
+  lastBalanceVerified?: boolean | null;
 };
 
 export type Debt = {
@@ -246,6 +263,10 @@ export type DashboardData = {
   isRetroactive: boolean;
   /** Saldo acumulado de fechamento até o fim do mês retroativo selecionado. */
   historicalBalance: number | null;
+  /** Demonstrativo consolidado por conta anonimizada (respeita filtro/competência). */
+  accountsConsolidated?: import("@/lib/accounts/consolidated").AccountsConsolidatedReport;
+  /** Conta selecionada no filtro do dashboard (`null` = todas/consolidado). */
+  selectedAccountId?: string | null;
   /** Variação mês a mês (MoM) de entradas e saídas em relação ao mês anterior. */
   periodComparison: DashboardPeriodComparison | null;
   series: {

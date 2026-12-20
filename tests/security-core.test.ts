@@ -102,6 +102,7 @@ describe("DEMO_MODE fail-closed e segredos de produção", () => {
     UPSTASH_REDIS_REST_TOKEN: "upstash-token",
     APP_URL: "https://myplanejafinance.vercel.app",
     NEXT_PUBLIC_APP_URL: "https://myplanejafinance.vercel.app",
+    ACCOUNT_HASH_PEPPER: "p".repeat(40),
   };
 
   it("falha em VERCEL_ENV=production com DEMO_MODE=true mesmo com allowlist local", () => {
@@ -848,12 +849,14 @@ describe("sanitização reforçada de extratos (CAIXA/multibanco) e privacidade 
     }
     expect(serialized).not.toMatch(/\d{3}\.\d{3}\.\d{3}/);
     expect(parsed.success && parsed.data.metadata?.bank).toMatchObject({
-      adapterId: "caixa-bank-statement",
-      profileId: "caixa",
-      bankCode: "104",
+      parserLayer: "DEDICATED",
       balanceVerified: true,
       openingBalance: 1000,
     });
+    const storedBankMetadata = parsed.success ? parsed.data.metadata?.bank : undefined;
+    expect(storedBankMetadata).not.toHaveProperty("adapterId");
+    expect(storedBankMetadata).not.toHaveProperty("profileId");
+    expect(storedBankMetadata).not.toHaveProperty("bankCode");
 
     // Metadata é fechado: campos livres/PII extras são rejeitados pelo Zod .strict().
     const baseMetadata = metadataRest as Record<string, unknown>;
@@ -875,6 +878,11 @@ describe("sanitização reforçada de extratos (CAIXA/multibanco) e privacidade 
     expect(
       importMetadataSchema.safeParse({
         bank: { adapterId: "caixa bank; DROP", profileId: "caixa" },
+      }).success,
+    ).toBe(false);
+    expect(
+      importMetadataSchema.safeParse({
+        bank: { bankCode: "104" },
       }).success,
     ).toBe(false);
   });

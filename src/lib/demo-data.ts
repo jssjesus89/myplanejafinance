@@ -65,6 +65,7 @@ export type DemoMerchantRule = {
 export type DemoImportBatch = {
   id: string;
   userId: string;
+  accountId?: string | null;
   rows: number;
   source: string;
   documentType: string | null;
@@ -98,6 +99,8 @@ export type DemoState = {
   categories: Category[];
   transactions: Transaction[];
   accounts: Account[];
+  /** HMAC opaco por accountId (nunca exposto em DTOs/UI). */
+  accountFingerprints: Record<string, { hash: string; keyVersion: number }>;
   debts: Debt[];
   recurring: RecurringExpense[];
   refundPockets: Map<string, number>;
@@ -155,9 +158,15 @@ export async function buildDemoSeed(): Promise<DemoState> {
       id: "acc-checking",
       name: "Conta corrente",
       kind: "checking",
+      displayAlias: "Conta 01",
+      sortOrder: 1,
+      isActive: true,
       balance: MONTHLY_REFERENCE.overdraftBalance,
       overdraftLimit: MONTHLY_REFERENCE.overdraftLimit,
       monthlyRate: MONTHLY_REFERENCE.overdraftMonthlyRate,
+      openingBalance: null,
+      lastStatementDate: null,
+      lastBalanceVerified: null,
     },
   ];
 
@@ -265,6 +274,7 @@ export async function buildDemoSeed(): Promise<DemoState> {
     seq += 1;
     transactions.push({
       ...tx,
+      accountId: tx.accountId ?? "acc-checking",
       id: `txn-demo-${seq}`,
       createdAt: iso(dateInMonth(0, 1)),
     });
@@ -428,6 +438,7 @@ export async function buildDemoSeed(): Promise<DemoState> {
     categories,
     transactions,
     accounts,
+    accountFingerprints: {},
     debts,
     recurring,
     refundPockets: new Map([["user-demo", 0]]),

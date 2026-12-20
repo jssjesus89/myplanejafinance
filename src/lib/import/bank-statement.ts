@@ -6,6 +6,7 @@ import {
   splitMoneyTokens,
 } from "@/lib/import/parse";
 import type { DocumentMetadata, ParserContext, ParserOutput, RawDirection, RawRow } from "@/lib/import/types";
+import type { StatementParserLayer } from "@/lib/types";
 
 const RECURRING_HINTS = [
   "salario",
@@ -91,6 +92,8 @@ export type BankStatementOutputOptions = {
   profileId?: string | null;
   bankCode?: string | null;
   layer?: 1 | 2 | 3 | 4;
+  /** Camada fechada e anônima persistida em metadata.bank (sem banco/COMPE). */
+  parserLayer?: StatementParserLayer;
   confidence?: number;
   openingBalance?: number | null;
   closingBalance?: number | null;
@@ -222,6 +225,20 @@ export function buildBankStatementOutput(
       ? Math.max(0, overdraftLimit - overdraftUsed)
       : null);
 
+  const parserLayer: StatementParserLayer | undefined =
+    options.parserLayer ??
+    (options.layer === 1
+      ? "DEDICATED"
+      : options.layer === 2
+        ? "PROFILE"
+        : options.layer === 3
+          ? "GENERIC"
+          : options.layer === 4
+            ? "MANUAL"
+            : options.adapterId
+              ? "DEDICATED"
+              : undefined);
+
   const metadata: DocumentMetadata = {
     documentType: "BANK_STATEMENT",
     bank: {
@@ -239,9 +256,7 @@ export function buildBankStatementOutput(
       subscriptions: Number(subscriptions.toFixed(2)),
       overdraftInterest: Number(overdraftInterest.toFixed(2)),
       iof: Number(iof.toFixed(2)),
-      ...(options.adapterId ? { adapterId: options.adapterId } : {}),
-      ...(options.profileId !== undefined ? { profileId: options.profileId } : {}),
-      ...(options.bankCode !== undefined ? { bankCode: options.bankCode } : {}),
+      ...(parserLayer ? { parserLayer } : {}),
       ...(options.balanceVerified !== undefined
         ? { balanceVerified: options.balanceVerified }
         : {}),

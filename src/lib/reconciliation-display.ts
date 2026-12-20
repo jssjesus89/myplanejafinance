@@ -11,21 +11,28 @@ export const CARD_RECONCILED_BADGE =
 export const SALARY_RECONCILED_BADGE =
   "Adiantamento / Salário conciliado (Transferência — neutro)";
 export const SALARY_RECONCILED_NOTE = "Adiantamento / Salário conciliado (Transferência neutra)";
+export const CROSS_ACCOUNT_RECONCILED_BADGE = "Transferência entre contas próprias";
 
 const SALARY_TRANSFER_HINTS =
   /\b(salario|remuneracao|folha|adiantamento|decimo|13|ferias|vencimento)\b|ted recebida|pix recebido|cnpj removido|pessoa removida/;
 
 type BadgeInput = Pick<
   Transaction,
-  "type" | "description" | "payslipId" | "statementId" | "paymentMethod"
+  "type" | "description" | "payslipId" | "statementId" | "paymentMethod" | "transferGroupId"
 > & { notes?: string | null };
+
+export function isCrossAccountReconciledTransfer(
+  transaction: Pick<Transaction, "type" | "transferGroupId">,
+) {
+  return transaction.type === "TRANSFER" && Boolean(transaction.transferGroupId);
+}
 
 export function isCardReconciledTransfer(transaction: Pick<Transaction, "type" | "statementId">) {
   return transaction.type === "TRANSFER" && Boolean(transaction.statementId);
 }
 
 export function isSalaryReconciledTransfer(transaction: BadgeInput): boolean {
-  if (transaction.type !== "TRANSFER" || transaction.statementId) return false;
+  if (transaction.type !== "TRANSFER" || transaction.statementId || transaction.transferGroupId) return false;
   if (transaction.payslipId) return true;
   if ((transaction.notes ?? "").includes(SALARY_RECONCILED_NOTE)) return true;
   const method = normalizePaymentMethod(transaction.paymentMethod);
@@ -36,7 +43,10 @@ export function isSalaryReconciledTransfer(transaction: BadgeInput): boolean {
 
 export function reconciliationBadge(
   transaction: BadgeInput,
-): { kind: "card" | "salary"; label: string } | null {
+): { kind: "cross-account" | "card" | "salary"; label: string } | null {
+  if (isCrossAccountReconciledTransfer(transaction)) {
+    return { kind: "cross-account", label: CROSS_ACCOUNT_RECONCILED_BADGE };
+  }
   if (isCardReconciledTransfer(transaction)) {
     return { kind: "card", label: CARD_RECONCILED_BADGE };
   }

@@ -408,6 +408,7 @@ export function classifyDebts(input: {
   locale?: Locale;
 }): DebtClassificationResult {
   const accountDebts = input.accounts
+    .filter((account) => account.isActive !== false)
     .map((account) => overdraftDebt(account, input.locale))
     .filter((debt): debt is Debt => debt !== null);
 

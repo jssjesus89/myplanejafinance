@@ -1,7 +1,11 @@
 import { clientIpHash, guardRequest, json, rateLimitError, requireApiUser } from "@/lib/api";
 import { rateLimit } from "@/lib/auth/rate-limit";
 import { formatRetryAfterPtBr } from "@/lib/retry-after";
-import { addAuditLog, reconcileExistingUserDuplicates } from "@/lib/repository";
+import {
+  addAuditLog,
+  reconcileCrossAccountTransfers,
+  reconcileExistingUserDuplicates,
+} from "@/lib/repository";
 import { revalidateFinancialPaths } from "@/lib/revalidate";
 
 export const dynamic = "force-dynamic";
@@ -27,24 +31,29 @@ export async function POST(request: Request) {
     );
   }
 
-  const reconciled = await reconcileExistingUserDuplicates(auth.user.id);
+  const cardReconciled = await reconcileExistingUserDuplicates(auth.user.id);
+  const crossAccountPairs = await reconcileCrossAccountTransfers(auth.user.id);
+  const converted = cardReconciled + crossAccountPairs * 2;
 
   await addAuditLog({
     userId: auth.user.id,
     action: "transaction.reconcile",
     ipHash: clientIpHash(request),
-    metadata: { reconciled, snapshotsRebuilt: true },
+    metadata: { reconciled: converted, snapshotsRebuilt: true, crossAccountPairs },
   });
   revalidateFinancialPaths();
 
   return json({
     ok: true,
-    reconciled,
-    converted: reconciled,
+    reconciled: converted,
+    converted,
+    crossAccountPairs,
     snapshotsRebuilt: true,
     message:
-      reconciled > 0
-        ? `${reconciled} pagamento(s) de fatura conciliado(s) como transferência.`
-        : "Nenhuma duplicidade de pagamento de fatura encontrada.",
+      crossAccountPairs > 0 && cardReconciled === 0
+        ? `${crossAccountPairs} transferência(s) entre contas próprias conciliada(s).`
+        : converted > 0
+          ? `${converted} lançamento(s) conciliado(s) como transferência.`
+          : "Nenhuma duplicidade de pagamento de fatura encontrada.",
   });
 }

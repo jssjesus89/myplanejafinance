@@ -7,7 +7,7 @@ import {
   readJson,
   requireApiUser,
 } from "@/lib/api";
-import { chartIdSchema } from "@/lib/finance/chart-dtos";
+import { exportReportIdSchema } from "@/lib/finance/chart-dtos";
 import { addAuditLog } from "@/lib/repository";
 import { firstError } from "@/lib/validators";
 
@@ -15,7 +15,7 @@ export const dynamic = "force-dynamic";
 
 const exportAuditSchema = z
   .object({
-    chartId: chartIdSchema,
+    chartId: exportReportIdSchema,
     format: z.enum(["CSV", "PNG", "SVG", "PRINT"]),
     anonymizedIndex: z.boolean(),
   })

@@ -287,3 +287,110 @@ export function applyReconciliation<T extends { description: string; amount: num
     reconciliation: detectReconciliation(row, debts),
   }));
 }
+
+// ---------------------------------------------------------------------------
+// Reconciliação cross-account (transferências entre contas próprias)
+// ---------------------------------------------------------------------------
+
+export const CROSS_ACCOUNT_TRANSFER_BADGE = "Transferência entre contas próprias";
+export const CROSS_ACCOUNT_TRANSFER_NOTE = "Transferência entre contas próprias (neutra)";
+export const CROSS_ACCOUNT_TRANSFER_WINDOW_DAYS = 1;
+
+export type CrossAccountTransferCandidate = {
+  id: string;
+  type: string;
+  amount: number;
+  occurredAt: string;
+  paymentMethod?: string | null;
+  accountId?: string | null;
+  transferGroupId?: string | null;
+};
+
+export type CrossAccountTransferPair = {
+  outId: string;
+  inId: string;
+  accountOutId: string;
+  accountInId: string;
+  amount: number;
+};
+
+const CROSS_ACCOUNT_METHODS = new Set(["PIX", "TED_DOC"]);
+
+function dayEpoch(occurredAt: string): number | null {
+  const match = String(occurredAt ?? "").match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (match) {
+    return Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3])) / 86_400_000;
+  }
+  const parsed = Date.parse(String(occurredAt ?? ""));
+  if (!Number.isFinite(parsed)) return null;
+  return Math.floor(parsed / 86_400_000);
+}
+
+/**
+ * Encontra pares únicos e não ambíguos de transferência entre contas próprias:
+ * saída EXPENSE (PIX/TED_DOC) na conta A ↔ entrada INCOME (PIX/TED_DOC) na
+ * conta B ≠ A, mesmo valor exato (tolerância R$ 0,00) e data a até ±1 dia.
+ * Só converte quando cada ponta possui exatamente um candidato correspondente.
+ */
+export function findCrossAccountTransferPairs(
+  transactions: CrossAccountTransferCandidate[],
+): CrossAccountTransferPair[] {
+  const eligible = transactions.filter((tx) => {
+    if (!tx.accountId) return false;
+    if (tx.transferGroupId) return false;
+    if (tx.type !== "EXPENSE" && tx.type !== "INCOME") return false;
+    const method = normalizePaymentMethod(tx.paymentMethod);
+    if (!method || !CROSS_ACCOUNT_METHODS.has(method)) return false;
+    if (!Number.isFinite(tx.amount) || tx.amount <= 0) return false;
+    return dayEpoch(tx.occurredAt) !== null;
+  });
+
+  const outs = eligible.filter((tx) => tx.type === "EXPENSE");
+  const ins = eligible.filter((tx) => tx.type === "INCOME");
+  if (outs.length === 0 || ins.length === 0) return [];
+
+  const matches = (out: CrossAccountTransferCandidate, incoming: CrossAccountTransferCandidate) => {
+    if (out.accountId === incoming.accountId) return false;
+    if (Math.round(out.amount * 100) !== Math.round(incoming.amount * 100)) return false;
+    const outDay = dayEpoch(out.occurredAt)!;
+    const inDay = dayEpoch(incoming.occurredAt)!;
+    return Math.abs(outDay - inDay) <= CROSS_ACCOUNT_TRANSFER_WINDOW_DAYS;
+  };
+
+  const outCandidates = new Map<string, CrossAccountTransferCandidate[]>();
+  const inCandidates = new Map<string, CrossAccountTransferCandidate[]>();
+  for (const out of outs) {
+    const list = ins.filter((incoming) => matches(out, incoming));
+    outCandidates.set(out.id, list);
+  }
+  for (const incoming of ins) {
+    const list = outs.filter((out) => matches(out, incoming));
+    inCandidates.set(incoming.id, list);
+  }
+
+  const usedOut = new Set<string>();
+  const usedIn = new Set<string>();
+  const pairs: CrossAccountTransferPair[] = [];
+  const sortedOuts = outs.slice().sort((a, b) =>
+    `${a.occurredAt}|${a.id}`.localeCompare(`${b.occurredAt}|${b.id}`),
+  );
+  for (const out of sortedOuts) {
+    if (usedOut.has(out.id)) continue;
+    const candidates = outCandidates.get(out.id) ?? [];
+    if (candidates.length !== 1) continue;
+    const incoming = candidates[0]!;
+    if (usedIn.has(incoming.id)) continue;
+    const reverse = inCandidates.get(incoming.id) ?? [];
+    if (reverse.length !== 1) continue;
+    usedOut.add(out.id);
+    usedIn.add(incoming.id);
+    pairs.push({
+      outId: out.id,
+      inId: incoming.id,
+      accountOutId: out.accountId!,
+      accountInId: incoming.accountId!,
+      amount: Number(out.amount.toFixed(2)),
+    });
+  }
+  return pairs;
+}

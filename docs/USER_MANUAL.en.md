@@ -1,6 +1,6 @@
 # User Manual — Consultor Financeiro
 
-> Version 1.5 - Updated December 2026
+> Version 1.6 - Updated December 2026
 >
 > This manual is the official product usage source in English. The **User manual** page inside the
 > application (when the interface language is **English (US)**) renders exactly this file. In
@@ -174,6 +174,17 @@ no banking credentials are requested and imported files never leave your device.
 financial reset and exports) are shown to you under **Recent security activity** without exposing the
 raw IP address.
 
+**Account anonymization and pseudonymization:** bank accounts are anonymized by design — you identify
+them only by neutral labels (`Conta 01`, `Conta 02`...; `Account 01`, `Account 02` in English), and
+**no bank name, acronym, COMPE/ISPB code, logo or brand color** is displayed in the UI, APIs, HTML/RSC,
+errors, audit logs or exports. When a recognized statement allows matching the same account, the
+server computes `HMAC-SHA256` with a server secret (`ACCOUNT_HASH_PEPPER`, ≥ 32 bytes, mandatory in
+production) over your user identifier and a normalized key; only the opaque hash and key version are
+stored. Plain SHA-256 of a bank code is never used. The ephemeral match token (profile + last 4 digits)
+exists only in memory during the request and is never persisted or logged. Data minimization means the
+server receives only clean rows and aggregated numeric metadata, never the raw document or banking
+identifiers.
+
 ### 3.3 Recommended practices
 
 - Use a unique password and a password manager.
@@ -196,6 +207,16 @@ together with your current password.
 Open **Dashboard** (`/dashboard`). The top period filter switches between **Current month**,
 **Last month**, **Previous months** (month picker and day window) and synchronization tabs.
 
+The top cards in the **Checking account** tab aggregate all active accounts:
+
+1. **Consolidated balance (sum of accounts)** — sum of balances across all active accounts (`Σ balance`; green if positive, red if negative). In a retroactive month it shows the **Historical balance of the month** (consolidated balance accumulated per account up to the last day of that month) with its own badge.
+2. **Total positive balances** — sum of positive-balance accounts only (`Σ balance` where `balance > 0`).
+3. **Total overdraft used** — sum of negative balances per account (`Σ |balance|` where `balance < 0`). It **never** offsets another account’s positive balance to hide overdraft usage.
+4. **Total overdraft limit** — sum of positive limits reported per account (`Σ limit` where `limit > 0`).
+5. **Total available limit** — available credit calculated individually per account (`Σ max(0, limit + min(0, balance))`), with the total contracted limit in the subtext. A positive balance in an account without a limit does not offset another account’s negative balance.
+6. **Total income** — income in the selected period; in a retroactive month it also shows month-over-month variation (MoM).
+7. **Total expenses** — expenses settled in the period + **Receivable (Reimbursements)** in the footer; in a retroactive month it also shows MoM.
+
 ### 4.1 Period filters
 
 - **Current month**, **Last month** and **Previous months** navigate the statement, card invoice and
@@ -205,6 +226,11 @@ Open **Dashboard** (`/dashboard`). The top period filter switches between **Curr
   financial health indicator (Healthy / Attention / Critical).
 - Viewing a retroactive period shows a banner with a shortcut **Back to Current month**; the URL
   keeps the selected period (`?month=YYYY-MM`).
+- **Account filter (`?account=all|<id>`):** the **All accounts (Consolidated)** / `Conta 01` /
+  `Conta 02`... selector in the filter bar restricts the **Checking account** tab, the top cards, the
+  charts, the detailed table and the consolidated statement to the selected account. The URL stays in
+  sync (`?account=all` for consolidated or `?account=<id>` for one account), and the filter is preserved
+  when switching tabs and months. Archived accounts are excluded from the filter and totals.
 
 ### 4.2 Charts
 
@@ -233,6 +259,44 @@ invoice payment (converted to a neutral `TRANSFER`).
 
 The dashboard tabs **Checking account**, **Credit card**, **Work expenses** and **Payslip** share the
 same period selector. Selecting a category in the donut chart opens the category drill-down dialog.
+
+### 4.6 Consolidated Statement by Account (Anonymized)
+
+At the top of the **Checking account** tab (below the consolidated cards) the **“Consolidated
+Statement by Account (Anonymized)”** card lists each active account only by its neutral label
+(`Conta 01`, `Conta 02`...; `Account 01`, `Account 02` in English), **without any bank icon, logo or
+brand color**. Columns:
+
+| Column | What it shows |
+| --- | --- |
+| **Account** | Neutral label (`displayAlias`) — never a bank name/acronym/COMPE/ISPB. |
+| **Cutoff date** | `lastStatementDate` of the latest statement imported for that account (or “No statement”). |
+| **Checksum** | `Verified` (green) when `Opening balance + Credits − Debits ≈ Closing balance` of the account’s last statement (tolerance R$ 0.02) was validated; `Check` (amber) otherwise. |
+| **Current balance** | Individual account balance (or historical individual balance in a retroactive month). |
+| **Overdraft used** | `max(0, −balance)` of that account. |
+| **Available limit** | `max(0, limit + min(0, balance))` of that account (0 when no limit is reported). |
+| **% of liquidity / account debt** | For positive accounts, share of total positive balances; for negative accounts, share of total overdraft used. |
+
+The fixed **CONSOLIDATED TOTAL** footer (`tfoot`) adds up the rows and matches the top cards cent by
+cent (**Consolidated balance**, **Total overdraft used** and **Total available limit**).
+
+- **Amber cutoff warning:** when active accounts have different cutoff dates (more than 3 days apart,
+  different months, or an account without a statement yet), the card shows **“Balances have different
+  statement cutoff dates — the sum combines positions from different dates”**. Check whether your
+  statements are up to date before comparing the consolidated figure.
+- **Account filter:** selecting a specific account in the `?account=<id>` filter shows only that row
+  and the footer reflects its total; **All accounts (Consolidated)** restores the summed view.
+- **Retroactive period:** when you select a previous month (`?month=YYYY-MM`), each account has its
+  historical balance recalculated individually up to the end of that month; accounts without
+  movement/statement up to the period are flagged **“No movement/statement up to this period”** and the
+  card shows the retroactive-period note.
+- **Export and privacy:** **Export CSV** creates an anonymized file (neutral labels and numbers only)
+  protected against CSV formula injection (`CWE-1236`), and **Print / PDF** uses browser printing with
+  no bank name. Both record `privacy.report_exported` in the audit trail (never storing financial values
+  in the log). Values respect the global **Privacy Bar** and **Stealth Mode** (`Ctrl/Cmd+Shift+H`),
+  which masks displayed amounts in the DOM, `aria-label` and `title`.
+- **Privacy by design:** the statement, account APIs and HTML/RSC contain no bank name, acronym,
+  COMPE/ISPB, logo, brand color, `profileId`, dedicated `adapterId` or fingerprint hash.
 
 ---
 
@@ -355,10 +419,14 @@ name is never sent. Progress is shown in the browser. Bank statements are handle
 engine**: dedicated adapters (Itaú Uniclass and CAIXA “Extrato por período”), a declarative catalog of
 Brazilian bank profiles (keywords, COMPE/ISPB), a universal structural heuristic fallback (text
 PDF/OCR, CSV/TSV, Excel/ODS and OFX) and sanitized smart-parse + assisted manual mapping — see
-section 6.12. The preview shows the detected adapter, confidence (%), layer (1–4) and the **balance
-seal** (`Opening balance + Credits − Debits = Closing balance`, tolerance R$ 0.02: reconciled,
-mismatch as a non-blocking warning, or not verifiable) and lets you override the adapter/bank right
-from the wizard.
+section 6.12. The preview shows only neutral per-layer labels — **Statement recognized (dedicated
+standard)**, **Statement recognized (profile)**, **Bank statement (generic)** or **Manual mapping** —
+plus confidence (%), layer (1–4) and the **balance seal** (`Opening balance + Credits − Debits =
+Closing balance`, tolerance R$ 0.02: reconciled, mismatch as a non-blocking warning, or not
+verifiable). The **Statement layout (local detection)** selector lets you force **Automatic (by
+confidence)**, **Bank statement (generic)** or **Manual mapping**. No bank name, acronym, COMPE/ISPB
+code, logo or brand color appears in the DOM, warnings, errors or payload; the original file name is
+not displayed either (only “Local file selected · N KB”).
 
 Scanned PDFs are rendered at high resolution (scale 5, white background) before local OCR to preserve
 decimal punctuation, `C/D` suffixes and columns of small-font statements; the CAIXA parser also
@@ -387,11 +455,20 @@ sensitive items were masked and which redactions were applied.
 
 1. Select the document type and file.
 2. Review the automatic suggestion and sanitized preview (batches are limited to 5,000 rows and 2 MB;
-   split larger files). For bank statements, check the adapter/confidence/layer badge, the balance
-   seal and formula, the **single-account warning** (importing a statement from another institution
-   may update the balance of your main account), the **Review needed** flag for same-holder transfers
-   (`TRANSFER` entries are neutral and never inflate income/expenses) and, if needed, override the
-   adapter/bank or apply the **Assisted manual mapping** card.
+   split larger files). For bank statements, check the neutral layout/confidence/layer badge, the
+   balance seal and formula, the **mandatory anonymized account selector** (see step 2.1 below), the
+   **Review needed** flag for same-holder transfers (`TRANSFER` entries are neutral and never inflate
+   income/expenses) and, if needed, choose the neutral layout option or apply the **Assisted manual
+   mapping** card.
+   1. **Account selection (`BANK_STATEMENT`):** if the ephemeral token (profile + last 4 digits) matches
+      an active account through `HMAC-SHA256`, the wizard pre-selects that account (e.g. `Conta 01`)
+      and lets you switch it. When there is no reliable match (another account, generic layout,
+      smart-parse/manual mapping or missing suffix), the submit button stays disabled until you choose
+      **Link to existing account (Conta 01...)** or **Create new anonymized account (Conta 02...)**.
+      A clear notice shows the selected label: *“This statement will update only the balance of
+      Conta 01.”* (or *“A new anonymized account (Conta 02) will be created; this statement will update
+      only its balance.”*). Accounts use neutral labels only; no bank name, code or brand is displayed
+      or stored.
 3. Adjust categories and scope. The **Scope** column shows the `<ScopeToggle />` (Personal | Work)
    together with the `<ScopeReasonBadge />` (*Memorized rule*, *Outside metro region*, *Rideshare /
    apps*, *Category* or *Manual*), with `TRANSFER` locked as **N/A**. Changing a row scope opens a local
@@ -419,12 +496,17 @@ category, flags and aggregated numeric metadata are sent.
 
 Bank, payslip, credit card, financing and other-expense metadata are extracted locally and sent
 only as numeric aggregates (balances, limits, totals, rates, CET, installments, FGTS, bases). For bank
-statements, `metadata.bank` also accepts only closed optional fields (`adapterId`, `profileId`,
-`bankCode`, `balanceVerified`, `openingBalance`) besides the numeric totals — never file name, holder,
-account, CPF/CNPJ or free text. The batch also stores `scopeSummary` with numeric counters/values only
-(`personalCount`, `professionalCount`, `personalExpenseTotal`, `professionalExpenseTotal`,
-`professionalIncomeTotal`), recomputed on the server; strict Zod `.strict()` schemas reject extra
-fields and PII/free text in `ImportBatch.metadata`.
+statements, `metadata.bank` also accepts only closed optional fields (`accountId` — the opaque ID of the
+anonymized account —, `balanceVerified`, `openingBalance` and `parserLayer` with the closed values
+`DEDICATED`, `PROFILE`, `GENERIC`, `SMART_PARSE` or `MANUAL`, besides the numeric totals) — never file
+name, holder, account, CPF/CNPJ, free text, `bankCode`, `profileId`, `adapterId` or bank name. The
+contract is strict (Zod `.strict()`), with no PII. The batch also stores `scopeSummary` with numeric
+counters/values only (`personalCount`, `professionalCount`, `personalExpenseTotal`,
+`professionalExpenseTotal`, `professionalIncomeTotal`), recomputed on the server; strict Zod `.strict()`
+schemas reject extra fields and PII/free text in `ImportBatch.metadata`. Legacy batches that still
+contain `bankCode`/`profileId`/`adapterId` are automatically redacted on read/export and can be cleaned
+idempotently in the database with `npm run import:clean-metadata`, preserving `balanceVerified` and
+`openingBalance`.
 
 ### 6.8 Contracts and debts
 
@@ -493,19 +575,36 @@ debit** and can be reconciled with an existing real-estate (`REAL_ESTATE`) debt.
 Histórico/Complemento (never CPF/CNPJ or individual names); a corporate Favorecido name is preserved
 only when clearly a legal entity.
 
-**Single account and overdraft limit:** the current model has a single main account without a bank
-code per account, so the preview always shows **“Warning: importing a statement from another
-institution may update the balance of your main account.”** (multi-account is a future evolution).
-When a statement does not report an overdraft limit (e.g., CAIXA and digital banks), the limit already
-stored on your account is preserved; it is only updated when the document reports an explicit limit.
+**Multi-account anonymization and overdraft limit:** you can keep several bank accounts under the same
+user, each identified only by a neutral label generated sequentially on the server (`Conta 01`,
+`Conta 02`, `Conta 03`...; `Account 01`, `Account 02` in English), editable with validation that blocks
+bank names/terms, CPF/CNPJ, formulas/URLs and long digit sequences. The import wizard always requires an
+explicit choice of target account: when the ephemeral token (profile + last 4 digits, memory only)
+matches an active account via `HMAC-SHA256`, that account is pre-selected and can be changed;
+otherwise you choose **Link to existing account (Conta 01...)** or **Create new anonymized account
+(Conta 02...)**, with the notice *“This statement will update only the balance of Conta 01/02...”*.
+The ephemeral token is never persisted or logged; only the opaque HMAC hash and key version
+(`ACCOUNT_HASH_PEPPER` ≥ 32 bytes, mandatory in production) are stored. **No bank name, acronym,
+COMPE/ISPB code, logo or color** is stored, shown in DOM/RSC/API/errors/audit or exported. When a
+statement does not report an overdraft limit (e.g., CAIXA and digital banks), the limit already stored
+on that account is preserved; it is only overwritten when the document reports an explicit positive
+limit. Accounts can be archived (`isActive=false`) without deleting history, leaving the consolidated
+totals and filter until reactivated.
 
 ### 6.13 Automatic dashboard synchronization
 
-After import, the account balance, debts, recurring expenses, refund pocket, card statements,
-payslips and merchant rules are synchronized automatically. For bank statements, the closing balance
-updates the account and the overdraft limit is only overwritten when the statement reports an explicit
-positive limit — statements without a limit (such as CAIXA and digital banks) preserve the existing
-limit.
+After import, the debts, recurring expenses, refund pocket, card statements, payslips and merchant
+rules are synchronized automatically. For bank statements, **only the selected target account** is
+updated (closing balance, opening balance, cutoff date and checksum result) and `overdraftLimit` is
+only overwritten when the statement reports an explicit positive limit — statements without a limit
+(such as CAIXA and digital banks) preserve the existing limit. If the imported statement has an older
+cutoff date than the one already saved for that account (retroactive import), the current balance,
+opening balance, cutoff date and checksum are **not** overwritten: transactions are stored and
+historical snapshots are recalculated. Finally, `reconcileCrossAccountTransfers` pairs `PIX`/`TED_DOC`
+transfers between your own accounts: an `EXPENSE` on account A and an `INCOME` on account B ≠ A with
+**exact value (R$ 0.00 tolerance)** and date within **±1 day** are matched only when unambiguous; both
+legs become `TRANSFER` with the same `transferGroupId`, receive the **“Transfer between own accounts”**
+badge and stop inflating income/expenses, while monthly snapshots are rebuilt.
 
 ### 6.14 Detailed payslip (definitive vs. provisional)
 
@@ -697,6 +796,43 @@ No. The accounting currency remains BRL (R$); only number/date formatting and te
 **Are my files uploaded?**
 No. Reading and sanitization happen in your browser; only sanitized rows are sent.
 
+**How do multiple bank accounts work?**
+Each account is identified only by a neutral label (`Conta 01`, `Conta 02`, `Conta 03`...; `Account 01`,
+`Account 02` in English). When importing a statement, the wizard requires choosing the target account:
+if the recognized layout allows matching the same account (profile + last 4 digits), the corresponding
+account is pre-selected and you can switch it; otherwise choose **Link to existing account (Conta 01...)**
+or **Create new anonymized account (Conta 02...)**. The import updates only the chosen account. On the
+dashboard, the **Consolidated Statement by Account (Anonymized)** card and top cards aggregate all active
+accounts (respecting the **All accounts (Consolidated)** / specific-account filter); **Total overdraft
+used** sums negative balances without offsetting positive balances from other accounts, and **Total
+available limit** is calculated individually per account. Accounts can be renamed (neutral label),
+reordered or archived via `PATCH /api/accounts/[id]` without deleting their history.
+
+**Does the app show my bank name or code?**
+No. By privacy by design (LGPD), no bank name, acronym, COMPE/ISPB code, logo, brand color, `bankCode`,
+`profileId`, dedicated `adapterId` or account hash is shown in the UI, HTML/RSC, APIs, errors, audit logs
+or exports (including CSV and print/PDF of the consolidated statement). The wizard uses neutral per-layer
+labels (*dedicated standard*, *profile*, *generic*, *manual mapping*). Account matching uses `HMAC-SHA256`
+with a server secret (`ACCOUNT_HASH_PEPPER`), never plain SHA-256 of a bank code.
+
+**I imported an older statement. Why didn't the balance change?**
+That is a retroactive import: when the statement cutoff date is older than the one already saved for the
+account, the app stores the transactions and recalculates historical snapshots, but preserves the current
+balance, opening balance, cutoff date and checksum already recorded. Import the most recent statement to
+update the current position.
+
+**What does the amber “Balances have different statement cutoff dates” warning mean?**
+It appears in the Consolidated Statement when active accounts have different `lastStatementDate` values
+(more than 3 days apart, different months, or an account without a statement). The sum remains available
+but combines positions from different dates — import the pending statements to align cutoff dates.
+
+**How do I export the consolidated statement without exposing sensitive data?**
+Use **Export CSV** or **Print / PDF** on the consolidated statement card. The CSV contains only neutral
+labels and numbers, protected against CSV formula injection (`CWE-1236`), and print/PDF includes no bank
+name. Both record `privacy.report_exported` in the audit trail without storing financial values. In
+**Stealth Mode** (`Ctrl/Cmd+Shift+H`), amounts displayed in the card and top cards are masked in the DOM,
+`aria-label` and `title`.
+
 **Can I use the same account on multiple devices?**
 Yes, up to the session invalidation rules. Signing in again renews the 15-day session.
 
@@ -727,6 +863,20 @@ if needed.
 - **2FA code rejected:** check the device clock and try a recovery code if needed.
 - **Import found no valid transactions:** check that the document contains date, description and
   amount, review the parser warnings and, for tabular files, use the **assisted manual mapping** card.
+- **Submit button disabled or “Choose the account for this statement” warning:** the bank statement has
+  no selected account yet (no automatic token/HMAC match). Pick **Link to existing account (Conta 01...)**
+  or **Create new anonymized account (Conta 02...)** in the **Account for this statement** selector.
+- **`ACCOUNT_NOT_FOUND` / `ACCOUNT_INACTIVE`:** the selected account was deleted, belongs to another user
+  or is archived. Reload `/importar` and choose an active account; reactivate the archived account via the
+  accounts API/settings before importing.
+- **`ACCOUNT_PEPPER_UNAVAILABLE` (`503`) when importing or resolving an account:** `ACCOUNT_HASH_PEPPER`
+  is missing or shorter than 32 bytes in production (fail-closed). Administrator: set
+  `ACCOUNT_HASH_PEPPER` (≥ 32 bytes) in the environment and redeploy. The app never falls back to weak
+  plain SHA-256 of a bank code.
+- **Amber “Balances have different statement cutoff dates” warning:** active accounts have different
+  `lastStatementDate` values (> 3 days apart, different months or an account without a statement). Import
+  the latest statement for each account to align cutoff dates; the consolidated total remains valid but
+  combines positions from different dates.
 - **Scanned PDF / CAIXA statement without text:** local OCR runs automatically at high resolution;
   wait for the preview and check the balance seal and the **Review needed** flag. If it still fails,
   check image sharpness or import CSV/OFX.

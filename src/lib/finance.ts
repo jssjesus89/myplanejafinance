@@ -68,9 +68,10 @@ export function computeMetrics(input: {
     current.filter((t) => t.type === "EXPENSE" && !t.isReimbursable).map((t) => t.amount),
   );
 
-  const checking = accounts.find((a) => a.kind === "checking") ?? accounts[0];
-  const checkingBalance = checking?.balance ?? 0;
-  const overdraft = Math.max(0, -checkingBalance);
+  const activeAccounts = accounts.filter((account) => account.isActive !== false);
+  const checkingBalance = sum(activeAccounts.map((account) => account.balance));
+  // Uso total de cheque especial nunca abate saldo positivo de outra conta.
+  const overdraft = sum(activeAccounts.map((account) => Math.max(0, -account.balance)));
   const debtsOther = sum(
     debts.filter((d) => d.isActive && d.kind !== "OVERDRAFT").map((d) => d.payoffBalance ?? d.outstandingBalance),
   );

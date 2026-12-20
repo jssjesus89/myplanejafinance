@@ -354,7 +354,7 @@ describe("CAIXA — Extrato por período (camada 1)", () => {
     expect(bank.balanceVerified).toBe(false);
     expect(output.statementInfo?.balanceVerified).toBe(false);
     expect(output.warnings).toEqual(
-      expect.arrayContaining([expect.stringMatching(/Divergência de saldo.*CAIXA/)]),
+      expect.arrayContaining([expect.stringMatching(/Divergência de saldo/)]),
     );
     expect(output.warnings.some((warning) => /50\.00/.test(warning))).toBe(true);
   });
@@ -579,10 +579,12 @@ describe("multi-bancos — fixtures sintéticas (camadas 2 e 3)", () => {
     expect(output.rows[0]).toMatchObject({ direction: "credit", amount: 500 });
     expect(output.rows[1]).toMatchObject({ direction: "debit", amount: 120.5 });
     expect(output.metadata.bank).toMatchObject({
-      adapterId: "profile-banco-do-brasil",
-      profileId: "banco-do-brasil",
-      bankCode: "001",
+      parserLayer: "PROFILE",
     });
+    // Contrato anônimo: metadata.bank nunca persiste identidade de instituição.
+    expect(output.metadata.bank).not.toHaveProperty("adapterId");
+    expect(output.metadata.bank).not.toHaveProperty("profileId");
+    expect(output.metadata.bank).not.toHaveProperty("bankCode");
     expect(output.statementInfo).toMatchObject({ layer: 2, confidence: expect.any(Number) });
   });
 
@@ -746,9 +748,10 @@ describe("multi-bancos — fixtures sintéticas (camadas 2 e 3)", () => {
       confidence: 1,
     });
     expect(manualOutput.metadata.bank).toMatchObject({
-      adapterId: "manual-mapping",
-      profileId: null,
+      parserLayer: "MANUAL",
     });
+    expect(manualOutput.metadata.bank).not.toHaveProperty("adapterId");
+    expect(manualOutput.metadata.bank).not.toHaveProperty("profileId");
 
     // Inversão de sinal no mapeamento manual troca crédito/débito.
     const inverted = parseManualStatementMatrix(context.rawTables, {

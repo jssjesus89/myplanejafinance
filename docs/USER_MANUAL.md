@@ -1,6 +1,6 @@
 # Manual do Usuário — Consultor Financeiro
 
-> Versão 1.5 · Atualizado em dezembro de 2026
+> Versão 1.6 · Atualizado em dezembro de 2026
 >
 > Este manual é a fonte oficial de uso do produto. A página **Manual do usuário** dentro da aplicação
 > renderiza exatamente este arquivo.
@@ -167,7 +167,8 @@ Reiniciar o servidor restaura os dados de exemplo; nenhuma informação é persi
 
 ### 3.2 LGPD
 
-- **Minimização:** o servidor não recebe o arquivo do documento nem identificadores bancários; recebe apenas lançamentos limpos e metadados numéricos agregados.
+- **Minimização:** o servidor não recebe o arquivo do documento nem identificadores bancários; recebe apenas lançamentos limpos e metadados numéricos agregados. As contas são **anonimizadas por design**: você as identifica apenas por rótulos neutros (`Conta 01`, `Conta 02`...), e **nenhum nome, sigla, COMPE/ISPB, logotipo ou cor de instituição** é exibido na interface, nas APIs, no HTML/RSC, nos erros, na auditoria ou nas exportações.
+- **Pseudonimização de contas:** quando um extrato reconhecido permite correlacionar a mesma conta, o servidor calcula um `HMAC-SHA256` com segredo de servidor (`ACCOUNT_HASH_PEPPER`, ≥ 32 bytes, obrigatório em produção) sobre o seu identificador de usuário e uma chave normalizada; apenas o hash opaco e a versão da chave ficam no banco. Nunca é usado SHA-256 simples de código de banco. O token efêmero de correspondência (perfil + 4 últimos dígitos) existe somente em memória na requisição e nunca é persistido nem registrado em log.
 - **Transparência:** os documentos completos estão em `/termos` e `/privacidade`.
 - **Finalidade:** os dados são usados apenas para gerar as análises que você vê.
 - **Transparência:** o selo de privacidade mostra exatamente o que foi removido e o que será enviado.
@@ -203,11 +204,13 @@ que serão importados.
 
 O Dashboard principal reflete os dados do extrato bancário e do patrimônio:
 
-1. **Saldo atualizado do banco** — saldo em conta após a última importação (verde se positivo, vermelho se negativo). Em mês retroativo, mostra o **Saldo histórico do mês** (saldo acumulado até o último dia daquele mês) com selo próprio.
-2. **Cheque especial utilizado** — valor usado do limite da conta.
-3. **Limite disponível** — crédito livre, com o limite total contratado no subtexto.
-4. **Total de entradas** — soma das receitas no período selecionado; em mês retroativo exibe a variação percentual (MoM) em relação ao mês anterior.
-5. **Total de saídas** — soma das despesas efetivadas no período + **A Receber (Reembolsos)** no rodapé; em mês retroativo exibe também a variação MoM.
+1. **Saldo consolidado (soma das contas)** — soma dos saldos de todas as contas ativas (`Σ saldo`; verde se positivo, vermelho se negativo). Em mês retroativo, mostra o **Saldo histórico do mês** (saldo consolidado acumulado por conta até o último dia daquele mês) com selo próprio.
+2. **Total de saldos positivos** — soma apenas das contas com saldo positivo (`Σ saldo` onde `saldo > 0`).
+3. **Uso total de cheque especial** — soma dos saldos negativos por conta (`Σ |saldo|` onde `saldo < 0`). Esse valor **nunca** abate o saldo positivo de outra conta para mascarar cheque especial em uso.
+4. **Limite total de cheque especial** — soma dos limites positivos informados por conta (`Σ limite` onde `limite > 0`).
+5. **Limite disponível total** — crédito livre calculado individualmente por conta (`Σ max(0, limite + min(0, saldo))`), com o limite total contratado no subtexto. O saldo positivo de uma conta sem limite não compensa o saldo devedor de outra.
+6. **Total de entradas** — soma das receitas no período selecionado; em mês retroativo exibe a variação percentual (MoM) em relação ao mês anterior.
+7. **Total de saídas** — soma das despesas efetivadas no período + **A Receber (Reembolsos)** no rodapé; em mês retroativo exibe também a variação MoM.
 
 ### 4.1 Filtros de período
 
@@ -220,7 +223,9 @@ O Dashboard principal reflete os dados do extrato bancário e do patrimônio:
   - quando um mês retroativo está ativo, o botão passa a exibir o rótulo destacado do mês (ex.: `Out/2026`).
 - **Seletor de mês** para qualquer mês com lançamentos.
 - **Janela em dias:** 15, 30, 45, 60, 75, 90, 105, 120, 135, 150, 165 ou 180 dias.
+- **Filtro por conta (`?account=all|<id>`):** o seletor **Todas as contas (Consolidado)** / `Conta 01` / `Conta 02`... na barra de filtros restringe a aba **Conta corrente**, os cards, os gráficos, a tabela e o demonstrativo consolidado à conta escolhida; a URL é sincronizada (`?account=all` para consolidado ou `?account=<id>` para uma conta) e o filtro é preservado ao alternar entre as abas e os meses. Contas arquivadas não aparecem no filtro nem nos totais.
 - Todos os totais, gráficos e a tabela detalhada são recalculados para o período escolhido.
+- Em competência retroativa, o saldo histórico é calculado individualmente por conta (somando as transações daquela conta até o último dia do mês) e consolidado; contas sem movimentação/extrato até aquela data são sinalizadas no demonstrativo.
 - Ao escolher um mês retroativo (`?month=YYYY-MM`), aparece no topo do Dashboard a barra **“Visualizando competência retroativa: [Mês/Ano]”** com o botão **Voltar para Mês atual**.
 - O mês selecionado é preservado ao alternar entre **Conta corrente**, **Cartão de crédito**, **Despesas de trabalho** e **Holerite**: todas as abas passam a mostrar os dados daquele mês (a fatura do cartão correspondente, as despesas de trabalho do mês, o holerite da competência e os totais/gráficos da conta corrente).
 
@@ -274,6 +279,45 @@ holerite importado.
 
 > Todos os valores são recalculados a cada importação ou lançamento. Use o atalho **Cartão de crédito**
 > no topo para abrir o painel dedicado da fatura (ou a aba interna de mesmo nome).
+
+### 4.6 Demonstrativo Consolidado por Conta (Anonimizado)
+
+No topo da aba **Conta corrente** (abaixo dos cards consolidados) fica o card **“Demonstrativo
+Consolidado por Conta (Anonimizado)”**, que lista cada conta ativa apenas pelo rótulo neutro
+(`Conta 01`, `Conta 02`...; `Account 01`, `Account 02` em inglês), **sem ícone, logo ou cor de marca
+bancária**. As colunas são:
+
+| Coluna | O que mostra |
+| --- | --- |
+| **Conta** | Rótulo neutro (`displayAlias`) — nunca nome/sigla/COMPE/ISPB de instituição. |
+| **Data de corte** | `lastStatementDate` do último extrato importado para aquela conta (ou “Sem extrato”). |
+| **Checksum** | `Verificado` (verde) quando `Saldo Inicial + Entradas − Saídas ≈ Saldo Final` do último extrato da conta (tolerância R$ 0,02) foi validado; `Verificar` (âmbar) caso contrário. |
+| **Saldo atual** | Saldo individual da conta (ou saldo histórico individual em mês retroativo). |
+| **Cheque especial usado** | `max(0, −saldo)` daquela conta. |
+| **Limite disponível** | `max(0, limite + min(0, saldo))` daquela conta (0 quando não há limite informado). |
+| **% da liquidez / dívida de conta** | Para contas positivas, participação no total de saldos positivos; para contas negativas, participação no uso total de cheque especial. |
+
+O rodapé fixo **TOTAL CONSOLIDADO** soma as linhas e bate centavo a centavo com os cards superiores
+(`Saldo consolidado`, `Uso total de cheque especial` e `Limite disponível total`).
+
+- **Alerta âmbar de defasagem temporal:** quando as contas ativas têm datas de corte diferentes
+  (diferença maior que 3 dias, meses distintos ou alguma conta ainda sem extrato), o card exibe o
+  aviso **“Saldos com datas de corte distintas — a soma combina posições de datas diferentes”**.
+  Confira se os extratos estão atualizados antes de comparar o consolidado.
+- **Filtro por conta:** ao escolher uma conta específica no filtro `?account=<id>`, o demonstrativo
+  mostra apenas aquela linha e o rodapé passa a refletir o total dela; **Todas as contas (Consolidado)**
+  restaura a visão somada.
+- **Competência retroativa:** ao selecionar um mês anterior (`?month=YYYY-MM`), cada conta tem seu
+  saldo histórico recalculado individualmente até o fechamento do mês; contas sem movimentação/extrato
+  até o período exibem a marca **“Sem movimentação/extrato até o período”** e o card mostra a nota de
+  competência retroativa.
+- **Exportação e privacidade:** **Exportar CSV** gera um arquivo anonimizado (apenas rótulos neutros e
+  números) com proteção contra fórmulas maliciosas (`CWE-1236`), e **Imprimir / PDF** usa a impressão do
+  navegador sem nome de banco. Ambas registram o evento `privacy.report_exported` na auditoria (sem
+  valores financeiros no log). Os valores do demonstrativo respeitam a **Barra de Privacidade** e o
+  **Modo Discreto** (`Ctrl/Cmd+Shift+H`), que mascara os montantes no DOM, `aria-label` e `title`.
+- **Privacidade por design:** o demonstrativo, as APIs de contas e o HTML/RSC não contêm nome, sigla,
+  COMPE/ISPB, logotipo, cor de instituição, `profileId`, `adapterId` dedicado nem hash de fingerprint.
 
 ---
 
@@ -495,9 +539,13 @@ linhas). Uploads acima dos limites recebem `PAYLOAD_TOO_LARGE`; excesso de requi
   período”), catálogo de perfis dos principais bancos (palavras-chave, COMPE/ISPB), fallback
   heurístico universal (PDF/OCR, CSV/TSV, Excel/ODS e OFX) e smart-parse sanitizado + mapeamento
   manual assistido — detalhados na seção 6.12.
-- **Adaptador, confiança e camada:** no topo da pré-visualização de extrato você vê qual adaptador
-  detectou o arquivo, a confiança (%) e a camada (1–4), e pode forçar outro adaptador/perfil no seletor
-  **Adaptador / banco (detecção local)**.
+- **Layout, confiança e camada (neutros):** no topo da pré-visualização de extrato você vê apenas
+  rótulos neutros por camada — **Extrato reconhecido (padrão dedicado)**, **Extrato reconhecido
+  (perfil)**, **Extrato bancário (genérico)** ou **Mapeamento manual** —, a confiança (%) e a camada
+  (1–4). O seletor **Layout do extrato (detecção local)** permite forçar **Automático (por confiança)**,
+  **Extrato bancário (genérico)** ou **Mapeamento manual**. Nenhum nome, sigla, COMPE/ISPB, logotipo ou
+  cor de banco aparece no DOM, nos avisos, nos erros ou no payload; o nome do arquivo também não é
+  exibido (apenas “Arquivo local selecionado · N KB”).
 - **Selo de saldo:** o app valida localmente `Saldo Inicial + Entradas − Saídas = Saldo Final`
   (tolerância de R$ 0,02) e exibe **Saldo reconciliado**, **Divergência de saldo** (apenas aviso não
   bloqueante) ou **Saldo não verificável** quando o documento não traz dados suficientes.
@@ -506,10 +554,18 @@ linhas). Uploads acima dos limites recebem `PAYLOAD_TOO_LARGE`; excesso de requi
   timestamps com espaçamento variável, sufixos C/D com ou sem `R$`, multipágina/rodapés e OCR ou PDF
   textual/CSV. `DEBITO PRESTACAO HAB` é tratado como débito automático; transferências para o próprio
   titular (inclusive Favorecido truncado) viram Transferência neutra marcada **A revisar**.
-- **Conta única e limite:** a pré-visualização exibe o aviso de que importar um extrato de outra
-  instituição pode atualizar o saldo da conta principal (o modelo atual tem uma única conta). Se o
-  extrato não informar limite de cheque especial (ex.: CAIXA e bancos digitais), o limite já cadastrado
-  é preservado; ele só é atualizado quando o documento traz um limite explícito.
+- **Seletor obrigatório de conta anonimizada:** todo extrato (`BANK_STATEMENT`) exige a escolha da
+  conta de destino antes de confirmar. Quando o token efêmero (perfil + 4 últimos dígitos) casa via
+  HMAC com uma conta ativa, o wizard pré-seleciona a conta correspondente (ex.: `Conta 01`) e permite
+  trocar; quando não há correspondência confiável (outra conta, layout genérico, smart-parse/mapeamento
+  manual ou ausência de sufixo), o envio fica bloqueado até você escolher **“Associar à conta existente
+  (Conta 01...)”** ou **“Criar nova conta anonimizada (Conta 02...)”**. Um aviso claro mostra o rótulo
+  selecionado: *“Este extrato atualizará apenas o saldo da Conta 01”* (ou *“Uma nova conta anonimizada
+  (Conta 02) será criada; este extrato atualizará apenas o saldo dela.”*). As contas usam somente
+  rótulos neutros; nenhum nome/código/marca de banco é exibido ou armazenado.
+- **Limite de cheque especial:** a atualização é isolada por conta. Se o extrato não informar limite de
+  cheque especial (ex.: CAIXA e bancos digitais), o limite já cadastrado naquela conta é preservado; ele
+  só é atualizado quando o documento traz um limite explícito positivo.
 
 ### 6.4 OCR local
 
@@ -581,9 +637,13 @@ atual, limite de cheque especial, limite do cartão, CET mensal/anual, saldo a p
 quitação). O lote também guarda `scopeSummary` apenas com contadores/valores numéricos
 (`personalCount`, `professionalCount`, `personalExpenseTotal`, `professionalExpenseTotal`,
 `professionalIncomeTotal`), recalculados no servidor. Em extratos, `metadata.bank` aceita apenas campos
-fechados adicionais (`adapterId`, `profileId`, `bankCode`, `balanceVerified` e `openingBalance`, além
-dos totais numéricos) — nunca nome de arquivo, titular, conta, CPF/CNPJ ou texto livre. Esses
-metadados são exibidos na pré-visualização e enviados em formato estrito (Zod `.strict()`), sem PII.
+fechados adicionais (`accountId` — id opaco da conta anonimizada —, `balanceVerified`, `openingBalance`
+e `parserLayer` com os valores fechados `DEDICATED`, `PROFILE`, `GENERIC`, `SMART_PARSE` ou `MANUAL`,
+além dos totais numéricos) — nunca nome de arquivo, titular, conta, CPF/CNPJ, texto livre, `bankCode`,
+`profileId`, `adapterId` ou nome de banco. O contrato é estrito (Zod `.strict()`), sem PII. Lotes
+antigos que ainda contenham identificadores legados (`bankCode`/`profileId`/`adapterId`) são redigidos
+automaticamente na leitura/exportação e podem ser limpos de forma idempotente no banco pela rotina
+`npm run import:clean-metadata`, preservando `balanceVerified` e `openingBalance`.
 
 ### 6.8 Contratos e dívidas
 
@@ -672,11 +732,14 @@ em quatro camadas:
    Descrição, Valor (ou Crédito/Débito), coluna Tipo D/C opcional, a linha inicial e inverter o sinal
    — tudo no navegador.
 
-No topo da pré-visualização do wizard, você vê o **seletor “Adaptador / banco (detecção local)”** para
-forçar manualmente um adaptador/perfil, o fallback genérico ou o mapeamento manual, o **badge do
-adaptador, a confiança (%) e a camada (1–4)**, e o **selo de reconciliação de saldo**. A validação
-local usa `Saldo Inicial + Entradas − Saídas ≈ Saldo Final` com tolerância de R$ 0,02; divergências
-geram apenas um aviso não bloqueante.
+No topo da pré-visualização do wizard, você vê o **seletor neutro “Layout do extrato (detecção
+local)”** (Automático, Extrato bancário (genérico) ou Mapeamento manual), o **badge neutro por camada**
+(*Extrato reconhecido (padrão dedicado)*, *Extrato reconhecido (perfil)*, *Extrato bancário (genérico)*
+ou *Mapeamento manual*), a **confiança (%)** e a **camada (1–4)**, o **selo de reconciliação de saldo** e
+o **seletor obrigatório de conta anonimizada**. A validação local usa `Saldo Inicial + Entradas −
+Saídas ≈ Saldo Final` com tolerância de R$ 0,02; divergências geram apenas um aviso não bloqueante.
+Quando o extrato deixa de informar limite, o limite da conta é preservado. Nenhum nome/sigla/COMPE/
+ISPB/logotipo/cor de instituição é exibido no wizard, nas APIs ou nas exportações.
 
 **Privacidade e mesma titularidade no extrato CAIXA:** a comparação de titularidade (nome completo,
 prefixo de 2+ tokens significativos para Favorecido truncado ou CPF mascarado compatível) ocorre 100%
@@ -687,19 +750,40 @@ tratados como **Débito Automático** e podem ser reconciliados com uma dívida 
 (`REAL_ESTATE`) já cadastrada. A descrição enviada usa apenas Histórico/Complemento (sem CPF/CNPJ nem
 nome de pessoa física); nome de empresa em Favorecido é preservado quando claramente pessoa jurídica.
 
-**Conta única e limite de cheque especial:** o modelo atual tem uma única conta principal, sem código
-de banco por conta. Por isso a pré-visualização exibe o aviso **“Atenção: importar um extrato de outra
-instituição pode atualizar o saldo da conta principal.”** (multi-conta é evolução futura). Quando o
-extrato não informa limite de cheque especial (ex.: CAIXA e bancos digitais), o limite já cadastrado na
-sua conta é preservado; ele só é atualizado quando o documento informa um limite explícito.
+**Multi-conta anonimizada e limite de cheque especial:** você pode manter várias contas bancárias no
+mesmo usuário, cada uma identificada apenas por um rótulo neutro gerado sequencialmente no servidor
+(`Conta 01`, `Conta 02`, `Conta 03`...), editável com validação que bloqueia nomes/termos de
+instituições bancárias, CPF/CNPJ, fórmulas/URLs e sequências longas de dígitos. O wizard de importação
+sempre exige a escolha explícita da conta de destino: quando o token efêmero (perfil + 4 últimos
+dígitos, somente em memória) casa via `HMAC-SHA256` com uma conta ativa, a conta é pré-selecionada e
+pode ser trocada; caso contrário, você escolhe **“Associar à conta existente (Conta 01...)”** ou
+**“Criar nova conta anonimizada (Conta 02...)”**, com o aviso *“Este extrato atualizará apenas o saldo da
+Conta 01/02...”*. O token efêmero nunca é persistido nem logado; apenas o hash HMAC opaco e a versão da
+chave (`ACCOUNT_HASH_PEPPER` ≥ 32 bytes, obrigatório em produção) ficam no banco. **Nenhum nome, sigla,
+COMPE/ISPB, logotipo ou cor de banco** é armazenado, exibido no DOM/RSC/API/erros/auditoria ou
+exportado. Quando o extrato não informa limite de cheque especial (ex.: CAIXA e bancos digitais), o
+limite já cadastrado naquela conta é preservado; ele só é atualizado quando o documento informa um limite
+explícito positivo. Contas podem ser arquivadas (`isActive=false`) sem apagar o histórico, saindo do
+consolidado e do filtro até serem reativadas.
 
 ### 6.13 Sincronização automática do painel
 
 Ao confirmar a importação, o app atualiza automaticamente o que alimenta o Dashboard:
 
-- **Extrato:** saldo final da conta e, somente quando o extrato informa um limite explícito positivo,
-  o limite de cheque especial (extratos sem limite, como CAIXA e bancos digitais, preservam o limite
-  já cadastrado); além de seguros, assinaturas, débitos automáticos e doações recorrentes.
+- **Extrato:** atualiza **somente a conta alvo** selecionada (saldo final, saldo inicial do último
+  extrato, data de corte e resultado do checksum) e, somente quando o extrato informa um limite
+  explícito positivo, o limite de cheque especial (extratos sem limite, como CAIXA e bancos digitais,
+  preservam o limite já cadastrado). Se o extrato importado tiver data de corte mais **antiga** que a já
+  salva naquela conta (importação retroativa), o saldo, a abertura, a data de corte e o checksum atuais
+  **não** são sobrescritos: as transações são gravadas e os snapshots históricos recalculados. Também
+  sincroniza seguros, assinaturas, débitos automáticos e doações recorrentes.
+- **Transferências entre contas próprias:** ao final da importação (e ao rodar a conciliação), saídas
+  `EXPENSE` e entradas `INCOME` com forma de pagamento `PIX` ou `TED/DOC` em contas **diferentes** do
+  mesmo usuário, com **valor exato (tolerância R$ 0,00)** e data a até **±1 dia**, são pareadas quando há
+  correspondência única e não ambígua. Ambas as pontas viram `TRANSFER`, recebem o mesmo
+  `transferGroupId`, o badge **“Transferência entre contas próprias”** e deixam de inflar
+  receitas/despesas; os snapshots mensais são reconstruídos. Se houver mais de um candidato possível,
+  nada é convertido (evita casamento incorreto).
 - **Holerite:** todas as rubricas de vencimento viram receitas na categoria Salário lançadas na data
   de pagamento, os descontos efetivos viram despesas e o adiantamento quinzenal/salarial/13º vira
   sempre transferência (compensação neutra, nunca despesa). Contratos de consignado são controlados por
@@ -960,6 +1044,44 @@ Não. A leitura e a sanitização acontecem no navegador. Apenas o payload limpo
 **O que acontece se eu fechar o navegador durante a importação?**
 Nada é salvo até a confirmação. Reabra e importe novamente.
 
+**Como funcionam várias contas bancárias?**
+Cada conta é identificada apenas por um rótulo neutro (`Conta 01`, `Conta 02`, `Conta 03`...). Ao
+importar um extrato, o wizard exige a escolha da conta de destino: se o layout reconhecido permitir
+correlacionar a mesma conta (perfil + 4 últimos dígitos), a conta correspondente é pré-selecionada e
+você pode trocá-la; caso contrário, escolha **Associar à conta existente (Conta 01...)** ou **Criar
+nova conta anonimizada (Conta 02...)**. A importação atualiza somente a conta escolhida. No Dashboard,
+o card **Demonstrativo Consolidado por Conta (Anonimizado)** e os cards superiores somam todas as
+contas ativas (respeitando o filtro **Todas as contas** / conta específica); o **Uso total de cheque
+especial** soma os saldos negativos sem abater saldos positivos de outras contas, e o **Limite
+disponível total** é calculado individualmente por conta. Contas podem ser renomeadas (rótulo neutro),
+reordenadas ou arquivadas via `PATCH /api/accounts/[id]`, sem apagar o histórico.
+
+**O app mostra o nome ou o código do meu banco?**
+Não. Por privacidade por design (LGPD), nenhum nome, sigla, COMPE/ISPB, logotipo, cor de instituição,
+`bankCode`, `profileId`, `adapterId` ou hash de conta é exibido na interface, no
+HTML/RSC, nas APIs, nos erros, na auditoria ou nas exportações (incluindo CSV e impressão/PDF do
+demonstrativo). O wizard usa rótulos neutros por camada (*padrão dedicado*, *perfil*, *genérico*,
+*mapeamento manual*). A correspondência de conta usa `HMAC-SHA256` com segredo do servidor
+(`ACCOUNT_HASH_PEPPER`), nunca SHA-256 simples de código de banco.
+
+**Importei um extrato mais antigo. Por que o saldo da conta não mudou?**
+Trata-se de importação retroativa: quando a data de corte do extrato é mais antiga que a já salva na
+conta, o app grava as transações e recalcula os snapshots históricos, mas preserva o saldo atual, o
+saldo inicial, a data de corte e o checksum já registrados. Importe o extrato mais recente para
+atualizar a posição atual.
+
+**O que significa o alerta âmbar “Saldos com datas de corte distintas”?**
+Ele aparece no Demonstrativo Consolidado quando as contas ativas têm `lastStatementDate` diferentes
+(mais de 3 dias de diferença, meses distintos ou alguma conta sem extrato). A soma continua disponível,
+mas combina posições de datas diferentes — importe os extratos pendentes para alinhar as datas de corte.
+
+**Como exporto o demonstrativo consolidado sem expor dados?**
+Use **Exportar CSV** ou **Imprimir / PDF** no card do demonstrativo. O CSV contém apenas rótulos
+neutros e números, com proteção anti Formula Injection (`CWE-1236`), e a impressão/PDF não inclui nome
+de banco. Ambas registram `privacy.report_exported` na auditoria sem armazenar valores financeiros.
+Em **Modo Discreto** (`Ctrl/Cmd+Shift+H`), os montantes exibidos no card e nos cards superiores são
+mascarados no DOM, `aria-label` e `title`.
+
 **Por que minha senha expira a cada 15 dias?**
 É uma política de segurança do produto. Você pode antecipar a troca a qualquer momento.
 
@@ -1003,6 +1125,10 @@ sessões são encerradas. Exporte seus dados antes, se necessário.
 | OCR lento ou impreciso | Muitas páginas ou imagem de baixa qualidade | Reduza o limite de páginas do OCR, use uma foto nítida sem sombras ou prefira o PDF com texto selecionável. |
 | Pagamento de fatura duplicado | Conciliação não aplicada | Marque o lançamento como pagamento de fatura para virar transferência. |
 | Quero começar do zero | Dados antigos de demonstração ou importações anteriores | Segurança → Privacidade e dados → **Zerar dados financeiros** (senha + `ZERAR`). |
+| Botão de importar desabilitado ou aviso “Escolha a conta deste extrato” | Extrato bancário sem conta selecionada (sem correspondência automática por token/HMAC) | Escolha **Associar à conta existente (Conta 01...)** ou **Criar nova conta anonimizada (Conta 02...)** no seletor **Conta deste extrato**. |
+| `ACCOUNT_NOT_FOUND` / `ACCOUNT_INACTIVE` | A conta selecionada foi excluída, pertence a outro usuário ou está arquivada | Recarregue `/importar` e escolha uma conta ativa; reative a conta arquivada em Configurações/API de contas antes de importar. |
+| `ACCOUNT_PEPPER_UNAVAILABLE` (`503`) ao importar ou resolver conta | `ACCOUNT_HASH_PEPPER` ausente ou com menos de 32 bytes no ambiente de produção (fail-closed) | Administrador: configure `ACCOUNT_HASH_PEPPER` (≥ 32 bytes) no ambiente e refaça o deploy. O app nunca gera hash fraco com SHA-256 simples de código de banco. |
+| Alerta âmbar de datas de corte distintas no demonstrativo | Contas ativas com `lastStatementDate` diferentes (> 3 dias, meses distintos ou conta sem extrato) | Importe o extrato mais recente de cada conta para alinhar as datas de corte; o consolidado continua válido, mas combina posições de datas diferentes. |
 | Erro de CSRF (`CSRF_BLOCKED`/`CSRF_REJECTED`) | Origem diferente do domínio da aplicação ou `Sec-Fetch-Site` externo | Acesse pelo domínio oficial e recarregue. |
 | `RATE_LIMITED` | Muitas requisições em pouco tempo | Aguarde o tempo real indicado em `Retry-After`/`retryAfterSeconds` (segundos, minutos ou horas) e o contador regressivo exibido na tela antes de tentar novamente. |
 | `ACCOUNT_LOCKED` | 5 falhas do mesmo e-mail + dispositivo/IP (ou freio global de 5 min) | Aguarde o tempo real informado (ex.: 15 min, ou segundos quando falta pouco); se estiver em outro dispositivo confiável, entre por ele. O bloqueio expira sozinho e não é estendido por novas tentativas durante o bloqueio. |

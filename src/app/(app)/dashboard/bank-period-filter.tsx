@@ -50,12 +50,18 @@ export function BankPeriodFilter({
   view = "current",
   monthHistory = [],
   currentMonth,
+  accounts = [],
+  selectedAccountId = null,
+  accountParam,
 }: {
   months: string[];
   period: { month?: string; days?: number; range?: string; label: string };
   view?: DashboardView;
   monthHistory?: DashboardMonthHistory[];
   currentMonth?: string;
+  accounts?: Array<{ id: string; displayAlias?: string; isActive?: boolean }>;
+  selectedAccountId?: string | null;
+  accountParam?: string;
 }) {
   const router = useRouter();
   const { t, locale } = useI18n();
@@ -136,13 +142,18 @@ export function BankPeriodFilter({
       : { month: period.month };
 
   const viewQuery = view === "current" ? undefined : view;
+  const accountQuery: Record<string, string | undefined> = accountParam
+    ? { account: accountParam }
+    : {};
   const go = (next: Record<string, string | undefined>) =>
-    router.push(`/dashboard${toQuery({ ...next, view: viewQuery })}`);
+    router.push(`/dashboard${toQuery({ ...accountQuery, ...next, view: viewQuery })}`);
   const hrefFor = (target: DashboardView) =>
     `/dashboard${toQuery({
+      ...accountQuery,
       ...periodQuery,
       view: target === "current" ? undefined : target,
     })}`;
+  const activeAccountOptions = accounts.filter((account) => account.isActive !== false);
 
   const historyActive = Boolean(
     !period.days && period.month && period.range !== "last" && activeMonth < todayMonth,
@@ -462,6 +473,31 @@ export function BankPeriodFilter({
         <span className="text-[11px] text-muted-foreground" data-testid="bank-period-label">
           {periodLabelForLocale(period, locale) || period.label}
         </span>
+        {accounts.length > 0 ? (
+          <div className="flex items-center gap-1.5">
+            <Wallet className="size-3.5 text-muted-foreground" />
+            <Select
+              value={selectedAccountId ?? "all"}
+              onChange={(event) => {
+                const value = event.target.value;
+                go({
+                  ...periodQuery,
+                  account: value === "all" ? "all" : value,
+                });
+              }}
+              aria-label={t("dashboard.accounts.filterLabel")}
+              data-testid="dashboard-account-filter"
+              className="h-8 w-auto min-w-[160px] text-[11px]"
+            >
+              <option value="all">{t("dashboard.accounts.filterAll")}</option>
+              {activeAccountOptions.map((account) => (
+                <option key={account.id} value={account.id}>
+                  {account.displayAlias ?? "Conta 01"}
+                </option>
+              ))}
+            </Select>
+          </div>
+        ) : null}
       </div>
       <div className="flex flex-wrap items-center gap-2" role="tablist" aria-label={t("period.tablist")}>
         <ViewTab

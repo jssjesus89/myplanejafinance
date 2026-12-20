@@ -306,7 +306,7 @@ function cleanCaixaDescription(input: {
     transactionContext: true,
   });
   const cleaned = stripRedactionMarkers(sanitized.text);
-  return (cleaned || history || "Lançamento CAIXA").slice(0, 120);
+  return (cleaned || history || "Lançamento").slice(0, 120);
 }
 
 type CaixaEntry = {
@@ -686,12 +686,12 @@ export function parseCaixaBankStatement(context: ParserContext): ParserOutput {
   const warnings: string[] = [];
   if (checksum.verified === false) {
     warnings.push(
-      `Divergência de saldo no extrato CAIXA: Saldo Anterior + Entradas − Saídas difere do Saldo Final em R$ ${checksum.delta?.toFixed(2)}.`,
+      `Divergência de saldo no extrato: Saldo Inicial + Entradas − Saídas difere do Saldo Final em R$ ${checksum.delta?.toFixed(2)}.`,
     );
   }
   if (rows.length === 0) {
     warnings.push(
-      "Nenhum lançamento CAIXA reconhecido no período. Verifique se o OCR preservou as colunas Data Mov./Histórico/Valor/Saldo.",
+      "Nenhum lançamento reconhecido no período. Verifique se o OCR preservou as colunas Data Mov./Histórico/Valor/Saldo.",
     );
   }
 

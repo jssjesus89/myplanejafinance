@@ -159,6 +159,12 @@ export function assertProductionSecrets(source: EnvLike = process.env) {
   if (isPlaceholderDatabaseUrl(readDatabaseUrl(source))) {
     throw new Error("DATABASE_URL é obrigatória em produção.");
   }
+  const accountPepper = source.ACCOUNT_HASH_PEPPER?.trim() ?? "";
+  if (!accountPepper || Buffer.byteLength(accountPepper, "utf8") < 32) {
+    throw new Error(
+      "ACCOUNT_HASH_PEPPER obrigatória em produção (>= 32 bytes) para pseudonimização HMAC das contas.",
+    );
+  }
   const upstash = getUpstashConfig(source);
   if (!upstash.url || !upstash.token) {
     throw new Error(

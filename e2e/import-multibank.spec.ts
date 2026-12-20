@@ -73,19 +73,26 @@ test.describe("extratos multi-banco — /importar (4 camadas, LGPD e i18n)", () 
     await page.getByLabel("Tipo de documento").selectOption("BANK_STATEMENT");
     await uploadFixture(page, "e2e/fixtures/statements/itau-uniclass.csv");
 
-    await expect(page.getByTestId("import-adapter-badge")).toHaveText("Itaú Uniclass", {
-      timeout: 30_000,
-    });
+    await expect(page.getByTestId("import-adapter-badge")).toHaveText(
+      "Extrato reconhecido (padrão dedicado)",
+      { timeout: 30_000 },
+    );
     await expect(page.getByTestId("import-adapter-confidence")).toContainText(/Confiança \d+%/);
     await expect(page.getByTestId("import-adapter-layer")).toHaveText("Camada 1");
     await expect(page.getByTestId("import-balance-seal")).toHaveText("Saldo não verificável");
-    await expect(page.getByTestId("import-single-account-warning")).toContainText(
-      "importar um extrato de outra instituição pode atualizar o saldo da conta principal",
+    await expect(page.getByTestId("import-account-required")).toBeVisible();
+    await page
+      .getByTestId("import-account-select")
+      .selectOption({ label: "Associar à conta existente (Conta 01)" });
+    await expect(page.getByTestId("import-account-warning")).toContainText(
+      "Este extrato atualizará apenas o saldo da Conta 01.",
     );
     await expect(page.getByText("Pré-visualização sanitizada")).toBeVisible();
     await expect(page.getByTestId("import-row-0")).toContainText("PIX RECEBIDO SALARIO");
     await expect(page.getByTestId("import-row-1")).toContainText("PIX ENVIADO FORNECEDOR");
     await expect(page.getByTestId("import-adapter-select")).toHaveValue("");
+    const bodyText = await page.locator("body").innerText();
+    expect(bodyText).not.toMatch(/Itaú|Uniclass|CAIXA|Nubank|Bradesco|Santander|\b341\b|\b104\b/);
     await api.dispose();
   });
 
@@ -105,7 +112,7 @@ test.describe("extratos multi-banco — /importar (4 camadas, LGPD e i18n)", () 
     await uploadFixture(page, "e2e/fixtures/statements/caixa-periodo.csv");
 
     await expect(page.getByTestId("import-adapter-badge")).toHaveText(
-      "CAIXA — Extrato por período",
+      "Extrato reconhecido (padrão dedicado)",
       { timeout: 30_000 },
     );
     await expect(page.getByTestId("import-adapter-confidence")).toContainText(/Confiança \d+%/);
@@ -113,7 +120,13 @@ test.describe("extratos multi-banco — /importar (4 camadas, LGPD e i18n)", () 
     await expect(page.getByTestId("import-balance-seal")).toHaveText("Saldo reconciliado");
     await expect(page.getByTestId("import-balance-formula")).toContainText("Saldo Inicial");
     await expect(page.getByTestId("import-balance-formula")).toContainText("Saldo Final");
-    await expect(page.getByTestId("import-single-account-warning")).toBeVisible();
+    await expect(page.getByTestId("import-account-required")).toBeVisible();
+    await page
+      .getByTestId("import-account-select")
+      .selectOption({ label: "Associar à conta existente (Conta 01)" });
+    await expect(page.getByTestId("import-account-warning")).toContainText(
+      "Este extrato atualizará apenas o saldo da Conta 01.",
+    );
 
     // Transações em ordem cronológica; PIX recebido do próprio titular marcado A revisar.
     await expect(page.getByTestId("import-row-0")).toContainText("PIX RECEBIDO");
@@ -141,6 +154,8 @@ test.describe("extratos multi-banco — /importar (4 camadas, LGPD e i18n)", () 
       expect(previewText).not.toContain(sensitive);
     }
     expect(previewText).toContain("ENERGIA EXEMPLO LTDA");
+    // Nenhum nome/sigla/código de instituição no DOM do wizard.
+    expect(previewText).not.toMatch(/CAIXA|Itaú|Uniclass|Nubank|Bradesco|Santander|\b104\b|\b341\b/);
 
     // Captura o POST /api/import e confirma payload mínimo sem PII.
     const importBodies: string[] = [];
@@ -169,20 +184,29 @@ test.describe("extratos multi-banco — /importar (4 camadas, LGPD e i18n)", () 
           adapterId?: string;
           profileId?: string;
           bankCode?: string;
+          parserLayer?: string;
+          accountId?: string;
           balanceVerified?: boolean;
           openingBalance?: number;
         };
       };
+      targetAccount?: { mode?: string; accountId?: string };
+      accountMatchKey?: string;
       rows: Array<Record<string, unknown>>;
     };
     expect(payload.documentType).toBe("BANK_STATEMENT");
     expect(payload.metadata.bank).toMatchObject({
-      adapterId: "caixa-bank-statement",
-      profileId: "caixa",
-      bankCode: "104",
+      parserLayer: "DEDICATED",
       balanceVerified: true,
       openingBalance: 1000,
     });
+    // Contrato anônimo: nunca envia adapterId/profileId/bankCode nem nome de banco.
+    expect(payload.metadata.bank).not.toHaveProperty("adapterId");
+    expect(payload.metadata.bank).not.toHaveProperty("profileId");
+    expect(payload.metadata.bank).not.toHaveProperty("bankCode");
+    expect(payload.metadata.bank).not.toHaveProperty("bankName");
+    expect(payload.targetAccount).toMatchObject({ mode: "EXISTING" });
+    expect(payload.accountMatchKey).toMatch(/^v1\|/);
     expect(payload.rows).toHaveLength(4);
     expect(payload.rows[0]).toMatchObject({ type: "TRANSFER", paymentMethod: "PIX" });
     expect(payload.rows[0]).not.toHaveProperty("needsReview");
@@ -206,6 +230,7 @@ test.describe("extratos multi-banco — /importar (4 camadas, LGPD e i18n)", () 
       expect(serialized).not.toContain(sensitive);
     }
     expect(serialized).not.toMatch(/\d{3}\.\d{3}\.\d{3}/);
+    expect(serialized).not.toMatch(/caixa-bank-statement|adapterId|profileId|bankCode/);
     await api.dispose();
   });
 
@@ -232,10 +257,14 @@ test.describe("extratos multi-banco — /importar (4 camadas, LGPD e i18n)", () 
     await expect(page.getByTestId("import-adapter-confidence")).toContainText(/Confiança \d+%/);
     await expect(page.getByTestId("import-balance-seal")).toHaveText("Saldo reconciliado");
     await expect(page.getByTestId("import-balance-formula")).toContainText("Saldo Inicial");
-    await expect(page.getByTestId("import-single-account-warning")).toBeVisible();
+    await expect(page.getByTestId("import-account-required")).toBeVisible();
+    await expect(page.getByTestId("import-account-select")).toBeVisible();
     await expect(page.getByTestId("manual-mapping-card")).toBeVisible();
     await expect(page.getByLabel("Coluna de Data")).toBeVisible();
     await expect(page.getByTestId("import-row-0")).toContainText("PIX RECEBIDO CLIENTE");
+    await expect(page.getByTestId("import-submit")).toBeDisabled();
+    const genericPreviewText = await page.locator("body").innerText();
+    expect(genericPreviewText).not.toMatch(/Itaú|Uniclass|CAIXA|Nubank|Bradesco|Santander|\b001\b|\b341\b|\b104\b/);
 
     // Paridade i18n (en-US) dos novos controles/indicadores.
     await page.getByTestId("app-language-switcher").getByTestId("locale-en-US").click();
@@ -245,8 +274,14 @@ test.describe("extratos multi-banco — /importar (4 camadas, LGPD e i18n)", () 
     await expect(page.getByTestId("import-adapter-layer")).toHaveText("Layer 3");
     await expect(page.getByTestId("import-balance-seal")).toHaveText("Balance reconciled");
     await expect(page.getByTestId("import-balance-formula")).toContainText("Opening balance");
-    await expect(page.getByTestId("import-single-account-warning")).toContainText(
-      "importing a statement from another institution may update the balance of your main account",
+    await expect(page.getByTestId("import-account-required")).toContainText(
+      "Select whether this statement belongs to an existing account or create a new anonymized account before importing.",
+    );
+    await expect(page.getByTestId("import-account-select")).toContainText(
+      "Select the target account",
+    );
+    await expect(page.getByTestId("import-account-select")).toContainText(
+      "Create new anonymized account (Conta 02)",
     );
     await expect(page.getByLabel("Date column")).toBeVisible();
     await expect(page.getByLabel("First data row")).toBeVisible();
@@ -309,6 +344,8 @@ test.describe("extratos multi-banco — /importar (4 camadas, LGPD e i18n)", () 
     await expect(page.getByTestId("import-adapter-confidence")).toContainText(/Confiança 100%/);
     await expect(page.getByTestId("import-row-0")).toContainText("PIX RECEBIDO");
     await expect(page.getByTestId("import-row-1")).toContainText("PAGAMENTO BOLETO");
+    await expect(page.getByTestId("import-account-required")).toBeVisible();
+    await expect(page.getByTestId("import-submit")).toBeDisabled();
     const previewText = await page.locator("body").innerText();
     expect(previewText).not.toContain("CLIENTE TESTE DA SILVA");
     expect(previewText).not.toContain("9999/1234.000000000001-9");

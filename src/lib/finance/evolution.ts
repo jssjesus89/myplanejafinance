@@ -244,8 +244,11 @@ function monthList(months: number, now: Date) {
 
 function debtSnapshot(debts: Debt[], accounts: Account[]) {
   const active = debts.filter((debt) => debt.isActive);
-  const checking = accounts.find((account) => account.kind === "checking") ?? accounts[0];
-  const overdraft = checking ? Math.max(0, -checking.balance) : 0;
+  const activeAccounts = accounts.filter((account) => account.isActive !== false);
+  const overdraft = activeAccounts.reduce(
+    (acc, account) => acc + Math.max(0, -account.balance),
+    0,
+  );
   const other = active
     .filter((debt) => debt.kind !== "OVERDRAFT")
     .reduce((acc, debt) => acc + (debt.payoffBalance ?? debt.outstandingBalance), 0);
@@ -253,7 +256,8 @@ function debtSnapshot(debts: Debt[], accounts: Account[]) {
   const installments = active
     .filter((debt) => debt.kind !== "OVERDRAFT")
     .reduce((acc, debt) => acc + (debt.installmentAmount ?? 0), 0);
-  return { balance, installments, other, checkingBalance: checking?.balance ?? 0 };
+  const checkingBalance = activeAccounts.reduce((acc, account) => acc + account.balance, 0);
+  return { balance, installments, other, checkingBalance };
 }
 
 function evaluateMonth(input: {

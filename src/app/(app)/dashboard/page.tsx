@@ -28,6 +28,7 @@ import {
   PrivateMoney,
 } from "@/components/privacy/private-text";
 import type { AmountMode } from "@/lib/finance/amount-tone";
+import { summarizeConsolidatedAccounts } from "@/lib/accounts/consolidated";
 import { getServerLocale } from "@/lib/i18n/server";
 import { getMessages } from "@/lib/i18n/messages";
 import {
@@ -51,6 +52,7 @@ import { DebtCurveChart } from "@/components/charts/debt-curve-chart";
 import { CreditCardPanel } from "../cartao/credit-card-panel";
 import { BankPeriodFilter, type DashboardView } from "./bank-period-filter";
 import { BankTransactionsTable } from "./bank-transactions-table";
+import { ConsolidatedAccountsCard } from "./consolidated-accounts-card";
 import { CategoryDrilldown } from "./category-drilldown";
 import { PayslipPanel } from "./payslip-panel";
 import { WorkExpensesPanel } from "./work-expenses-panel";
@@ -131,7 +133,14 @@ function deltaTone(delta: PeriodDelta, kind: "income" | "expenses") {
 export default async function DashboardPage({
   searchParams,
 }: {
-  searchParams?: Promise<{ month?: string; range?: string; days?: string; view?: string; statement?: string }>;
+  searchParams?: Promise<{
+    month?: string;
+    range?: string;
+    days?: string;
+    view?: string;
+    statement?: string;
+    account?: string;
+  }>;
 }) {
   const user = await getAuthenticatedUser();
   if (!user) redirect("/login");
@@ -155,6 +164,7 @@ export default async function DashboardPage({
     range: params.range === "current" || params.range === "last" ? params.range : undefined,
     days: Number.isFinite(days) && days > 0 ? days : undefined,
     now,
+    account: params.account && params.account !== "all" ? params.account : null,
   });
   const {
     metrics,
@@ -166,10 +176,10 @@ export default async function DashboardPage({
     period,
     monthHistory,
     isRetroactive,
-    historicalBalance,
     periodComparison,
+    accountsConsolidated,
+    selectedAccountId,
   } = data;
-  const checking = data.accounts.find((a) => a.kind === "checking") ?? data.accounts[0];
   const otherDebts = debts.filter((d) => d.kind !== "OVERDRAFT");
   const pending = data.transactions.filter(
     (t) => t.isReimbursable && t.reimbursementStatus === "PENDING",
@@ -182,11 +192,13 @@ export default async function DashboardPage({
         transaction.reimbursementStatus === "PENDING",
     )
     .reduce((acc, transaction) => acc + transaction.amount, 0);
-  const displayBalance =
-    isRetroactive && historicalBalance !== null ? historicalBalance : checking?.balance ?? 0;
-  const overdraftUsed = Math.max(0, -displayBalance);
-  const overdraftLimit = checking?.overdraftLimit ?? 0;
-  const overdraftAvailable = Math.max(0, overdraftLimit - overdraftUsed);
+  const accountsSummary =
+    accountsConsolidated?.consolidated ?? summarizeConsolidatedAccounts(data.accounts);
+  const displayBalance = accountsSummary.totalBalance;
+  const positiveBalances = accountsSummary.totalPositiveBalances;
+  const overdraftUsed = accountsSummary.totalOverdraftUsed;
+  const overdraftLimit = accountsSummary.totalOverdraftLimit;
+  const overdraftAvailable = accountsSummary.totalOverdraftAvailable;
   const phase1 = periodSummary.net <= 0 || metrics.incomeCommitment >= 0.5;
   const overdraftUsage =
     overdraftLimit > 0 ? Math.min(100, (overdraftUsed / overdraftLimit) * 100) : 0;
@@ -266,6 +278,11 @@ export default async function DashboardPage({
             view={view}
             monthHistory={monthHistory}
             currentMonth={currentMonth}
+            accounts={data.accounts}
+            selectedAccountId={selectedAccountId ?? null}
+            accountParam={
+              params.account === "all" ? "all" : selectedAccountId ?? undefined
+            }
           />
           <div className="flex gap-2">
             <Button asChild variant="outline">
@@ -321,14 +338,16 @@ export default async function DashboardPage({
 
       {view === "current" ? (
         <>
-          <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-5">
+          <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
             <MetricCard
-              title={isRetroactive ? t("dashboard.metric.balanceHistorical") : t("dashboard.metric.balanceCurrent")}
+              title={t("dashboard.metric.consolidatedBalance")}
               amount={{ value: displayBalance, mode: "signed", showSign: true }}
               hint={
                 isRetroactive
                   ? t("dashboard.metric.balanceHistoricalHint", { date: localDate(`${period.end}T12:00:00`) })
-                  : t("dashboard.metric.balanceHint")
+                  : t("dashboard.metric.consolidatedBalanceHint", {
+                      count: accountsSummary.accountCount,
+                    })
               }
               icon={Wallet}
               tone={displayBalance >= 0 ? "positive" : "negative"}
@@ -342,7 +361,15 @@ export default async function DashboardPage({
               }
             />
             <MetricCard
-              title={t("dashboard.metric.overdraftUsed")}
+              title={t("dashboard.metric.positiveBalances")}
+              amount={{ value: positiveBalances, mode: "signed", showSign: true }}
+              hint={t("dashboard.metric.positiveBalancesHint")}
+              icon={Wallet}
+              tone={positiveBalances > 0 ? "positive" : "neutral"}
+              testId="metric-positive-balances"
+            />
+            <MetricCard
+              title={t("dashboard.metric.overdraftUsedTotal")}
               amount={{ value: overdraftUsed, mode: "debt", showSign: true }}
               hint={t("dashboard.metric.overdraftHint", { percent: percent(overdraftUsage / 100) })}
               icon={Landmark}
@@ -350,7 +377,15 @@ export default async function DashboardPage({
               testId="metric-overdraft-used"
             />
             <MetricCard
-              title={t("dashboard.metric.limitAvailable")}
+              title={t("dashboard.metric.overdraftLimitTotal")}
+              amount={{ value: overdraftLimit, mode: "signed", showSign: false }}
+              hint={t("dashboard.metric.overdraftLimitHint")}
+              icon={ShieldCheck}
+              tone={overdraftLimit > 0 ? "positive" : "neutral"}
+              testId="metric-overdraft-limit"
+            />
+            <MetricCard
+              title={t("dashboard.metric.limitAvailableTotal")}
               amount={{ value: overdraftAvailable, mode: "signed", showSign: true }}
               hint={
                 <PrivacyTemplate
@@ -407,6 +442,14 @@ export default async function DashboardPage({
               }
             />
           </div>
+
+          {accountsConsolidated ? (
+            <ConsolidatedAccountsCard
+              report={accountsConsolidated}
+              periodLabel={periodLabelLocalized}
+              isRetroactive={isRetroactive}
+            />
+          ) : null}
 
           {phase1 ? (
             <Alert variant="warning" title={t("dashboard.phase1.title")}>
@@ -498,7 +541,7 @@ export default async function DashboardPage({
                     <p className="text-[10px] text-muted-foreground">
                       <PrivacyTemplate
                         messageKey="dashboard.overdraft.limit"
-                        vars={{ value: { kind: "money", value: checking?.overdraftLimit ?? 0 } }}
+                        vars={{ value: { kind: "money", value: overdraftLimit } }}
                       />
                     </p>
                   </div>

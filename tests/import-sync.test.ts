@@ -213,9 +213,7 @@ describe("sincronização de entidades pós-importação", () => {
       subscriptions: 0,
       overdraftInterest: 0,
       iof: 0,
-      adapterId: "caixa-bank-statement",
-      profileId: "caixa",
-      bankCode: "104",
+      parserLayer: "DEDICATED" as const,
       balanceVerified: true,
       openingBalance: 1_000,
     };
@@ -235,9 +233,7 @@ describe("sincronização de entidades pós-importação", () => {
         bank: {
           ...baseBank,
           overdraftLimit: 14_220,
-          adapterId: "itau-bank-statement",
-          profileId: "itau",
-          bankCode: "341",
+          parserLayer: "DEDICATED",
         },
       }),
     });

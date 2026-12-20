@@ -20,6 +20,8 @@ import { resolveScopeFields } from "@/lib/finance/scope";
 import { detectReconciliation } from "@/lib/import/reconcile";
 import { sanitizeDescription } from "@/lib/sanitizer";
 import { fingerprint } from "@/lib/crypto";
+import { AccountPepperUnavailableError } from "@/lib/accounts/privacy";
+import { buildStoredImportMetadata } from "@/lib/import/metadata";
 import { getServerLocale } from "@/lib/i18n/server";
 import {
   addAuditLog,
@@ -31,13 +33,16 @@ import {
   getMerchantRules,
   getTransactions,
   importPayslip,
+  reconcileCrossAccountTransfers,
   reconcileExistingUserDuplicates,
   reconcilePayslipBankTransactions,
+  resolveImportAccount,
   syncEntitiesFromImport,
   updateDebt,
   upsertMerchantRule,
   type ImportSyncResult,
   type PayslipImportResult,
+  type ResolvedImportAccount,
 } from "@/lib/repository";
 import {
   MAX_IMPORT_BYTES,
@@ -98,6 +103,40 @@ export async function POST(request: Request) {
   // sejam rejeitados em vez de silenciosamente persistidos.
   const parsed = importBatchSchema.safeParse(body);
   if (!parsed.success) return apiError(firstError(parsed.error), 422, "VALIDATION_ERROR");
+
+  // Resolução anônima da conta alvo (BANK_STATEMENT): o token efêmero
+  // `accountMatchKey` é usado apenas para o HMAC-SHA256 com pepper e descartado.
+  let resolvedAccount: ResolvedImportAccount | null = null;
+  try {
+    resolvedAccount = await resolveImportAccount(auth.user.id, {
+      documentType: parsed.data.documentType ?? null,
+      metadata: (parsed.data.metadata as DocumentMetadata | undefined) ?? null,
+      targetAccount: parsed.data.targetAccount ?? null,
+      accountMatchKey: parsed.data.accountMatchKey ?? null,
+    });
+  } catch (error) {
+    if (error instanceof AccountPepperUnavailableError) {
+      console.error("[import] account pepper unavailable");
+      return apiError(
+        "Serviço de importação temporariamente indisponível. Tente novamente em instantes.",
+        503,
+        "ACCOUNT_PEPPER_UNAVAILABLE",
+      );
+    }
+    const code = (error as Error & { code?: string })?.code;
+    if (code === "ACCOUNT_NOT_FOUND") {
+      return apiError("Conta selecionada não encontrada.", 422, "ACCOUNT_NOT_FOUND");
+    }
+    if (code === "ACCOUNT_INACTIVE") {
+      return apiError(
+        "A conta selecionada está arquivada. Reative a conta antes de importar.",
+        422,
+        "ACCOUNT_INACTIVE",
+      );
+    }
+    throw error;
+  }
+  const targetAccountId = resolvedAccount?.id ?? null;
 
   const [categories, existing, rules, debts] = await Promise.all([
     getCategories(auth.user.id),
@@ -348,6 +387,7 @@ export async function POST(request: Request) {
         installmentTotal: row.installmentTotal ?? null,
         source: row.source,
         paymentMethod: inferredPaymentMethod,
+        accountId: targetAccountId,
         city: detectCity(sanitized.text),
         notes: reconciliation ? reconciliation.label : null,
       });
@@ -419,8 +459,10 @@ export async function POST(request: Request) {
           description: row.description,
           amount: row.amount,
           type: row.type,
+          date: row.date,
         })),
     skipFinancingDebt: contractInputs.length > 0,
+    accountId: targetAccountId,
   });
 
   // Saneamento retroativo idempotente de pagamentos de fatura duplicados
@@ -454,8 +496,18 @@ export async function POST(request: Request) {
     payslipBankReconciled: bankReconciled,
     payslipLoansClosed: payslipResult?.loansClosed ?? 0,
   };
+  // Reconciliação cross-account: PIX/TED_DOC entre contas próprias (ambas as
+  // pontas viram TRANSFER com o mesmo transferGroupId; snapshots reconstruídos).
+  let crossAccountPairs = 0;
+  try {
+    crossAccountPairs = await reconcileCrossAccountTransfers(auth.user.id);
+  } catch (error) {
+    console.warn("[import] reconciliacao entre contas", error);
+  }
   const cardReconciledTotal = (sync.cardPaymentsReconciled ?? 0) + cardDuplicatesReconciled;
-  const reconciledTotal = reconciled + bankReconciled + cardReconciledTotal;
+  const crossAccountConverted = crossAccountPairs * 2;
+  const reconciledTotal =
+    reconciled + bankReconciled + cardReconciledTotal + crossAccountConverted;
   const payslipChanged = Boolean(
     payslipResult &&
       !payslipKeptDefinitive &&
@@ -470,19 +522,22 @@ export async function POST(request: Request) {
     sync.accountUpdated ||
     sync.recurringUpserted > 0 ||
     sync.debtsCreated > 0 ||
-    sync.debtsUpdated > 0;
+    sync.debtsUpdated > 0 ||
+    crossAccountPairs > 0;
 
   if (batchChanged) {
     await createImportBatch(auth.user.id, {
       rows: imported,
       source: parsed.data.source,
       documentType,
-      // Apenas metadados numéricos agregados; o resumo de escopo é sempre
-      // recalculado no servidor (nunca confia em contadores do cliente).
-      metadata: {
-        ...((parsed.data.metadata as Record<string, unknown> | undefined) ?? {}),
+      accountId: targetAccountId,
+      // Metadados fechados: sem bankCode/profileId/adapterId; accountId é o
+      // id opaco resolvido no servidor e scopeSummary é recalculado aqui.
+      metadata: buildStoredImportMetadata({
+        metadata: (parsed.data.metadata as Record<string, unknown> | undefined) ?? null,
         scopeSummary,
-      },
+        accountId: targetAccountId,
+      }),
     });
     await rebuildMonthlySnapshots(auth.user.id).catch((error) => {
       console.warn("[import] snapshots", error);
@@ -507,6 +562,9 @@ export async function POST(request: Request) {
       debtsUpdated: sync.debtsUpdated,
       recurringUpserted: sync.recurringUpserted,
       cardPaymentsReconciled: cardReconciledTotal,
+      crossAccountPairs,
+      accountId: targetAccountId,
+      accountDisplayAlias: resolvedAccount?.displayAlias ?? null,
       payslipId: sync.payslipId ?? null,
       payslipReplaced: sync.payslipReplaced ?? false,
       payslipKeptDefinitive,
@@ -543,6 +601,9 @@ export async function POST(request: Request) {
     reconciled: reconciledTotal,
     contractsSaved,
     sync,
+    accountId: targetAccountId,
+    accountDisplayAlias: resolvedAccount?.displayAlias ?? null,
+    crossAccountPairs,
     payslip: payslipResult
       ? {
           id: payslipResult.payslipId,

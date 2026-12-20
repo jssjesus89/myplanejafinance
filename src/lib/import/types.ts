@@ -2,6 +2,7 @@ import type {
   ImportDocumentType,
   PaymentMethod,
   ReconciliationKind,
+  StatementParserLayer,
   TransactionType,
 } from "@/lib/types";
 
@@ -71,10 +72,10 @@ export type BankStatementMetadata = {
   subscriptions: number;
   overdraftInterest: number;
   iof: number;
-  /** Identificador fechado do adaptador/perfil (slug seguro, sem PII). */
-  adapterId?: string;
-  profileId?: string | null;
-  bankCode?: string | null;
+  /** Conta alvo (opaca) selecionada no wizard; nunca identifica instituição. */
+  accountId?: string | null;
+  /** Camada fechada do parser (sem nome/COMPE/ISPB de banco). */
+  parserLayer?: StatementParserLayer;
   /** Resultado da validação local Saldo Inicial + Entradas − Saídas ≈ Saldo Final. */
   balanceVerified?: boolean | null;
   openingBalance?: number | null;

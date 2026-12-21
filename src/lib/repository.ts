@@ -58,7 +58,18 @@ import {
   type CardPaymentStatementMatch,
   type CardStatementPaymentCandidate,
 } from "@/lib/import/reconcile";
-import { SALARY_RECONCILED_NOTE } from "@/lib/reconciliation-display";
+import {
+  SALARY_RECONCILED_NOTE,
+  hasActiveTypeLinks,
+  isAutomatedReconciliationNote,
+  transactionTypeLinkKinds,
+  type TransactionTypeLinkKind,
+} from "@/lib/reconciliation-display";
+import {
+  findFallbackCategory,
+  isCategoryKindCompatible,
+  oppositeTypeAfterUnlink,
+} from "@/lib/finance/type-change";
 import { nextAccountAlias, nextAccountSortOrder } from "@/lib/accounts/alias";
 import {
   computeAccountFingerprintHash,
@@ -246,6 +257,7 @@ function mapTransaction(tx: any): Transaction {
     city: tx.city ?? null,
     notes: tx.notesEncrypted ? decryptSensitive(tx.notesEncrypted) : tx.notes ?? null,
     cleanFingerprint,
+    manualTypeOverride: Boolean(tx.manualTypeOverride),
     updatedAt: iso(tx.updatedAt) ?? createdAt,
     createdAt,
   };
@@ -1912,6 +1924,61 @@ export async function getTransactionById(userId: string, id: string): Promise<Tr
   return row ? mapTransaction(row) : null;
 }
 
+export type TransactionUnlinkContext = {
+  kinds: TransactionTypeLinkKind[];
+  transferGroupId: string | null;
+  statementId: string | null;
+  payslipId: string | null;
+  hasOppositeLeg: boolean;
+  oppositeTransactionId: string | null;
+  oppositeCount: number;
+};
+
+/**
+ * Contexto read-only de vínculos ativos de conciliação para o 409
+ * `CONFIRM_UNLINK_REQUIRED` e para o modal de confirmação da UI.
+ */
+export async function getTransactionUnlinkContext(
+  userId: string,
+  transaction: Transaction,
+): Promise<TransactionUnlinkContext> {
+  const kinds = transactionTypeLinkKinds(transaction);
+  let oppositeTransactionId: string | null = null;
+  let oppositeCount = 0;
+  if (transaction.transferGroupId) {
+    if (isDemoMode()) {
+      const state = await getDemoState();
+      const opposites = state.transactions.filter(
+        (item) =>
+          item.id !== transaction.id &&
+          item.transferGroupId === transaction.transferGroupId,
+      );
+      oppositeCount = opposites.length;
+      oppositeTransactionId = opposites[0]?.id ?? null;
+    } else {
+      const opposites = await db().transaction.findMany({
+        where: {
+          userId,
+          transferGroupId: transaction.transferGroupId,
+          id: { not: transaction.id },
+        },
+        select: { id: true },
+      });
+      oppositeCount = opposites.length;
+      oppositeTransactionId = opposites[0]?.id ?? null;
+    }
+  }
+  return {
+    kinds,
+    transferGroupId: transaction.transferGroupId ?? null,
+    statementId: transaction.statementId ?? null,
+    payslipId: transaction.payslipId ?? null,
+    hasOppositeLeg: oppositeCount > 0,
+    oppositeTransactionId,
+    oppositeCount,
+  };
+}
+
 export type TransactionInput = {
   type?: TransactionType;
   description: string;
@@ -1976,6 +2043,7 @@ export async function createTransaction(userId: string, input: TransactionInput)
       city: input.city ?? null,
       notes: input.notes ?? null,
       cleanFingerprint,
+      manualTypeOverride: false,
       updatedAt: nowIso,
       createdAt: nowIso,
     };
@@ -2041,12 +2109,6 @@ function resolveTransactionUpdate({ existing, input }: TransactionScopeResolutio
   return { nextType, resolved, reversalNeeded };
 }
 
-/**
- * Atualiza um lançamento com normalização determinística de escopo.
- * Se uma despesa PROFISSIONAL já recebida sair do escopo profissional, exige
- * `options.reversePocket: true` e estorna atomicamente o RefundPocket
- * (`max(0, saldo - valor)`).
- */
 export type TransactionMutationOutcome = {
   transaction: Transaction | null;
   pocketReversed: boolean;
@@ -2054,13 +2116,34 @@ export type TransactionMutationOutcome = {
   pocketCredited: boolean;
   creditedAmount: number;
   pocketBalance: number | null;
+  unlinkedOppositeId: string | null;
 };
 
+export type TransactionUpdateAtomicOptions = {
+  reversePocket?: boolean;
+  /**
+   * Desvinculação confirmada de conciliação (`confirmUnlink: true`): limpa
+   * `transferGroupId`/`statementId`/`payslipId` e, se houver par
+   * `transferGroupId`, restaura a ponta oposta atomicamente.
+   */
+  unlink?: { restoreOppositeAs?: TransactionType | null } | null;
+  /** Marca override manual do tipo (aplicado somente quando o tipo muda). */
+  setManualTypeOverride?: boolean;
+};
+
+/**
+ * Atualiza um lançamento com normalização determinística de escopo.
+ * Se uma despesa PROFISSIONAL já recebida sair do escopo profissional (ou o
+ * tipo mudar), exige `options.reversePocket: true` e estorna atomicamente o
+ * RefundPocket (`max(0, saldo - valor)`). Se o tipo de um lançamento vinculado
+ * mudar, exige `options.unlink` e desvincula a conciliação (incluindo a ponta
+ * oposta do par `transferGroupId`) na mesma transação.
+ */
 export async function updateTransactionAtomic(
   userId: string,
   id: string,
   input: Partial<TransactionInput>,
-  options?: { reversePocket?: boolean },
+  options?: TransactionUpdateAtomicOptions,
 ): Promise<TransactionMutationOutcome> {
   const emptyOutcome: TransactionMutationOutcome = {
     transaction: null,
@@ -2069,6 +2152,7 @@ export async function updateTransactionAtomic(
     pocketCredited: false,
     creditedAmount: 0,
     pocketBalance: null,
+    unlinkedOppositeId: null,
   };
 
   if (isDemoMode()) {
@@ -2082,6 +2166,11 @@ export async function updateTransactionAtomic(
       existing,
       input,
     });
+    const typeChanged = nextType !== existing.type;
+    const initialTransferGroupId = existing.transferGroupId ?? null;
+    if (typeChanged && hasActiveTypeLinks(existing) && !options?.unlink) {
+      throw new Error("CONFIRM_UNLINK_REQUIRED");
+    }
 
     let pocketReversed = false;
     let reversedAmount = 0;
@@ -2128,12 +2217,60 @@ export async function updateTransactionAtomic(
     tx.scope = resolved.scope;
     tx.isReimbursable = resolved.isReimbursable;
     tx.reimbursementStatus = resolved.reimbursementStatus;
+    if (input.installmentCurrent !== undefined) tx.installmentCurrent = input.installmentCurrent;
+    if (input.installmentTotal !== undefined) tx.installmentTotal = input.installmentTotal;
     if (input.paymentMethod !== undefined) {
       tx.paymentMethod = normalizePaymentMethod(input.paymentMethod);
     }
     if (input.statementId !== undefined) tx.statementId = input.statementId;
     if (input.payslipId !== undefined) tx.payslipId = input.payslipId;
     if (input.notes !== undefined) tx.notes = input.notes;
+    if (options?.setManualTypeOverride) tx.manualTypeOverride = true;
+
+    let unlinkedOppositeId: string | null = null;
+    if (options?.unlink) {
+      if (initialTransferGroupId) {
+        const oppositeType =
+          options.unlink.restoreOppositeAs ?? oppositeTypeAfterUnlink(nextType);
+        const opposites = state.transactions.filter(
+          (item) => item.id !== tx.id && item.transferGroupId === initialTransferGroupId,
+        );
+        for (const opposite of opposites) {
+          opposite.type = oppositeType;
+          opposite.scope = "PERSONAL";
+          opposite.isReimbursable = false;
+          opposite.reimbursementStatus = "NONE";
+          opposite.transferGroupId = null;
+          if (oppositeType !== "TRANSFER") {
+            const oppositeCategory =
+              state.categories.find((category) => category.id === opposite.categoryId) ?? null;
+            if (
+              !oppositeCategory ||
+              !isCategoryKindCompatible(oppositeType, oppositeCategory.kind)
+            ) {
+              const fallback = findFallbackCategory(state.categories, oppositeType);
+              opposite.categoryId = fallback?.id ?? null;
+              opposite.category = fallback ? { ...fallback } : null;
+            }
+          }
+          if (isAutomatedReconciliationNote(opposite.notes)) opposite.notes = null;
+          opposite.updatedAt = nextUpdatedAt(opposite.updatedAt);
+          unlinkedOppositeId = unlinkedOppositeId ?? opposite.id;
+        }
+      }
+      tx.transferGroupId = null;
+      tx.statementId = null;
+      tx.payslipId = null;
+      const incomingNoteIsUserAuthored =
+        input.notes !== undefined &&
+        input.notes !== existing.notes &&
+        !isAutomatedReconciliationNote(input.notes);
+      const currentNote = tx.notes ?? null;
+      if (!incomingNoteIsUserAuthored && isAutomatedReconciliationNote(currentNote)) {
+        tx.notes = null;
+      }
+    }
+
     tx.cleanFingerprint = transactionCleanFingerprint({
       date: tx.occurredAt.slice(0, 10),
       amount: tx.amount,
@@ -2147,6 +2284,7 @@ export async function updateTransactionAtomic(
       pocketCredited,
       creditedAmount,
       pocketBalance: state.refundPockets.get(userId) ?? 0,
+      unlinkedOppositeId,
     };
   }
 
@@ -2166,6 +2304,10 @@ export async function updateTransactionAtomic(
       existing,
       input,
     });
+    const typeChanged = nextType !== existing.type;
+    if (typeChanged && hasActiveTypeLinks(existing) && !options?.unlink) {
+      throw new Error("CONFIRM_UNLINK_REQUIRED");
+    }
     if (reversalNeeded && !options?.reversePocket) {
       throw new Error("CONFIRM_REVERSE_POCKET_REQUIRED");
     }
@@ -2181,6 +2323,8 @@ export async function updateTransactionAtomic(
     if (input.amount !== undefined) data.amount = input.amount;
     if (input.occurredAt !== undefined) data.occurredAt = new Date(input.occurredAt);
     if (input.categoryId !== undefined) data.categoryId = input.categoryId;
+    if (input.installmentCurrent !== undefined) data.installmentCurrent = input.installmentCurrent;
+    if (input.installmentTotal !== undefined) data.installmentTotal = input.installmentTotal;
     if (input.paymentMethod !== undefined) {
       data.paymentMethod = normalizePaymentMethod(input.paymentMethod) as any;
     }
@@ -2188,6 +2332,20 @@ export async function updateTransactionAtomic(
     if (input.payslipId !== undefined) data.payslipId = input.payslipId;
     if (input.notes !== undefined) {
       data.notesEncrypted = input.notes ? encryptSensitive(input.notes) : null;
+    }
+    if (options?.setManualTypeOverride) data.manualTypeOverride = true;
+    if (options?.unlink) {
+      data.transferGroupId = null;
+      data.statementId = null;
+      data.payslipId = null;
+      const incomingNoteIsUserAuthored =
+        input.notes !== undefined &&
+        input.notes !== existing.notes &&
+        !isAutomatedReconciliationNote(input.notes);
+      const currentNote = input.notes !== undefined ? input.notes : existing.notes;
+      if (!incomingNoteIsUserAuthored && isAutomatedReconciliationNote(currentNote)) {
+        data.notesEncrypted = null;
+      }
     }
     const nextDescription = input.description ?? existing.description;
     const nextAmount = input.amount !== undefined ? Number(input.amount.toFixed(2)) : existing.amount;
@@ -2271,10 +2429,58 @@ export async function updateTransactionAtomic(
       }
     }
 
-    // Se a transição condicional não afetou linha (corrida já resolveu o estado),
-    // reaplica os demais campos sem novo débito/crédito.
-    if (transitionCount === 0) {
+    // Edições comuns (sem transição de cofre) gravam `data` diretamente.
+    // Se a transição condicional não afetou linha (corrida já resolveu o
+    // estado), reaplica os demais campos sem novo débito/crédito.
+    if (transitionCount === null || transitionCount === 0) {
       await tx.transaction.updateMany({ where: { id, userId }, data });
+    }
+
+    // Desvinculação atômica do par de transferência entre contas próprias:
+    // a ponta oposta é desvinculada e restaurada com o tipo oposto coerente.
+    let unlinkedOppositeId: string | null = null;
+    if (options?.unlink && existing.transferGroupId) {
+      const groupId = existing.transferGroupId;
+      await tx.$queryRaw`SELECT "id" FROM "Transaction" WHERE "userId" = ${userId} AND "transferGroupId" = ${groupId} ORDER BY "id" FOR UPDATE`;
+      const opposites = await tx.transaction.findMany({
+        where: { userId, transferGroupId: groupId, id: { not: id } },
+        include: { category: true },
+      });
+      const oppositeType =
+        options.unlink.restoreOppositeAs ?? oppositeTypeAfterUnlink(nextType);
+      const fallbackCategories: Array<{ id: string; slug: string; kind: string }> =
+        oppositeType !== "TRANSFER"
+          ? await tx.category.findMany({
+              where: { userId, slug: { in: ["outras-receitas", "outros"] } },
+            })
+          : [];
+      for (const row of opposites) {
+        const opposite = mapTransaction(row);
+        const oppositeData: any = {
+          type: oppositeType as any,
+          scope: "PERSONAL" as any,
+          isReimbursable: false,
+          reimbursementStatus: "NONE" as any,
+          transferGroupId: null,
+          updatedAt: new Date(nextUpdatedAt(opposite.updatedAt)),
+        };
+        if (oppositeType !== "TRANSFER") {
+          const oppositeCategory = opposite.category ?? null;
+          if (
+            !oppositeCategory ||
+            !isCategoryKindCompatible(oppositeType, oppositeCategory.kind)
+          ) {
+            const fallback = findFallbackCategory(fallbackCategories, oppositeType);
+            oppositeData.categoryId = fallback?.id ?? null;
+          }
+        }
+        if (isAutomatedReconciliationNote(opposite.notes)) oppositeData.notesEncrypted = null;
+        await tx.transaction.updateMany({
+          where: { id: row.id, userId, transferGroupId: groupId },
+          data: oppositeData,
+        });
+        unlinkedOppositeId = unlinkedOppositeId ?? row.id;
+      }
     }
 
     const row = await tx.transaction.findFirst({
@@ -2289,6 +2495,7 @@ export async function updateTransactionAtomic(
       pocketCredited,
       creditedAmount,
       pocketBalance,
+      unlinkedOppositeId,
     };
   });
 }
@@ -2302,7 +2509,7 @@ export async function updateTransaction(
   userId: string,
   id: string,
   input: Partial<TransactionInput>,
-  options?: { reversePocket?: boolean },
+  options?: TransactionUpdateAtomicOptions,
 ): Promise<Transaction | null> {
   const outcome = await updateTransactionAtomic(userId, id, input, options);
   return outcome.transaction;
@@ -3456,7 +3663,11 @@ function isSalaryTEDCandidate(transaction: Transaction, targets: number[], payDa
  * Detecta TEDs/Pix salariais no extrato (adiantamento, líquido e 1ª parcela do
  * 13º, base 1301) e os converte em TRANSFER para não duplicar receitas.
  */
-export async function reconcilePayslipBankTransactions(userId: string): Promise<number> {
+export async function reconcilePayslipBankTransactions(
+  userId: string,
+  options?: { respectManualOverride?: boolean },
+): Promise<number> {
+  const respectManualOverride = options?.respectManualOverride ?? true;
   if (isDemoMode()) {
     const state = await getDemoState();
     const payslips = sortPayslips(state.payslips).reverse();
@@ -3468,6 +3679,7 @@ export async function reconcilePayslipBankTransactions(userId: string): Promise<
       if (targets.length === 0) continue;
       for (const transaction of state.transactions) {
         if (used.has(transaction.id)) continue;
+        if (respectManualOverride && transaction.manualTypeOverride) continue;
         const normalizedTx = {
           ...transaction,
           paymentMethod: normalizePaymentMethod(transaction.paymentMethod),
@@ -3478,6 +3690,7 @@ export async function reconcilePayslipBankTransactions(userId: string): Promise<
         transaction.isReimbursable = false;
         transaction.reimbursementStatus = "NONE";
         transaction.notes = SALARY_RECONCILED_NOTE;
+        transaction.manualTypeOverride = false;
         used.add(transaction.id);
         reconciled += 1;
       }
@@ -3494,7 +3707,12 @@ export async function reconcilePayslipBankTransactions(userId: string): Promise<
   if (rows.length === 0) return 0;
   const payslips = rows.map(mapPayslip);
   const candidates = await client.transaction.findMany({
-    where: { userId, type: "INCOME", payslipId: null },
+    where: {
+      userId,
+      type: "INCOME",
+      payslipId: null,
+      ...(respectManualOverride ? { manualTypeOverride: false } : {}),
+    },
     orderBy: { occurredAt: "asc" },
     include: { category: true },
   });
@@ -3519,6 +3737,7 @@ export async function reconcilePayslipBankTransactions(userId: string): Promise<
         scope: "PERSONAL",
         isReimbursable: false,
         reimbursementStatus: "NONE",
+        manualTypeOverride: false,
         notesEncrypted: encryptSensitive(SALARY_RECONCILED_NOTE),
       },
     });
@@ -4605,11 +4824,16 @@ async function loadStatementCandidatesPrisma(
   });
 }
 
-function reconcileCardPaymentsInDemo(state: any): number {
+function reconcileCardPaymentsInDemo(
+  state: any,
+  options?: { respectManualOverride?: boolean },
+): number {
+  const respectManualOverride = options?.respectManualOverride ?? true;
   const statements = loadStatementCandidatesDemo(state);
   if (statements.length === 0) return 0;
   let converted = 0;
   for (const transaction of state.transactions as Transaction[]) {
+    if (respectManualOverride && transaction.manualTypeOverride) continue;
     const isExpense = transaction.type === "EXPENSE";
     const isTransferCandidate =
       transaction.type === "TRANSFER" && !transaction.statementId && !transaction.payslipId;
@@ -4633,17 +4857,24 @@ function reconcileCardPaymentsInDemo(state: any): number {
       transaction.isReimbursable = false;
       transaction.reimbursementStatus = "NONE";
     }
+    transaction.manualTypeOverride = false;
     converted += 1;
   }
   return converted;
 }
 
-async function reconcileCardPaymentsPrisma(client: any, userId: string): Promise<number> {
+async function reconcileCardPaymentsPrisma(
+  client: any,
+  userId: string,
+  options?: { respectManualOverride?: boolean },
+): Promise<number> {
+  const respectManualOverride = options?.respectManualOverride ?? true;
   const statements = await loadStatementCandidatesPrisma(client, userId);
   if (statements.length === 0) return 0;
   const candidates = await client.transaction.findMany({
     where: {
       userId,
+      ...(respectManualOverride ? { manualTypeOverride: false } : {}),
       OR: [{ type: "EXPENSE" }, { type: "TRANSFER", statementId: null }],
     },
     select: {
@@ -4683,6 +4914,7 @@ async function reconcileCardPaymentsPrisma(client: any, userId: string): Promise
         ...(isExpense
           ? { type: "TRANSFER", scope: "PERSONAL", isReimbursable: false, reimbursementStatus: "NONE" }
           : {}),
+        manualTypeOverride: false,
         statementId: match.statementId,
       },
     });
@@ -4734,15 +4966,18 @@ export async function findCardStatementMatchForTransaction(
  * MonthlySnapshots afetados. Executado após importações e exposto em
  * POST /api/transactions/reconcile.
  */
-export async function reconcileExistingUserDuplicates(userId: string): Promise<number> {
+export async function reconcileExistingUserDuplicates(
+  userId: string,
+  options?: { respectManualOverride?: boolean },
+): Promise<number> {
   if (isDemoMode()) {
     const state = await getDemoState();
     if (!state.users.some((user) => user.id === userId)) return 0;
-    const converted = reconcileCardPaymentsInDemo(state);
+    const converted = reconcileCardPaymentsInDemo(state, options);
     await rebuildSnapshotsAfterReconcile(userId);
     return converted;
   }
-  const converted = await reconcileCardPaymentsPrisma(db(), userId);
+  const converted = await reconcileCardPaymentsPrisma(db(), userId, options);
   await rebuildSnapshotsAfterReconcile(userId);
   return converted;
 }
@@ -4755,7 +4990,11 @@ export async function reconcileExistingUserDuplicates(userId: string): Promise<n
  * sem duplicar receitas/despesas; os snapshots mensais são reconstruídos.
  * Retorna a quantidade de pares reconciliados (2 transações por par).
  */
-export async function reconcileCrossAccountTransfers(userId: string): Promise<number> {
+export async function reconcileCrossAccountTransfers(
+  userId: string,
+  options?: { respectManualOverride?: boolean },
+): Promise<number> {
+  const respectManualOverride = options?.respectManualOverride ?? true;
   if (isDemoMode()) {
     const state = await getDemoState();
     if (!state.users.some((user) => user.id === userId)) return 0;
@@ -4768,6 +5007,7 @@ export async function reconcileCrossAccountTransfers(userId: string): Promise<nu
         paymentMethod: tx.paymentMethod,
         accountId: tx.accountId ?? null,
         transferGroupId: tx.transferGroupId ?? null,
+        manualTypeOverride: respectManualOverride ? Boolean(tx.manualTypeOverride) : false,
       })),
     );
     if (pairs.length === 0) return 0;
@@ -4782,6 +5022,7 @@ export async function reconcileCrossAccountTransfers(userId: string): Promise<nu
         tx.reimbursementStatus = "NONE";
         tx.transferGroupId = groupId;
         tx.notes = CROSS_ACCOUNT_TRANSFER_NOTE;
+        tx.manualTypeOverride = false;
       }
     }
     await rebuildSnapshotsAfterReconcile(userId);
@@ -4796,6 +5037,7 @@ export async function reconcileCrossAccountTransfers(userId: string): Promise<nu
       transferGroupId: null,
       type: { in: ["EXPENSE", "INCOME"] },
       paymentMethod: { in: ["PIX", "TED_DOC"] },
+      ...(respectManualOverride ? { manualTypeOverride: false } : {}),
     },
     select: {
       id: true,
@@ -4831,6 +5073,7 @@ export async function reconcileCrossAccountTransfers(userId: string): Promise<nu
             userId,
             accountId: { not: null },
             type: { in: ["EXPENSE", "INCOME"] },
+            ...(respectManualOverride ? { manualTypeOverride: false } : {}),
           },
           data: {
             type: "TRANSFER",
@@ -4838,6 +5081,7 @@ export async function reconcileCrossAccountTransfers(userId: string): Promise<nu
             isReimbursable: false,
             reimbursementStatus: "NONE",
             transferGroupId: groupId,
+            manualTypeOverride: false,
             notesEncrypted: encryptSensitive(CROSS_ACCOUNT_TRANSFER_NOTE),
           },
         });
@@ -5576,6 +5820,7 @@ function toDiffExistingCandidate(
     notes: raw.notesEncrypted
       ? decryptSensitive(raw.notesEncrypted)
       : raw.notes ?? null,
+    manualTypeOverride: Boolean(raw.manualTypeOverride),
     ...(extras ?? {}),
   };
 }
@@ -6596,7 +6841,9 @@ export async function replaceImportedTransaction(
     tx.installmentTotal = input.installmentTotal ?? null;
     tx.paymentMethod = normalizedMethod;
     tx.cleanFingerprint = input.cleanFingerprint;
-    if (input.overwriteManualFields && input.curation) {
+    // Override manual do tipo protege também a curadoria (categoria/escopo):
+    // a substituição assistida nunca reverte um lançamento ajustado à mão.
+    if (input.overwriteManualFields && input.curation && !tx.manualTypeOverride) {
       if (input.curation.categoryId !== undefined) {
         tx.categoryId = input.curation.categoryId;
         tx.category = state.categories.find((category) => category.id === input.curation!.categoryId) ?? null;
@@ -6679,14 +6926,18 @@ export async function replaceImportedTransaction(
       cleanFingerprint: input.cleanFingerprint,
       updatedAt: new Date(nextUpdatedAt(currentUpdatedAt)),
     };
-    if (input.overwriteManualFields && input.curation) {
+    // Override manual do tipo protege também a curadoria (categoria/escopo):
+    // a substituição assistida nunca reverte um lançamento ajustado à mão.
+    if (input.overwriteManualFields && input.curation && !existing.manualTypeOverride) {
       if (input.curation.categoryId !== undefined) data.categoryId = input.curation.categoryId;
       if (input.curation.merchant !== undefined) data.merchant = input.curation.merchant;
       if (!receivedProfessional && input.curation.scope) {
         data.scope = input.curation.scope as any;
         data.isReimbursable = Boolean(input.curation.isReimbursable);
       }
-      if (!reconciliationLinked) data.type = input.type as any;
+      if (!reconciliationLinked) {
+        data.type = input.type as any;
+      }
     }
     let pocketAdjusted = false;
     let pocketDelta = 0;

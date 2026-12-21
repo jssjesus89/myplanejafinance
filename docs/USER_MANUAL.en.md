@@ -1,6 +1,6 @@
 # User Manual — Consultor Financeiro
 
-> Version 1.7 - Updated December 2026
+> Version 1.8 - Updated December 2026
 >
 > This manual is the official product usage source in English. The **User manual** page inside the
 > application (when the interface language is **English (US)**) renders exactly this file. In
@@ -384,6 +384,39 @@ reimbursement flow (`view=work`), the protected `RefundPocket` and the `Merchant
   through the automatic heuristic.
 - **Automatic rule:** see the single deterministic priority rule in section 6.11.
 
+### 5.6 Changing a transaction type (Income, Expense, Refund and Transfer)
+
+In the **Transactions** (`/transacoes`) edit modal, the **Transaction type** field lets you change any
+transaction — manual or imported — between **Income** (`INCOME`), **Expense** (`EXPENSE`), **Refund**
+(`REFUND`) and **Transfer** (`TRANSFER`) safely and consistently:
+
+- **Automatic compatible category:** when switching between flows (for example, Expense → Income),
+  the app updates the category list and pre-selects the correct fallback — **Other Income** for
+  Income or **Other** for Expense/Refund — showing immediate feedback with the applied category. If
+  you explicitly pick an incompatible category and save, the server rejects it with a clear `422`
+  message and no change. Switching Expense ↔ Refund keeps the compatible category.
+- **Scope and reimbursement:** **Transfer** is always neutral (Personal/N/A), **Income** never becomes
+  a pending reimbursement and a Work **Expense** assumes **Pending** by default. If you change the
+  type of a Work expense already **Received**, the app shows the amber **“Reverse from Refund Pocket?”**
+  alert before saving; confirming reverses the amount atomically from the protected pocket
+  (`max(0, balance - amount)`, never negative).
+- **Automatically reconciled transactions:** if the entry is linked to a reconciliation — **transfer
+  between your own accounts**, **reconciled card invoice** (invoice payment) or **advance / salary
+  reconciled** (payslip) — the modal explains why it is linked. When you choose another type, the
+  button changes to **“Unlink and change type”** and an explicit confirmation modal is shown. On
+  confirm, the link is removed atomically; for a transfer between your own accounts, the opposite leg
+  is also unlinked and restored with the matching opposite type (for example, if the edited leg becomes
+  Income, the opposite becomes Expense) and a compatible category (automatic fallback if needed), with
+  no orphan records. To leave it unchanged, keep the current type or cancel.
+- **Protection against automatic reversions:** whenever you change the type, the transaction receives
+  the discreet **“Manually adjusted type”** badge and is respected by automatic reconciliations (future
+  imports will not convert it back to Transfer) and by the assisted diff replacement. Only the
+  explicit reconcile-again action can reconvert it.
+- **Colors and language:** the amount immediately updates its semantic color — green for Income/Refund,
+  red for Expense and blue for Transfer —, Dashboard and Monthly Evolution are recalculated, and
+  **Stealth Mode** (`Ctrl/Cmd+Shift+H`) keeps masking amounts. Labels and error messages (including
+  `400`, `409` and network failures) follow the active language (Portuguese or English).
+
 ---
 
 ## 6. Statement and document import
@@ -611,7 +644,13 @@ historical snapshots are recalculated. Finally, `reconcileCrossAccountTransfers`
 transfers between your own accounts: an `EXPENSE` on account A and an `INCOME` on account B ≠ A with
 **exact value (R$ 0.00 tolerance)** and date within **±1 day** are matched only when unambiguous; both
 legs become `TRANSFER` with the same `transferGroupId`, receive the **“Transfer between own accounts”**
-badge and stop inflating income/expenses, while monthly snapshots are rebuilt.
+badge and stop inflating income/expenses, while monthly snapshots are rebuilt. Conversion only happens
+between **distinct** identified own accounts (two transactions in the same account or without an
+account are never paired — so an inflow and an outflow PIX with the same amount and date in the same
+statement, such as R$ 2,000.00 on 12/07, remain Income and Expense). If more than one candidate is
+possible, nothing is converted. If you manually change the type of a transaction (section 5.6), imports
+and automatic reconciliations will not revert it; only the explicit reconcile-again action can
+reconvert it.
 
 ### 6.14 Detailed payslip (definitive vs. provisional)
 

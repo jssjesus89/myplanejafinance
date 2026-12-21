@@ -76,6 +76,8 @@ export type Transaction = {
   notes?: string | null;
   /** Fingerprint canônico (data + valor + descrição limpa) usado no diff. */
   cleanFingerprint?: string | null;
+  /** Override manual do tipo: reconciliações automáticas não revertem o tipo. */
+  manualTypeOverride?: boolean;
   /** Versão do registro para optimistic locking no diff de importação. */
   updatedAt?: string;
   createdAt: string;

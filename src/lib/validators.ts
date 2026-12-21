@@ -339,6 +339,11 @@ export const transactionUpdateSchema = z
     memorizeScopeRule: z.boolean().optional(),
     /** Confirmação explícita para estornar o RefundPocket ao sair de Profissional recebido. */
     confirmReversePocket: z.boolean().optional(),
+    /**
+     * Confirmação explícita para desvincular conciliações (`transferGroupId`,
+     * `statementId`, `payslipId`) ao alterar o `type` de um lançamento vinculado.
+     */
+    confirmUnlink: z.boolean().optional(),
   })
   .partial()
   .strict();

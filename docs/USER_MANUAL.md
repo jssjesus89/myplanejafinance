@@ -1,6 +1,6 @@
 # Manual do Usuário — Consultor Financeiro
 
-> Versão 1.7 · Atualizado em dezembro de 2026
+> Versão 1.8 · Atualizado em dezembro de 2026
 >
 > Este manual é a fonte oficial de uso do produto. A página **Manual do usuário** dentro da aplicação
 > renderiza exatamente este arquivo.
@@ -489,6 +489,41 @@ compatibilidade com o fluxo de reembolsos e com o cofre blindado:
   5. Fallback → `PERSONAL` (`category_default`).
   `TRANSFER` é sempre neutro (`PERSONAL`, `isReimbursable: false`); `REFUND` herda o escopo sem pendência.
 
+### 5.8 Alterar o tipo de um lançamento (Entrada, Saída, Estorno e Transferência)
+
+No modal de edição de **Lançamentos** (`/transacoes`), o campo **Tipo de lançamento** permite trocar
+qualquer lançamento — manual ou importado — entre **Entrada** (`INCOME`), **Saída** (`EXPENSE`),
+**Estorno** (`REFUND`) e **Transferência** (`TRANSFER`). A troca é segura e respeita a contabilidade:
+
+- **Categoria compatível automática:** ao trocar entre fluxos (por exemplo, Saída → Entrada), o app
+  atualiza a lista de categorias e pré-seleciona a categoria fallback correta — **Outras Receitas**
+  para Entrada ou **Outros** para Saída/Estorno — mostrando um aviso imediato com a categoria
+  aplicada. Se você escolher manualmente uma categoria incompatível e salvar, o servidor recusa com
+  mensagem clara (`422`) sem alterar o lançamento. Trocar Saída ↔ Estorno preserva a categoria.
+- **Escopo e reembolso:** **Transferência** fica sempre neutra (Pessoal/N/A), **Entrada** nunca vira
+  pendência de reembolso e **Saída** Profissional assume o status **Pendente** (padrão). Se você
+  alterar o tipo de uma despesa Profissional já **Recebida**, o app mostra o alerta âmbar **“Estornar
+  do cofre de reembolsos?”** antes de salvar; ao confirmar, o valor é estornado atomicamente do cofre
+  blindado (`max(0, saldo - valor)`, nunca negativo).
+- **Lançamentos conciliados automaticamente:** se o lançamento estiver vinculado a uma conciliação —
+  **Transferência entre contas próprias**, **Fatura conciliada** (pagamento de fatura) ou
+  **Adiantamento / Salário conciliado** (holerite) — o modal explica o motivo do vínculo. Ao escolher
+  outro tipo, o botão muda para **“Desvincular e alterar tipo”** e um modal de confirmação explícito
+  é exibido. Ao confirmar, o vínculo é removido de forma atômica; no caso de transferência entre
+  contas próprias, a outra ponta também é desvinculada e restaurada com o tipo oposto coerente (por
+  exemplo, se a ponta editada vira Entrada, a oposta volta a ser Saída) e com categoria compatível
+  (fallback automático se necessário), sem registros órfãos. Se você preferir não alterar, use
+  **Manter atual** ou cancele.
+- **Proteção contra reversões automáticas:** sempre que você altera o tipo, o lançamento recebe o
+  selo discreto **“Tipo ajustado manualmente”** e passa a ser respeitado pelas reconciliações
+  automáticas (importações futuras não o convertem de volta em Transferência) e pela substituição
+  assistida do diff. Apenas a ação explícita de reconciliar novamente pode reconvertê-lo.
+- **Cores e idioma:** o valor atualiza imediatamente a cor semântica — verde para Entrada/Estorno,
+  vermelho para Saída e azul para Transferência —, as mudanças são recalculadas no Dashboard e na
+  Evolução Mensal, e o **Modo Discreto** (`Ctrl/Cmd+Shift+H`) continua mascarando os montantes. Os
+  rótulos e mensagens de erro (incluindo `400`, `409` e falhas de rede) são exibidos no idioma ativo
+  (Português ou English).
+
 ---
 
 ## 6. Importação de extratos e documentos
@@ -788,8 +823,13 @@ Ao confirmar a importação, o app atualiza automaticamente o que alimenta o Das
   mesmo usuário, com **valor exato (tolerância R$ 0,00)** e data a até **±1 dia**, são pareadas quando há
   correspondência única e não ambígua. Ambas as pontas viram `TRANSFER`, recebem o mesmo
   `transferGroupId`, o badge **“Transferência entre contas próprias”** e deixam de inflar
-  receitas/despesas; os snapshots mensais são reconstruídos. Se houver mais de um candidato possível,
-  nada é convertido (evita casamento incorreto).
+  receitas/despesas; os snapshots mensais são reconstruídos. A conversão só ocorre entre contas
+  próprias **distintas** com conta identificada (duas transações da mesma conta ou sem conta nunca são
+  pareadas — por isso uma entrada e uma saída PIX do mesmo valor e data no mesmo extrato, como
+  R$ 2.000,00 em 07/12, permanecem Entrada e Saída). Se houver mais de um candidato possível, nada é
+  convertido (evita casamento incorreto). Se você alterar manualmente o tipo de um lançamento (seção
+  5.8), importações e reconciliações automáticas não o revertem; apenas a ação explícita de reconciliar
+  novamente pode reconvertê-lo.
 - **Holerite:** todas as rubricas de vencimento viram receitas na categoria Salário lançadas na data
   de pagamento, os descontos efetivos viram despesas e o adiantamento quinzenal/salarial/13º vira
   sempre transferência (compensação neutra, nunca despesa). Contratos de consignado são controlados por

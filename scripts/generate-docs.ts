@@ -128,7 +128,15 @@ function policiesTable() {
     ],
     [
       "Reconciliação entre contas próprias",
-      "`reconcileCrossAccountTransfers(userId)` pareia PIX/TED_DOC (EXPENSE na conta A ↔ INCOME na conta B ≠ A) com valor exato (tolerância R$ 0,00) e data ±1 dia; correspondência única converte ambas as pontas em `TRANSFER` com o mesmo `transferGroupId`, badge \"Transferência entre contas próprias\" e reconstrói `MonthlySnapshot`; execução automática após importações e em `POST /api/transactions/reconcile`",
+      "`reconcileCrossAccountTransfers(userId, options?)` pareia PIX/TED_DOC entre contas próprias **distintas** (`accountId` não vazio e diferente — mesma conta/extrato ou contas ausentes nunca casam) com valor exato (tolerância R$ 0,00) e data ±1 dia; correspondência única converte ambas as pontas em `TRANSFER` com o mesmo `transferGroupId`, badge \"Transferência entre contas próprias\" e reconstrói `MonthlySnapshot`; respeita `manualTypeOverride` nas execuções automáticas e pode reconverter no `POST /api/transactions/reconcile` explícito",
+    ],
+    [
+      "Edição do tipo de lançamento",
+      "`PATCH /api/transactions/[id]` aceita `INCOME`/`EXPENSE`/`REFUND`/`TRANSFER` (Zod `.strict()`, manual ou importado) com isolamento `Category.kind` (fallback automático `outras-receitas`/`outros`; categoria explícita incompatível → `422 CATEGORY_KIND_MISMATCH`), `TRANSFER` neutro, `INCOME` nunca `PENDING`, `EXPENSE` profissional `PENDING`; desvinculação de conciliações (`transferGroupId`/`statementId`/`payslipId`/nota salarial) exige `confirmUnlink: true` (`409 CONFIRM_UNLINK_REQUIRED` + `unlinkContext`) e restaura atomicamente a ponta oposta do par; `EXPENSE` `PROFESSIONAL` `RECEIVED` exige `confirmReversePocket: true` (`409 CONFIRM_REVERSE_POCKET_REQUIRED`) com estorno atômico `GREATEST(0, balance - amount)`; recalcula `MonthlySnapshot` e audita `transaction.update` só com flags/contadores",
+    ],
+    [
+      "Override manual do tipo",
+      "`Transaction.manualTypeOverride Boolean @default(false)` (migração idempotente `20261224010000_transaction_manual_type_override`) gravado quando o `PATCH` altera o tipo; reconciliações automáticas (`reconcileCrossAccountTransfers`, `reconcilePayslipBankTransactions`, `reconcileExistingUserDuplicates`) e a substituição assistida do diff (`preservesManualType`) respeitam o override e nunca revertem tipo/curadoria; somente `POST /api/transactions/reconcile` (`respectManualOverride: false`) reconverte explicitamente",
     ],
     [
       "Metadados e legado de importação",

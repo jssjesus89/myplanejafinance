@@ -31,8 +31,14 @@ export async function POST(request: Request) {
     );
   }
 
-  const cardReconciled = await reconcileExistingUserDuplicates(auth.user.id);
-  const crossAccountPairs = await reconcileCrossAccountTransfers(auth.user.id);
+  // Ação explícita do usuário ("reconciliar novamente"): pode reconverter
+  // lançamentos com override manual de tipo, reiniciando o override.
+  const cardReconciled = await reconcileExistingUserDuplicates(auth.user.id, {
+    respectManualOverride: false,
+  });
+  const crossAccountPairs = await reconcileCrossAccountTransfers(auth.user.id, {
+    respectManualOverride: false,
+  });
   const converted = cardReconciled + crossAccountPairs * 2;
 
   await addAuditLog({

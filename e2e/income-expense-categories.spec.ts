@@ -411,13 +411,22 @@ test.describe("categorias de Entrada (INCOME) e Saída (EXPENSE)", () => {
     await expect(categorySelect.locator("option", { hasText: "Outras Receitas" })).toHaveCount(1);
     await expect(categorySelect.locator("option", { hasText: "Projeto Extra" })).toHaveCount(1);
     await expect(categorySelect.locator("option", { hasText: "Combustível" })).toHaveCount(0);
-    // Categoria incompatível selecionada é limpa ao alternar o tipo.
+    // Troca de fluxo pré-seleciona a categoria fallback com aviso imediato.
+    const fallbackIncome = (await listCategories(api)).find(
+      (category) => category.slug === "outras-receitas",
+    )!;
+    await expect(categorySelect).toHaveValue(fallbackIncome.id);
+    await expect(page.getByTestId("tx-type-category-notice")).toContainText("Outras Receitas");
     const projetoOption = categorySelect.locator("option", { hasText: "Projeto Extra" });
     const projetoValue = (await projetoOption.getAttribute("value"))!;
     await categorySelect.selectOption(projetoValue);
     await expect(categorySelect).toHaveValue(projetoValue);
     await typeSelect.selectOption("EXPENSE");
-    await expect(categorySelect).toHaveValue("");
+    const fallbackExpense = (await listCategories(api)).find(
+      (category) => category.slug === "outros",
+    )!;
+    await expect(categorySelect).toHaveValue(fallbackExpense.id);
+    await expect(page.getByTestId("tx-type-category-notice")).toContainText("Outros");
     await expect(categorySelect.locator("option", { hasText: "Projeto Extra" })).toHaveCount(0);
     await expect(categorySelect.locator("option", { hasText: "Combustível" })).toHaveCount(1);
 

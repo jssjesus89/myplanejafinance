@@ -1,48 +1,42 @@
 # Documentação Técnica — Consultor Financeiro
 
-> **Versão:** 1.7 · **Atualizado em:** 20/12/2026 · **Escopo desta revisão:** detecção inteligente de
-> **documentos e lançamentos já importados**, comparação lado a lado com **diff assistido** e
-> **substituição segura mediante confirmação explícita** no wizard `/importar` para todos os
-> `ImportDocumentType`. Inclui:
-> (1) identidade do documento por `contentHash` SHA-256 hex de 64 caracteres calculado no navegador
-> sobre os bytes locais (ou digest canônico em modo texto, com normalização NFC e CRLF→LF), persistido
-> em `ImportBatch.contentHash` com índice `(userId, documentType, contentHash)` pela migração
-> idempotente `20261224000000_import_diff_detection` — sem arquivo bruto, nome ou PII; (2) motor puro
-> `src/lib/import/diff.ts` com pareamento global guloso determinístico 1-para-1 por ocorrência
-> (nunca colapsa duas ocorrências legítimas idênticas no mesmo dia) e regras específicas para
-> `BANK_STATEMENT`, `CREDIT_CARD`, `PAYSLIP` (`(referenceMonth, kind)` + código, bloqueio provisório
-> sobre definitivo e definitivo substituindo provisório por padrão), `FINANCING_VEHICLE`/
-> `FINANCING_REAL_ESTATE` (referência opaca de contrato `FinancingMetadata.externalRef` persistida em
-> `Debt.externalRef`, com fallback para dívida ativa única) e `OTHER_EXPENSE`, classificando cada
-> linha em `UNCHANGED`, `DIFF_FOUND` ou `NEW`, com flags de curadoria/conciliação/cofre e o documento
-> em `NEW_DOCUMENT`, `IDENTICAL_DOCUMENT` ou `DOCUMENT_WITH_DIFFS`; (3) diff de metadados do cabeçalho
-> (saldo/abertura/limite do banco, totais/encargos/limites do cartão, totais/bases/FGTS do holerite,
-> contrato de financiamento e totais de outras despesas) ignorando campos nulos/ausentes (preserva
-> `overdraftLimit`) e sujeito à escolha `replaceDocumentMetadata`, respeitando a retroatividade;
-> (4) `POST /api/import/preview-diff` read-only (rate limit 30/5 min por usuário, 2 MB/5.000 linhas,
-> re-sanitização no servidor, zero PII/`userId`/`contractRef`/identidade bancária) e `POST /api/import`
-> retrocompatível com `contentHash`, `resolutions` (`KEEP_EXISTING` padrão | `REPLACE` | `CREATE_NEW`,
-> `existingTransactionId?`, `expectedUpdatedAt?`, `overwriteManualFields?`), `replaceDocumentMetadata?`
-> e `confirmReversePocket?` em Zod `.strict()`, com pré-validação anti-TOCTOU/anti-IDOR e auditoria
-> `import.confirmed` contendo apenas `{ documentAlreadyImported, skippedIdenticalCount, replacedCount,
-> keptCount, createdCount, replacedMetadata }`; (5) substituição atômica `replaceImportedTransaction`
-> (`SELECT ... FOR UPDATE`) atualizando apenas `occurredAt`, `amount`, `description`,
-> `cleanFingerprint`, parcelas e `paymentMethod`, preservando categoria/`MerchantRule`/escopo/status
-> de reembolso/conciliação salvo `overwriteManualFields`, com optimistic locking por `expectedUpdatedAt`
-> (`409 IMPORT_CONFLICT`), confirmação explícita e ajuste atômico do `RefundPocket`
-> (`409 CONFIRM_REVERSE_POCKET_REQUIRED`, `GREATEST(0, balance - delta)`), seguida de
-> `syncEntitiesFromImport`, reconciliações, `rebuildMonthlySnapshots` e `revalidateFinancialPaths()`;
-> (6) wizard com `contentHash` local, chamada `preview-diff` após o parse (e seleção de conta em
-> extrato), banner de status/contadores, painel “Revisar diferenças encontradas” lado a lado com
-> `AmountValue` e delta, selos de curadoria/conciliação/cofre, ações por linha e em lote, alerta de
-> metadados com escolha, confirmação extra do cofre, bloqueio de envio 100% idêntico sem diff de
-> metadados, Modo Discreto (`Ctrl/Cmd+Shift+H`) mascarando atual/novo/delta e paridade pt-BR/en-US;
-> (7) testes Vitest/Playwright (incluindo E2E do fluxo completo PT/EN e Modo Discreto) e docs/PDFs
-> oficiais atualizados. Mantém o modelo multi-conta anonimizado v1.6 (`Account` 1:N,
-> `ACCOUNT_HASH_PEPPER`, Demonstrativo Consolidado), o suporte multi-banco em 4 camadas, a sanitização
-> reforçada, o hardening das Fases 1 e 2, o **Laboratório Visual** LGPD by design, o PWA instalável e
-> a correção do bloqueio eterno de login (Upstash `EVAL` atômico, `503 SERVICE_UNAVAILABLE`, lockout
-> UTC por `(email, ipHash)` com hard cap).
+> **Versão:** 1.8 · **Atualizado em:** 20/12/2026 · **Escopo desta revisão:** correção da **edição
+> bidirecional do tipo de lançamento** (`INCOME`/Entrada, `EXPENSE`/Saída, `REFUND`/Estorno e
+> `TRANSFER`/Transferência) para lançamentos manuais e importados, com consistência contábil,
+> desvinculação atômica de conciliações e proteção contra reversões automáticas. Inclui:
+> (1) correção do caminho Prisma de `updateTransactionAtomic`, que não executava o `UPDATE` em
+> edições comuns (sem transição de `RefundPocket`) quando `transitionCount === null` — causa raiz do
+> `PATCH` retornar `200` com o registro inalterado em produção; (2) `PATCH /api/transactions/[id]`
+> aceitando transições entre todos os tipos com isolamento `Transaction.type × Category.kind`
+> (remapeamento automático para `outras-receitas`/`outros` e `422 CATEGORY_KIND_MISMATCH` para
+> categoria explícita incompatível), sincronização de escopo (`TRANSFER` neutro; `INCOME` nunca
+> pendente; `EXPENSE` profissional `PENDING`) e confirmação explícita de desvinculação
+> (`confirmUnlink: true` → `409 CONFIRM_UNLINK_REQUIRED` com `unlinkContext`); (3) desvinculação
+> atômica em `prisma.$transaction` ao sair de `TRANSFER`/lançamento vinculado (limpa
+> `transferGroupId`/`statementId`/`payslipId`, remove anotações automáticas e restaura a ponta oposta
+> do par `transferGroupId` com o tipo oposto coerente, sem órfãos); (4) proteção atômica do
+> `RefundPocket` preservada ao mudar o tipo de `EXPENSE` `PROFESSIONAL` `RECEIVED`
+> (`409 CONFIRM_REVERSE_POCKET_REQUIRED` e `GREATEST(0, balance - amount)` com `SELECT ... FOR
+> UPDATE`); (5) novo marcador `Transaction.manualTypeOverride Boolean @default(false)` (migração
+> idempotente `20261224010000_transaction_manual_type_override`) gravado ao alterar o tipo e
+> respeitado por `reconcileCrossAccountTransfers`, `reconcilePayslipBankTransactions`,
+> `reconcileExistingUserDuplicates`/`matchCardPaymentToStatement` e pela substituição assistida do
+> diff (`preservesManualType` — nunca reverte tipo/curadoria), reconvertido apenas em reconciliação
+> explícita do usuário (`POST /api/transactions/reconcile` com `respectManualOverride: false`);
+> (6) endurecimento de `reconcileCrossAccountTransfers`: só converte PIX/TED_DOC entre contas
+> próprias **distintas** com `accountId` não vazio (nunca mesma conta/extrato, nunca contas
+> ausentes), par único não ambíguo, valor exato ±1 dia e sem `manualTypeOverride` — pares
+> entrada+saída de mesmo valor/data na mesma conta não viram `TRANSFER`; (7) UI `/transacoes` com
+> seletor “Tipo de lançamento” habilitado para importados, aviso explicativo de vínculos de
+> conciliação, botão/modal “Desvincular e alterar tipo”, pré-seleção da categoria fallback com aviso,
+> alerta âmbar de estorno do cofre, erros traduzidos (pt-BR/en-US), selo “Tipo ajustado manualmente”
+> e `<AmountValue />` semântico (`money-in`/`money-out`/`money-transfer`); (8) testes Vitest
+> (incluindo regressão do caminho Prisma com cliente simulado) e Playwright (PT/EN) e docs/PDFs
+> atualizados. Mantém a detecção de documentos já importados/diff v1.7, o modelo multi-conta
+> anonimizado v1.6, o suporte multi-banco em 4 camadas, a sanitização reforçada, o hardening das
+> Fases 1 e 2, o **Laboratório Visual** LGPD by design, o PWA instalável e a correção do bloqueio
+> eterno de login (Upstash `EVAL` atômico, `503 SERVICE_UNAVAILABLE`, lockout UTC por
+> `(email, ipHash)` com hard cap).
 
 > Documento vivo. Partes geradas por `scripts/generate-docs.ts` são marcadas com
 > `<!-- BEGIN GENERATED -->` e `<!-- END GENERATED -->`; não edite esse bloco manualmente.
@@ -219,8 +213,9 @@ src/
 prisma/
   schema.prisma
   seed.ts
-  migrations/          migrações idempotentes (inclui 20261222000000_login_failure_lock e
-                       20261224000000_import_diff_detection)
+  migrations/          migrações idempotentes (inclui 20261222000000_login_failure_lock,
+                       20261224000000_import_diff_detection e
+                       20261224010000_transaction_manual_type_override)
 public/
   sw.js                Service Worker mínimo (zero cache de dados financeiros)
   icons/               icon-192/512.png (any) + icon-192/512-maskable.png
@@ -267,6 +262,10 @@ scripts/
 - **Transaction** — lançamentos com dedupe por fingerprint (`cleanFingerprint`: SHA-256 canônico de
   `data + valor + descrição limpa`, exposto no DTO) e `updatedAt` usado como token de versão do
   optimistic locking no diff de importação, e tipo `INCOME | EXPENSE | REFUND | TRANSFER`.
+  O campo `manualTypeOverride Boolean @default(false)` (migração idempotente
+  `20261224010000_transaction_manual_type_override`) registra que o usuário alterou o tipo
+  manualmente; reconciliações automáticas e a substituição assistida do diff não revertem o tipo
+  enquanto o override estiver ativo.
   `paymentMethod` é o enum `PIX | CREDIT_CARD | DEBIT_CARD | AUTO_DEBIT | BOLETO | TED_DOC | PAYROLL | CASH | OTHER`;
   `statementId` e `city` vinculam compras de cartão ao ciclo da fatura; `payslipId` vincula rubricas
   de holerite. O escopo explícito é `scope TransactionScope @default(PERSONAL)` (`PERSONAL | PROFESSIONAL`,
@@ -1270,16 +1269,20 @@ com `chartId: "accountsConsolidated"` (sem valores no log). Os valores monetári
 visual) e com o modo Índice Base 100 do Laboratório Visual.
 
 **Reconciliação cross-account.** `findCrossAccountTransferPairs` (`src/lib/import/reconcile.ts`) e
-`reconcileCrossAccountTransfers(userId)` (`src/lib/repository.ts`, executada automaticamente após
-importações e em `POST /api/transactions/reconcile`) cruzam saídas `EXPENSE` com `paymentMethod`
+`reconcileCrossAccountTransfers(userId, options?)` (`src/lib/repository.ts`, executada automaticamente
+após importações e em `POST /api/transactions/reconcile`) cruzam saídas `EXPENSE` com `paymentMethod`
 `PIX`/`TED_DOC` de uma conta A com entradas `INCOME` `PIX`/`TED_DOC` de outra conta B ≠ A do mesmo
-usuário, mesmo valor exato (tolerância R$ 0,00, comparação em centavos) e data a até ±1 dia. Apenas
-correspondências únicas e não ambíguas convertem **ambas as pontas** em `TRANSFER` (`PERSONAL`,
-`isReimbursable: false`, `NONE`) com o mesmo `transferGroupId`, anotação neutra
-*“Transferência entre contas próprias (neutra)”* e badge **“Transferência entre contas próprias”**
-(`reconciliation-display.ts`); os `MonthlySnapshot` são reconstruídos e não há duplicação de
-receitas/despesas. As reconciliações existentes Extrato ↔ Fatura e Holerite ↔ Extrato permanecem
-inalteradas.
+usuário, mesmo valor exato (tolerância R$ 0,00, comparação em centavos) e data a até ±1 dia. Regras de
+segurança (reforçadas na v1.8): ambas as pontas precisam de `accountId` não vazio e **distinto** — o
+par nunca casa duas transações da mesma conta/extrato nem transações sem conta comprovada; só
+correspondências únicas e não ambíguas (cada ponta com exatamente um candidato) convertem **ambas as
+pontas** em `TRANSFER` (`PERSONAL`, `isReimbursable: false`, `NONE`) com o mesmo `transferGroupId`,
+anotação neutra *“Transferência entre contas próprias (neutra)”* e badge **“Transferência entre contas
+próprias”** (`reconciliation-display.ts`); lançamentos com `manualTypeOverride` são ignorados pelas
+reconciliações automáticas. Os `MonthlySnapshot` são reconstruídos e não há duplicação de
+receitas/despesas. Um par entrada+saída PIX do mesmo valor/data na mesma conta (ex.: R$ 2.000,00 em
+07/12/2026) permanece `INCOME`/`EXPENSE` e não vira `TRANSFER`. As reconciliações existentes Extrato
+↔ Fatura e Holerite ↔ Extrato permanecem inalteradas, mas também respeitam `manualTypeOverride`.
 
 **APIs de contas.** `GET /api/accounts` retorna somente
 `{ accounts: [{ id, displayAlias, sortOrder, isActive, balance, overdraftLimit, usedOverdraft,
@@ -1519,8 +1522,91 @@ O escopo é unificado para `INCOME` e `EXPENSE`/`REFUND` na mesma fonte de verda
 - `CategoryMenu` recebe `transactionType` e exibe primeiro as categorias compatíveis (Entradas/Receitas
   no topo para `INCOME`; Saídas/Despesas no topo para `EXPENSE`), com o toggle discreto
   *"Mostrar categorias de saída"* / *"Mostrar categorias de entrada"* para revelar o outro grupo.
-- O modal **Novo lançamento** (`/transacoes`) filtra o dropdown de categorias pelo tipo selecionado e
-  limpa a categoria atual quando ela se torna incompatível ao alternar entre Receita e Despesa.
+- O modal de lançamento (`/transacoes`) filtra o dropdown de categorias pelo tipo selecionado; em
+  criação ou edição, alternar o tipo entre fluxos (`Entrada` ↔ `Saída`/`Estorno`) pré-seleciona a
+  categoria fallback (`Outras Receitas` para `INCOME`; `Outros` para `EXPENSE`/`REFUND`) e exibe aviso
+  imediato com a categoria aplicada.
+
+### Edição bidirecional do tipo de lançamento (v1.8)
+
+**Contrato da API.** `PATCH /api/transactions/[id]` (`transactionUpdateSchema.strict()`) aceita
+`type: "INCOME" | "EXPENSE" | "REFUND" | "TRANSFER"` para qualquer lançamento do usuário (manual ou
+importado), além de `confirmUnlink?: boolean` e `confirmReversePocket?: boolean`. O handler mantém
+`guardRequest` (CSRF), `requireApiUser`, escopo `where: { id, userId }` (404 anti-IDOR) e responde
+`422 VALIDATION_ERROR` para campos extras/tipo inválido, `403 CSRF_BLOCKED`/`CSRF_REJECTED` para
+origem inválida e `401 UNAUTHENTICATED` sem sessão.
+
+**Isolamento `Transaction.type × Category.kind`.** Regras puras em `src/lib/finance/type-change.ts`:
+`INCOME` exige categoria `kind === "INCOME"`; `EXPENSE`/`REFUND` exigem categoria de saída
+(`kind !== "INCOME"`); `TRANSFER` é neutro e aceita qualquer categoria. No PATCH:
+- `categoryId` explícito de outro usuário → `422 INVALID_CATEGORY`; `categoryId` explícito com `kind`
+  incompatível com o novo tipo → `422 CATEGORY_KIND_MISMATCH` (com `expectedKind`/`categoryKind`),
+  sem mutação;
+- troca de tipo entre fluxos sem categoria compatível (`categoryId` ausente ou `null`) → remapeamento
+  automático para a fallback (`outras-receitas` para `INCOME`; `outros` para `EXPENSE`/`REFUND`) e
+  `categoryAutoMapped: true` na resposta, junto de `appliedCategory`/`appliedCategoryId`;
+- `EXPENSE` ↔ `REFUND` (mesmo fluxo de saída) preservam a categoria compatível; `TRANSFER` preserva a
+  categoria existente (ou limpa quando o payload envia `null`/`INCOME`); limpar categoria (`null`) sem
+  troca de fluxo continua permitido.
+
+**Escopo e `RefundPocket`.** O PATCH usa `resolveScopeFields`/`needsPocketReversal`
+(`src/lib/finance/scope.ts`): `TRANSFER` → `scope: "PERSONAL"`, `isReimbursable: false`,
+`reimbursementStatus: "NONE"`; `INCOME` nunca fica pendente (`NONE`); `REFUND` herda o escopo sem
+pendência; `EXPENSE` `PROFESSIONAL` assume `isReimbursable: true`/`PENDING` (preservando
+`RECEIVED`/`REJECTED`). Sair de `EXPENSE` `PROFESSIONAL` `RECEIVED` para `INCOME`, `REFUND`,
+`TRANSFER` ou `PERSONAL` exige `confirmReversePocket: true` (senão `409
+CONFIRM_REVERSE_POCKET_REQUIRED`) e estorna atomicamente o `RefundPocket` com `SELECT ... FOR UPDATE`,
+`updateMany` condicional (`count === 1`) e `GREATEST(0, balance - amount)`; a UI exibe o alerta âmbar
+antes de enviar. O `PATCH` também persiste `installmentCurrent`, `installmentTotal` e `cleanFingerprint`
+recalculado.
+
+**Desvinculação atômica de conciliações.** Vínculos ativos detectados por
+`transactionTypeLinkKinds`/`getTransactionUnlinkContext` (`reconciliation-display.ts`/`repository.ts`):
+`transferGroupId` (`cross-account`), `statementId` (`card`), `payslipId` ou anotação automática
+`SALARY_RECONCILED_NOTE` (`salary`). Alterar `type` de um lançamento com vínculo exige
+`confirmUnlink: true`; sem confirmação o servidor responde `409 CONFIRM_UNLINK_REQUIRED` com
+`unlinkContext` (`kinds`, `transferGroupId`, `statementId`, `payslipId`, `hasOppositeLeg`,
+`oppositeTransactionId`, `oppositeCount`) e nada é alterado. Com confirmação, dentro de
+`prisma.$transaction` (com `SELECT ... FOR UPDATE`), a ponta editada tem `transferGroupId`,
+`statementId` e `payslipId` limpos e anotações automáticas removidas; se havia `transferGroupId`, a
+ponta oposta é desvinculada e restaurada com o tipo oposto coerente (`INCOME`/`REFUND` na editada →
+`EXPENSE` na oposta; caso contrário `INCOME`), categoria compatível (mantida quando já compatível;
+senão fallback `outras-receitas`/`outros`), escopo `PERSONAL`/`NONE`, sem registros órfãos. A
+resposta inclui `unlinkedKinds` e `unlinkedOppositeTransactionId`. A UI oferece o botão **“Desvincular
+e alterar tipo”** e um modal de confirmação explícito; o modal de edição também explica o motivo do
+vínculo (transferência entre contas próprias, fatura conciliada ou adiantamento/salário conciliado).
+
+**Override manual do tipo (`manualTypeOverride`).** Sempre que o `type` muda em relação ao valor
+persistido, o PATCH grava `manualTypeOverride: true` (mudanças de outros campos não alteram a flag).
+Reconciliações automáticas (`reconcileCrossAccountTransfers`, `reconcilePayslipBankTransactions`,
+`reconcileExistingUserDuplicates`/`reconcileCardPaymentsPrisma`) filtram `manualTypeOverride: false`
+por padrão e nunca revertem o tipo ajustado manualmente; a substituição assistida do diff
+(`replaceImportedTransaction`) também ignora `overwriteManualFields` quando o override está ativo e o
+preview expõe `preservesManualType` (selo “Tipo ajustado manualmente” no painel e nas listas). Somente
+a ação explícita `POST /api/transactions/reconcile` passa `{ respectManualOverride: false }` e pode
+reconverter, limpando o override ao converter. O selo “Tipo ajustado manualmente” aparece em
+`/transacoes` e na tabela do `/dashboard`.
+
+**Correção do caminho Prisma.** `updateTransactionAtomic` montava `data` mas só executava
+`tx.transaction.updateMany` dentro do ramo de transição de `RefundPocket` ou quando
+`transitionCount === 0`; edições comuns (`transitionCount === null`) retornavam `200` sem gravar no
+PostgreSQL (o modo demo dos testes não reproduzia). A condição passou a aplicar `data` também quando
+`transitionCount === null`; há regressão dedicada com cliente Prisma simulado
+(`tests/transaction-type-prisma.test.ts`) cobrindo tipo, campos comuns e desvinculação com ponta
+oposta.
+
+**Recálculo, auditoria e UI.** Após alteração de tipo (ou transição de cofre), o PATCH executa
+`rebuildMonthlySnapshots(userId)` e `revalidateFinancialPaths()`; o `AuditLog transaction.update`
+segue apenas com IDs/flags/contadores (`appliedType`, `typeChanged`, `categoryAutoMapped`,
+`manualTypeOverride`, `unlinkedKinds`, `unlinkedOppositeTransactionId`, flags de cofre — nunca
+descrição, valores ou PII). Em `/transacoes`, o seletor “Tipo de lançamento” (`Entrada`, `Saída`,
+`Estorno`, `Transferência`) fica habilitado também para importados, mostra a categoria fallback
+pré-selecionada com aviso imediato, exibe o aviso de vínculo e o modal “Desvincular e alterar tipo”,
+bloqueia o envio quando o cofre exige confirmação e traduz erros (`400`/`409`/rede) em pt-BR/en-US;
+`<AmountValue />` reflete imediatamente `money-in`/`money-out`/`money-transfer`/`money-neutral` e o
+Modo Discreto continua mascarando valores. `POST /api/transactions/reconcile` mantém o rate limit e
+passa `respectManualOverride: false`; a ação rápida “Conciliar como pagamento de fatura” continua
+funcionando via `PATCH { type: "TRANSFER" }`.
 
 ### Provisionamento idempotente de categorias
 
@@ -1610,11 +1696,11 @@ O escopo é unificado para `INCOME` e `EXPENSE`/`REFUND` na mesma fonte de verda
 | GET/DELETE | `/api/account` | Exportação LGPD (audita `privacy.account_exported`) e exclusão definitiva (limpa ambos os cookies de sessão). |
 | POST | `/api/account/reset-financial` | Zera os dados financeiros do usuário (senha + `ZERAR`/`RESET`) preservando conta, categorias e segurança; rate limit 5/h com `Retry-After`. |
 | GET/POST | `/api/transactions` | Lista e cria lançamentos (`scope?`, `isReimbursable?`, `memorizeScopeRule?`, `confirmReversePocket?`; Zod `.strict()`). |
-| PATCH | `/api/transactions/[id]` | Atualiza (inclui `scope?`, `isReimbursable?`, `memorizeScopeRule?`, `confirmReversePocket?`, `categoryId`, `memorizeRule?`, `type: "TRANSFER"`). Crédito/estorno do `RefundPocket` é atômico (lock + update condicional `count === 1`); `PROFESSIONAL` `RECEIVED` → `PERSONAL` exige `confirmReversePocket: true` (`409 CONFIRM_REVERSE_POCKET_REQUIRED`). Retorna `transaction`, `pocketReversed`, `pocketCredited` e `pocketBalance`. |
+| PATCH | `/api/transactions/[id]` | Atualiza qualquer lançamento do usuário (manual ou importado; Zod `.strict()`): aceita `type` (`INCOME`/`EXPENSE`/`REFUND`/`TRANSFER`) com isolamento `Category.kind` (fallback automático `outras-receitas`/`outros`; categoria explícita incompatível → `422 CATEGORY_KIND_MISMATCH`), `scope?`, `isReimbursable?`, `categoryId`, `memorizeRule?`, `memorizeScopeRule?`, `confirmUnlink?` e `confirmReversePocket?`. Mudar o tipo de lançamento vinculado (`transferGroupId`/`statementId`/`payslipId`/nota salarial) sem `confirmUnlink: true` → `409 CONFIRM_UNLINK_REQUIRED` com `unlinkContext`; com confirmação, desvincula atomicamente (inclusive a ponta oposta do par `transferGroupId`, restaurada com o tipo oposto coerente) e grava `manualTypeOverride: true`. Crédito/estorno do `RefundPocket` é atômico (lock + update condicional `count === 1`); `EXPENSE` `PROFESSIONAL` `RECEIVED` → outro tipo/escopo exige `confirmReversePocket: true` (`409 CONFIRM_REVERSE_POCKET_REQUIRED`, `GREATEST(0, balance - amount)`). Recalcula `MonthlySnapshot`, revalida paths e audita `transaction.update` só com flags/contadores. Retorna `transaction`, `appliedCategory`, `appliedCategoryId`, `categoryAutoMapped`, `typeChanged`, `manualTypeOverride`, `unlinkedKinds`, `unlinkedOppositeTransactionId`, `pocketReversed`, `pocketCredited` e `pocketBalance`. |
 | DELETE | `/api/transactions/[id]` | Exclui lançamento. Para `EXPENSE` `PROFESSIONAL` `RECEIVED` exige `confirmReversePocket=true` (query string e/ou body JSON `{ confirmReversePocket: boolean }` validado por Zod `.strict()`): sem confirmação → `409 CONFIRM_REVERSE_POCKET_REQUIRED`; com confirmação estorna `max(0, saldo - valor)` atomicamente, audita `transaction.delete` (`id`, `reversedPocketAmount`) e chama `revalidateFinancialPaths()`. |
 | PATCH | `/api/transactions/bulk-category` | Reclassifica vários lançamentos de uma vez (`transactionIds` min 1 / **max 500**, `categoryId`, `memorizeRules?`) com escopo por `userId`. |
 | PATCH | `/api/transactions/bulk-scope` | Atualiza escopo Pessoal/Profissional em lote (`transactionIds` min 1 / **max 500**, `scope`, `memorizeRules?`, `confirmReversePocket?`; Zod `.strict()`), ignora `TRANSFER`, valida todos os IDs por `userId` sem atualização parcial, estorna o cofre atomicamente apenas para transições efetivas (`RECEIVED → NONE`, sem double reversal), grava regras distintas e audita `transaction.bulk_scope`. |
-| POST | `/api/transactions/reconcile` | Saneamento retroativo idempotente (`reconcileExistingUserDuplicates` + `reconcileCrossAccountTransfers`) com rate limit 10/15 min por usuário (`429 RATE_LIMITED` + `Retry-After`); converte pagamentos de fatura e PIX/TED_DOC únicos entre contas próprias em `TRANSFER`, reconstrói snapshots e audita `transaction.reconcile` com `crossAccountPairs`. |
+| POST | `/api/transactions/reconcile` | Saneamento retroativo idempotente e explícito (`reconcileExistingUserDuplicates` + `reconcileCrossAccountTransfers` com `{ respectManualOverride: false }`) com rate limit 10/15 min por usuário (`429 RATE_LIMITED` + `Retry-After`); converte pagamentos de fatura e PIX/TED_DOC únicos entre contas próprias **distintas** em `TRANSFER` (mesmo com `manualTypeOverride`, limpando o override), reconstrói snapshots e audita `transaction.reconcile` com `crossAccountPairs`. |
 | GET | `/api/accounts` | `requireApiUser`; lista contas anonimizadas somente com `{ id, displayAlias, sortOrder, isActive, balance, overdraftLimit, usedOverdraft, availableOverdraft, openingBalance, lastStatementDate, lastBalanceVerified }` + `consolidated` (Σ saldo ativo, positivos, uso total de cheque especial sem abater positivos, limite total e disponível por conta, defasagem de datas de corte); zero nome/COMPE/ISPB/hash/perfil/adaptador/banco. |
 | PATCH | `/api/accounts/[id]` | `guardRequest` + `requireApiUser` + Zod `.strict()` `{ displayAlias?, sortOrder?, isActive? }`; alias neutro validado (bloqueia nome de banco, CPF/CNPJ e 5+ dígitos); escopo por `userId` (404 anti-IDOR); audita `account.updated` com `{ accountId, changedFields }` sem valores/nomes de banco e revalida paths financeiros. |
 | POST | `/api/accounts/resolve` | `guardRequest` + `requireApiUser` + Zod `.strict()` `{ accountMatchKey }` efêmero (≤ 160 chars); calcula HMAC-SHA256 com `ACCOUNT_HASH_PEPPER` e devolve apenas `{ ok, accountId: string \| null }`; `503 ACCOUNT_PEPPER_UNAVAILABLE` se o pepper faltar em produção. |
@@ -2013,15 +2099,17 @@ Sem as chaves Turnstile, a proteção anti-bot degrada graciosamente (dev/test/E
    `DEMO_MODE=true`/`ALLOW_LOCAL_DEMO_MODE=true`/`E2E_DISABLE_RATE_LIMIT=true` em
    `VERCEL_ENV=production` derruba a inicialização.
 4. Build command: `npm run build`.
-5. **Antes do deploy do código v1.7**, aplique as migrações no banco de produção:
+5. **Antes do deploy do código v1.8**, aplique as migrações no banco de produção:
    `npx prisma migrate deploy` (ou `npm run db:deploy`, com `DATABASE_URL` de produção), incluindo
    `20261221000000_transaction_scope`, `20261222000000_login_failure_lock`,
    `20261223000000_multi_account_anonymous` (idempotente: cria `Conta 01` para usuários sem conta,
    numera contas existentes, faz backfill de `Transaction.accountId`/`ImportBatch.accountId` apenas
-   em extratos legados e mantém cartão/holerite isolados) e `20261224000000_import_diff_detection`
+   em extratos legados e mantém cartão/holerite isolados), `20261224000000_import_diff_detection`
    (aditiva e idempotente: adiciona `ImportBatch.contentHash` e o índice
-   `(userId, documentType, contentHash)` usado pelo diff de reimportação; `ADD COLUMN IF NOT EXISTS` +
-   `CREATE INDEX IF NOT EXISTS`).
+   `(userId, documentType, contentHash)` usado pelo diff de reimportação) e
+   `20261224010000_transaction_manual_type_override` (aditiva e idempotente: adiciona
+   `Transaction.manualTypeOverride BOOLEAN NOT NULL DEFAULT false`, usado pelo override manual de
+   tipo).
 6. Opcionalmente (recomendado uma vez após o deploy), execute `npm run import:clean-metadata` com
    `DATABASE_URL` de produção para remover `bankCode`/`profileId`/`adapterId` de lotes legados de
    forma idempotente; a leitura (`getLatestImportSummary`) e `GET /api/account` já redigem esses
@@ -2098,7 +2186,7 @@ na porta 3100 com `DEMO_MODE=true` e `ALLOW_LOCAL_DEMO_MODE=true`, allowlist que
 - `npm run ocr:vendor` — copia/baixa e verifica SHA-256 dos assets OCR em `public/ocr/`.
 - `npm run docs:generate` — regenera `docs/REFERENCE.md` e o Apêndice A de `docs/TECHNICAL_DOCS.md`.
 - `npm run docs:pdf` — regenera `docs/Documentacao-Tecnica.pdf` e `docs/Manual-do-Usuario.pdf`
-  (Playwright `page.pdf()`, versão 1.7).
+  (Playwright `page.pdf()`, versão 1.8).
 - `npm run import:clean-metadata` — limpeza idempotente de `ImportBatch.metadata.bank` legado
   (remove `bankCode`/`profileId`/`adapterId`, preservando `balanceVerified`/`openingBalance`).
 
@@ -2108,7 +2196,17 @@ na porta 3100 com `DEMO_MODE=true` e `ALLOW_LOCAL_DEMO_MODE=true`, allowlist que
 npm test
 ```
 
-A suíte cobre **407 casos em 39 arquivos** em `tests/`, incluindo os **17 casos de
+A suíte cobre **424 casos em 41 arquivos** em `tests/`, incluindo os **13 casos de
+`transaction-type.test.ts`** (caso 07/12/2026 PIX R$ 2.000,00: mesma conta nunca vira TRANSFER e
+contas distintas conciliam; helpers puros de tipo/categoria; transições `EXPENSE`/`INCOME`/`REFUND`/
+`TRANSFER` com remapeamento de `Category.kind`, escopo e `MonthlySnapshot`; `RefundPocket` com `409
+CONFIRM_REVERSE_POCKET_REQUIRED` e clamp em zero; desvinculação `409 CONFIRM_UNLINK_REQUIRED` de
+fatura, holerite e par cross-account com restauração da ponta oposta; override manual preservado em
+`reconcile*` automático e no `replaceImportedTransaction`/`preservesManualType`; `403` CSRF, `401`,
+`404`, `422` categoria incompatível/extras), os **4 casos de `transaction-type-prisma.test.ts`**
+(regressão do caminho Prisma com cliente simulado: edição comum de tipo/descrição/categoria grava
+`updateMany` quando não há transição de cofre, desvinculação atômica com ponta oposta e bloqueio de
+`CONFIRM_UNLINK_REQUIRED` no repositório), os **17 casos de
 `import-diff.test.ts`** (hash SHA-256 local determinístico e normalização de texto; correlação pura
 1-para-1 de `BANK_STATEMENT`/`CREDIT_CARD`/`PAYSLIP`/`FINANCING_VEHICLE`/`OTHER_EXPENSE` sem colapsar
 duas ocorrências legítimas idênticas no mesmo dia; metadados ignorando nulo/ausente e status/counters;
@@ -2226,10 +2324,17 @@ npm run test:e2e
 
 A suíte sobe o app em modo demo na porta `3100` (`DEMO_MODE=true`, `ALLOW_LOCAL_DEMO_MODE=true`,
 `E2E_DISABLE_RATE_LIMIT=true`, `NEXT_PUBLIC_APP_URL=http://localhost:3100`). Em CI, o workflow instala o
-Chromium e publica o relatório em caso de falha. São **69 cenários E2E em 15 arquivos** (42 existentes + 9 de
+Chromium e publica o relatório em caso de falha. São **71 cenários E2E em 16 arquivos** (42 existentes + 9 de
 `e2e/security-hardening.spec.ts` + 6 de `e2e/insights-studio.spec.ts` + 5 de `e2e/pwa.spec.ts` + 4 de
-`e2e/import-multibank.spec.ts` + 1 de `e2e/multi-account.spec.ts` + 2 de `e2e/import-diff.spec.ts`). Os
-2 cenários de `e2e/import-diff.spec.ts` cobrem o fluxo assistido em pt-BR (primeira importação como
+`e2e/import-multibank.spec.ts` + 1 de `e2e/multi-account.spec.ts` + 2 de `e2e/import-diff.spec.ts` + 2 de
+`e2e/transaction-type.spec.ts`). Os 2 cenários de `e2e/transaction-type.spec.ts` cobrem o caso
+07/12/2026 (R$ 2.000,00 PIX) conciliado como `TRANSFER` entre Conta 01/Conta 02: edição em
+`/transacoes` com aviso de vínculo, botão/modal “Desvincular e alterar tipo”, alteração para Saída e
+depois Entrada, categoria fallback automática (`Outros`/`Outras Receitas`), cores semânticas
+(`transfer`/`out`/`in`), selo “Tipo ajustado manualmente”, persistência após reload, ponta oposta
+restaurada e recálculo no `/dashboard` e na Evolução Mensal; e a paridade en-US (rótulos, avisos,
+modal, categoria `Other Income` e selo `Manually adjusted type`). Os 2 cenários de
+`e2e/import-diff.spec.ts` cobrem o fluxo assistido em pt-BR (primeira importação como
 `Documento novo`; reimportação idêntica com aviso “Documento idêntico já importado em …”, contadores
 `0 novos · 2 idênticos (ignorados) · 0 com diferenças`, link para o Dashboard, envio desabilitado e DOM
 sem banco/COMPE/ISPB; documento modificado com painel lado a lado `Atual no sistema` × `Novo no
@@ -2386,6 +2491,19 @@ substituição atômica com optimistic locking e ajuste atômico do `RefundPocke
 delta)`), auditoria `import.confirmed` apenas com contadores, wizard com banner/contadores/painel lado
 a lado/ações em lote/Modo Discreto/i18n e testes Vitest/E2E dedicados.
 
+Concluída nesta revisão a **edição bidirecional do tipo de lançamento v1.8**: correção do caminho
+Prisma de `updateTransactionAtomic` (edições comuns sem transição de cofre agora gravam o `UPDATE`),
+`PATCH /api/transactions/[id]` com transições entre todos os tipos, isolamento `Category.kind` com
+remapeamento automático para `outras-receitas`/`outros` e `422 CATEGORY_KIND_MISMATCH`, desvinculação
+atômica de conciliações (`confirmUnlink`/`409 CONFIRM_UNLINK_REQUIRED`/`unlinkContext`, restauração da
+ponta oposta do par `transferGroupId`), proteção atômica do `RefundPocket` preservada, flag
+`Transaction.manualTypeOverride` (migração idempotente `20261224010000_transaction_manual_type_override`)
+respeitada por reconciliações automáticas e pela substituição assistida do diff (`preservesManualType`),
+endurecimento de `reconcileCrossAccountTransfers` (somente contas próprias distintas com `accountId`
+não vazio; mesma conta nunca converte), UI `/transacoes` com seletor “Tipo de lançamento”, aviso de
+vínculo, modal “Desvincular e alterar tipo”, categoria fallback automática, alerta âmbar do cofre,
+erros traduzidos, selo “Tipo ajustado manualmente” e testes Vitest/E2E dedicados (PT/EN).
+
 Próximos passos planejados:
 
 - WebAuthn/passkeys como segundo fator resistente a phishing.
@@ -2501,6 +2619,23 @@ Próximos passos planejados:
 - A reimportação de holerite estruturado (`importPayslip`) regrava o `Payslip` e suas transações
   vinculadas de forma atômica por competência/tipo; resoluções por rubrica controlam valores e
   descrições, mas a data de pagamento (`payDate`) é única para todo o demonstrativo.
+- A reconciliação cross-account automática continua heurística por valor exato e janela de ±1 dia
+  entre contas próprias **distintas** (não há contraparte após a sanitização): pares de PIX/TED de
+  mesmo valor em contas diferentes dentro de ±1 dia ainda podem ser convertidos em `TRANSFER`; se o
+  usuário discordar, basta alterar o tipo (com `confirmUnlink`) — a flag `manualTypeOverride` impede
+  que importações e reconciliações automáticas futuras revertam a escolha. Somente
+  `POST /api/transactions/reconcile` (ação explícita) reconverte lançamentos com override.
+- Ao desvincular um par `transferGroupId`, o tipo restaurado na ponta oposta é derivado do novo tipo
+  da ponta editada (`INCOME`/`REFUND` → `EXPENSE`; caso contrário `INCOME`), pois o tipo original não
+  é persistido separadamente após a conversão em `TRANSFER`; escopo profissional anterior da ponta
+  oposta não é recuperado (volta como `PERSONAL`/`NONE`) e pode ser reajustado manualmente.
+- A remoção automática de anotações de conciliação no desvínculo só ocorre para as anotações
+  geradas pelo sistema (“Transferência entre contas próprias (neutra)” e “Adiantamento / Salário
+  conciliado (Transferência neutra)”); notas livres digitadas pelo usuário são preservadas.
+- Em `TRANSFER`, o PATCH preserva a categoria existente (ou limpa quando o payload envia `null`); a
+  troca de fluxo só aplica a categoria fallback automática para `INCOME`/`EXPENSE`/`REFUND`. A
+  validação de compatibilidade `Category.kind` no PATCH não altera o contrato de criação
+  (`POST /api/transactions`) nem de ações em lote, que mantêm as regras anteriores.
 
 ## 18. Internacionalização (i18n) e cores semânticas
 
@@ -2651,7 +2786,7 @@ Próximos passos planejados:
 
 <!-- BEGIN GENERATED -->
 
-<!-- Gerado automaticamente por scripts/generate-docs.ts em 2026-12-20. -->
+<!-- Gerado automaticamente por scripts/generate-docs.ts em 2026-12-21. -->
 
 ### Categorias padrão
 
@@ -2719,7 +2854,9 @@ Próximos passos planejados:
 | Pseudonimização de conta (HMAC) | `HMAC-SHA256(ACCOUNT_HASH_PEPPER, userId + ':' + normalizedKey)` com pepper secreto de servidor `ACCOUNT_HASH_PEPPER` >= 32 bytes obrigatório em produção (fail-closed; nunca SHA-256 simples de código de banco); token efêmero de correspondência (perfil + 4 últimos dígitos) usado só em memória no servidor e nunca persistido/logado |
 | Persistência de extrato por conta | `balance`, `openingBalance`, `lastStatementDate` e `lastBalanceVerified` atualizados somente na conta alvo; importação retroativa (data de corte mais antiga) não sobrescreve saldo/data atuais; `Account.overdraftLimit` só é sobrescrito quando o extrato informa limite explícito positivo (ausente preserva o valor existente) |
 | Consolidação de saldos e cheque especial | Saldo consolidado = Σ saldo das contas ativas; saldos positivos = Σ saldo > 0; uso total de cheque especial = Σ |saldo| com saldo < 0 (nunca abate saldo positivo de outra conta); limite total = Σ limites > 0; limite disponível total = Σ max(0, limite + min(0, saldo)) por conta; alerta âmbar quando datas de corte divergem (> 3 dias ou meses distintos) |
-| Reconciliação entre contas próprias | `reconcileCrossAccountTransfers(userId)` pareia PIX/TED_DOC (EXPENSE na conta A ↔ INCOME na conta B ≠ A) com valor exato (tolerância R$ 0,00) e data ±1 dia; correspondência única converte ambas as pontas em `TRANSFER` com o mesmo `transferGroupId`, badge "Transferência entre contas próprias" e reconstrói `MonthlySnapshot`; execução automática após importações e em `POST /api/transactions/reconcile` |
+| Reconciliação entre contas próprias | `reconcileCrossAccountTransfers(userId, options?)` pareia PIX/TED_DOC entre contas próprias **distintas** (`accountId` não vazio e diferente — mesma conta/extrato ou contas ausentes nunca casam) com valor exato (tolerância R$ 0,00) e data ±1 dia; correspondência única converte ambas as pontas em `TRANSFER` com o mesmo `transferGroupId`, badge "Transferência entre contas próprias" e reconstrói `MonthlySnapshot`; respeita `manualTypeOverride` nas execuções automáticas e pode reconverter no `POST /api/transactions/reconcile` explícito |
+| Edição do tipo de lançamento | `PATCH /api/transactions/[id]` aceita `INCOME`/`EXPENSE`/`REFUND`/`TRANSFER` (Zod `.strict()`, manual ou importado) com isolamento `Category.kind` (fallback automático `outras-receitas`/`outros`; categoria explícita incompatível → `422 CATEGORY_KIND_MISMATCH`), `TRANSFER` neutro, `INCOME` nunca `PENDING`, `EXPENSE` profissional `PENDING`; desvinculação de conciliações (`transferGroupId`/`statementId`/`payslipId`/nota salarial) exige `confirmUnlink: true` (`409 CONFIRM_UNLINK_REQUIRED` + `unlinkContext`) e restaura atomicamente a ponta oposta do par; `EXPENSE` `PROFESSIONAL` `RECEIVED` exige `confirmReversePocket: true` (`409 CONFIRM_REVERSE_POCKET_REQUIRED`) com estorno atômico `GREATEST(0, balance - amount)`; recalcula `MonthlySnapshot` e audita `transaction.update` só com flags/contadores |
+| Override manual do tipo | `Transaction.manualTypeOverride Boolean @default(false)` (migração idempotente `20261224010000_transaction_manual_type_override`) gravado quando o `PATCH` altera o tipo; reconciliações automáticas (`reconcileCrossAccountTransfers`, `reconcilePayslipBankTransactions`, `reconcileExistingUserDuplicates`) e a substituição assistida do diff (`preservesManualType`) respeitam o override e nunca revertem tipo/curadoria; somente `POST /api/transactions/reconcile` (`respectManualOverride: false`) reconverte explicitamente |
 | Metadados e legado de importação | `ImportBatch.metadata.bank` fechado por Zod `.strict()` com `{ accountId, balanceVerified, openingBalance, parserLayer: DEDICATED|PROFILE|GENERIC|SMART_PARSE|MANUAL }` e agregados numéricos (sem `adapterId`/`profileId`/`bankCode`); `npm run import:clean-metadata` remove identificadores legados de forma idempotente e DTOs de leitura/exportação redigem esses campos |
 | Detecção de documento já importado (diff) | `contentHash` SHA-256 hex (64 caracteres) calculado no navegador via WebCrypto sobre os bytes locais (ou texto normalizado NFC/LF), opcional em `ImportBatch` com índice `(userId, documentType, contentHash)` (migração idempotente `20261224000000_import_diff_detection`); lookup por `(userId, documentType, contentHash)` e, em `BANK_STATEMENT`, também por `accountId`; motor puro `src/lib/import/diff.ts` com pareamento determinístico 1-para-1 (`UNCHANGED`/`DIFF_FOUND`/`NEW`; `NEW_DOCUMENT`/`IDENTICAL_DOCUMENT`/`DOCUMENT_WITH_DIFFS`) para todos os `ImportDocumentType`; `POST /api/import/preview-diff` read-only com rate limit 30/5 min por usuário, 2 MB/5.000 linhas e zero PII/`userId`/`externalRef`/nome de banco; nunca envia arquivo bruto ou nome do arquivo |
 | Substituição assistida de lançamentos | `POST /api/import` retrocompatível com `contentHash`, `resolutions` (`KEEP_EXISTING` padrão, `REPLACE` ou `CREATE_NEW`), `expectedUpdatedAt` (optimistic locking → `409 IMPORT_CONFLICT`), `overwriteManualFields` e `confirmReversePocket` em Zod `.strict()`; `REPLACE` atômico (`SELECT ... FOR UPDATE`) preserva categoria/`MerchantRule`/escopo/status de reembolso/conciliação, exige confirmação e ajuste atômico `GREATEST(0, balance - delta)` do `RefundPocket` em despesa `PROFESSIONAL RECEIVED` (`409 CONFIRM_REVERSE_POCKET_REQUIRED`) e bloqueia provisório sobre definitivo (`409 PROVISIONAL_BLOCKED`); `replaceDocumentMetadata` controla o cabeçalho (campos nulos/ausentes nunca sobrescrevem; `overdraftLimit` preservado; retroatividade mantida); auditoria `import.confirmed` só com `{ documentAlreadyImported, skippedIdenticalCount, replacedCount, keptCount, createdCount, replacedMetadata }` |

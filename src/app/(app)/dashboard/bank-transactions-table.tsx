@@ -228,6 +228,15 @@ export function BankTransactionsTable({
                   <td className="px-3 py-2.5">
                     <div className="flex flex-col items-start gap-1">
                       <AmountTypeBadge type={transaction.type} testId={`ledger-type-${transaction.id}`} />
+                      {transaction.manualTypeOverride ? (
+                        <Badge
+                          variant="outline"
+                          className="text-[9px] font-medium"
+                          data-testid={`ledger-manual-type-${transaction.id}`}
+                        >
+                          {t("transactions.manualTypeBadge")}
+                        </Badge>
+                      ) : null}
                       {badge ? (
                         <Badge
                           variant={badge.kind === "card" ? "default" : "secondary"}
@@ -240,7 +249,13 @@ export function BankTransactionsTable({
                           data-testid={`reconciled-badge-${transaction.id}`}
                           data-reconciliation={badge.kind}
                         >
-                          {t(badge.kind === "card" ? "badge.cardReconciled" : "badge.salaryReconciled")}
+                          {t(
+                            badge.kind === "card"
+                              ? "badge.cardReconciled"
+                              : badge.kind === "cross-account"
+                                ? "badge.crossAccountReconciled"
+                                : "badge.salaryReconciled",
+                          )}
                         </Badge>
                       ) : null}
                     </div>

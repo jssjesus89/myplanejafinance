@@ -120,6 +120,8 @@ export type DiffExistingTransaction = {
   reimbursementStatus?: ReimbursementStatus | string | null;
   merchant?: string | null;
   notes?: string | null;
+  /** Override manual do tipo: a substituição assistida nunca troca o tipo. */
+  manualTypeOverride?: boolean | null;
 };
 
 export type RefundPocketImpact = {
@@ -139,6 +141,8 @@ export type ImportDiffItem = {
   after: DiffTransactionSnapshot;
   diffFields: string[];
   preservesManualEdits: boolean;
+  /** `type` foi ajustado manualmente pelo usuário e não será revertido automaticamente. */
+  preservesManualType: boolean;
   affectsRefundPocket: boolean;
   affectsReconciliation: boolean;
   provisionalBlocked: boolean;
@@ -621,6 +625,7 @@ function computeItemFlags(input: {
 }): Pick<
   ImportDiffItem,
   | "preservesManualEdits"
+  | "preservesManualType"
   | "affectsRefundPocket"
   | "affectsReconciliation"
   | "provisionalBlocked"
@@ -630,6 +635,7 @@ function computeItemFlags(input: {
   if (!existing || !before) {
     return {
       preservesManualEdits: false,
+      preservesManualType: false,
       affectsRefundPocket: false,
       affectsReconciliation: false,
       provisionalBlocked,
@@ -654,6 +660,7 @@ function computeItemFlags(input: {
     Boolean(existing.statementId || existing.payslipId || existing.transferGroupId);
   return {
     preservesManualEdits: manualEditedIds.has(existing.id),
+    preservesManualType: Boolean(existing.manualTypeOverride),
     affectsRefundPocket,
     affectsReconciliation,
     provisionalBlocked,

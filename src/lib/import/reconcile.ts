@@ -293,7 +293,7 @@ export function applyReconciliation<T extends { description: string; amount: num
 // ---------------------------------------------------------------------------
 
 export const CROSS_ACCOUNT_TRANSFER_BADGE = "Transferência entre contas próprias";
-export const CROSS_ACCOUNT_TRANSFER_NOTE = "Transferência entre contas próprias (neutra)";
+export { CROSS_ACCOUNT_TRANSFER_NOTE } from "@/lib/reconciliation-display";
 export const CROSS_ACCOUNT_TRANSFER_WINDOW_DAYS = 1;
 
 export type CrossAccountTransferCandidate = {
@@ -304,6 +304,8 @@ export type CrossAccountTransferCandidate = {
   paymentMethod?: string | null;
   accountId?: string | null;
   transferGroupId?: string | null;
+  /** Override manual do usuário: nunca é convertido automaticamente. */
+  manualTypeOverride?: boolean | null;
 };
 
 export type CrossAccountTransferPair = {
@@ -331,12 +333,20 @@ function dayEpoch(occurredAt: string): number | null {
  * saída EXPENSE (PIX/TED_DOC) na conta A ↔ entrada INCOME (PIX/TED_DOC) na
  * conta B ≠ A, mesmo valor exato (tolerância R$ 0,00) e data a até ±1 dia.
  * Só converte quando cada ponta possui exatamente um candidato correspondente.
+ *
+ * Regras de segurança contra falsos positivos:
+ * - ambas as pontas precisam de `accountId` não vazio e **diferente** (o par
+ *   nunca casa duas transações da mesma conta/extrato);
+ * - lançamentos com `manualTypeOverride` são ignorados;
+ * - `transferGroupId` existente e ambiguidades (mais de um candidato) também
+ *   impedem a conversão.
  */
 export function findCrossAccountTransferPairs(
   transactions: CrossAccountTransferCandidate[],
 ): CrossAccountTransferPair[] {
   const eligible = transactions.filter((tx) => {
-    if (!tx.accountId) return false;
+    if (typeof tx.accountId !== "string" || tx.accountId.trim().length === 0) return false;
+    if (tx.manualTypeOverride) return false;
     if (tx.transferGroupId) return false;
     if (tx.type !== "EXPENSE" && tx.type !== "INCOME") return false;
     const method = normalizePaymentMethod(tx.paymentMethod);

@@ -227,6 +227,9 @@ model Transaction {
   transferGroupId    String?
   city               String?
   cleanFingerprint   String? // SHA-256 de data+valor+descrição limpa (dedupe)
+  /// Override manual do usuário para `type`: bloqueia reversões silenciosas
+  /// por reconciliações automáticas e pela substituição assistida do diff.
+  manualTypeOverride Boolean             @default(false)
   notesEncrypted     String? // AES-256-GCM
   createdAt          DateTime            @default(now())
   updatedAt          DateTime            @updatedAt

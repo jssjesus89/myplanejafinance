@@ -8,6 +8,7 @@ import {
   ArrowUpRight,
   Briefcase,
   Check,
+  Link2,
   Loader2,
   Pencil,
   Plus,
@@ -35,6 +36,8 @@ import {
 import {
   canReconcileAsCardPayment,
   reconciliationBadge,
+  transactionTypeLinkKinds,
+  type TransactionTypeLinkKind,
 } from "@/lib/reconciliation-display";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
@@ -50,6 +53,12 @@ import {
   needsPocketReversal,
   predictScopeUpdate,
 } from "@/lib/finance/scope";
+import {
+  findFallbackCategory,
+  isCategoryKindCompatible,
+  isTypeFlowChange,
+} from "@/lib/finance/type-change";
+import type { MessageKey } from "@/lib/i18n";
 import { PAYMENT_METHODS } from "@/lib/finance/payment-method";
 import type {
   Category,
@@ -129,6 +138,43 @@ type ReverseDialogState =
   | { kind: "bulk"; ids: string[]; scope: TransactionScope; total: number; count: number }
   | { kind: "edit"; payload: Record<string, unknown>; total: number };
 
+type UnlinkConfirmState = {
+  payload: Record<string, unknown>;
+  kinds: TransactionTypeLinkKind[];
+  hasOppositeLeg: boolean;
+};
+
+type TypeChangeNotice = {
+  typeLabel: string;
+  categoryName: string | null;
+  unlinked: boolean;
+};
+
+const TRANSACTION_ERROR_KEYS: Record<string, MessageKey> = {
+  CONFIRM_REVERSE_POCKET_REQUIRED: "transactions.errors.confirmReversePocket",
+  CONFIRM_UNLINK_REQUIRED: "transactions.errors.confirmUnlink",
+  CATEGORY_KIND_MISMATCH: "transactions.errors.categoryKindMismatch",
+  INVALID_CATEGORY: "transactions.errors.invalidCategory",
+  NOT_FOUND: "transactions.errors.notFound",
+  VALIDATION_ERROR: "transactions.errors.validation",
+};
+
+function transactionErrorText(
+  err: unknown,
+  t: (key: MessageKey) => string,
+  fallbackKey: MessageKey,
+): string {
+  if (err instanceof ApiError) {
+    const key = err.code ? TRANSACTION_ERROR_KEYS[err.code] : undefined;
+    if (key) return t(key);
+    if (err.status === 400 || err.status === 409 || err.status === 422) {
+      return t("transactions.errors.validation");
+    }
+    return err.message || t(fallbackKey);
+  }
+  return t("transactions.errors.network");
+}
+
 const sameMerchantIdsFor = (tx: Transaction, list: Transaction[]): string[] => {
   if (tx.type === "TRANSFER") return [];
   const merchantKey = normalizeMerchantKey(tx.merchant || tx.description);
@@ -190,6 +236,12 @@ export function TransactionsManager({
   const [scopeActionError, setScopeActionError] = React.useState<string | null>(null);
   const [reverseDialog, setReverseDialog] = React.useState<ReverseDialogState | null>(null);
   const [reverseBusy, setReverseBusy] = React.useState(false);
+  const [unlinkDialog, setUnlinkDialog] = React.useState<UnlinkConfirmState | null>(null);
+  const [typeNotice, setTypeNotice] = React.useState<{
+    type: TransactionType;
+    categoryName: string;
+  } | null>(null);
+  const [typeChangeNotice, setTypeChangeNotice] = React.useState<TypeChangeNotice | null>(null);
   const quickEdit = useCategoryQuickEdit({ transactions });
 
   React.useEffect(() => {
@@ -643,15 +695,31 @@ export function TransactionsManager({
     setForm(emptyForm());
     setError(null);
     setReverseDialog(null);
+    setUnlinkDialog(null);
+    setTypeNotice(null);
+    setTypeChangeNotice(null);
     setScopeActionError(null);
     setDialogOpen(true);
   };
 
   const openEdit = (tx: Transaction) => {
     setEditing(tx);
-    setForm(toForm(tx, locale));
+    const nextForm = toForm(tx, locale);
+    // Normaliza categoria legada incompatível com o tipo para a fallback.
+    const currentCategory = categories.find((item) => item.id === nextForm.categoryId) ?? null;
+    if (
+      currentCategory &&
+      nextForm.type !== "TRANSFER" &&
+      !isCategoryKindCompatible(nextForm.type, currentCategory.kind)
+    ) {
+      nextForm.categoryId = findFallbackCategory(categories, nextForm.type)?.id ?? "";
+    }
+    setForm(nextForm);
     setError(null);
     setReverseDialog(null);
+    setUnlinkDialog(null);
+    setTypeNotice(null);
+    setTypeChangeNotice(null);
     setScopeActionError(null);
     setDialogOpen(true);
   };
@@ -662,16 +730,33 @@ export function TransactionsManager({
       setError(null);
       try {
         if (editing) {
-          const data = await patchJson<{ transaction: Transaction }>(
-            `/api/transactions/${editing.id}`,
-            {
-              ...payload,
-              ...(confirmReversePocket ? { confirmReversePocket: true } : {}),
-            },
-          );
+          const data = await patchJson<{
+            transaction: Transaction;
+            categoryAutoMapped?: boolean;
+            typeChanged?: boolean;
+            unlinkedKinds?: string[];
+          }>(`/api/transactions/${editing.id}`, {
+            ...payload,
+            ...(confirmReversePocket ? { confirmReversePocket: true } : {}),
+          });
           setTransactions((list) =>
             list.map((item) => (item.id === editing.id ? data.transaction : item)),
           );
+          if (data.typeChanged) {
+            const appliedCategoryName =
+              data.categoryAutoMapped && data.transaction.category
+                ? categoryName(data.transaction.category)
+                : typeNotice && typeNotice.type === data.transaction.type
+                  ? typeNotice.categoryName
+                  : null;
+            setTypeChangeNotice({
+              typeLabel: t(`transactionType.${data.transaction.type}` as MessageKey),
+              categoryName: appliedCategoryName,
+              unlinked: Array.isArray(data.unlinkedKinds) && data.unlinkedKinds.length > 0,
+            });
+          } else {
+            setTypeChangeNotice(null);
+          }
         } else {
           const data = await postJson<{ transaction: Transaction }>(
             "/api/transactions",
@@ -681,18 +766,37 @@ export function TransactionsManager({
         }
         setDialogOpen(false);
         setReverseDialog(null);
+        setUnlinkDialog(null);
         setScopeActionError(null);
         router.refresh();
         return true;
       } catch (err) {
-        setError(err instanceof ApiError ? err.message : t("transactions.saveError"));
+        setError(transactionErrorText(err, t, "transactions.saveError"));
         return false;
       } finally {
         setSaving(false);
       }
     },
-    [editing, router, t],
+    [categoryName, editing, router, t, typeNotice],
   );
+
+  const finalizeSubmit = async (payload: Record<string, unknown>) => {
+    const scope: TransactionScope = form.type === "TRANSFER" ? "PERSONAL" : form.scope;
+    // Edição que tira uma despesa PROFISSIONAL já recebida do escopo
+    // profissional (ou muda o tipo) exige confirmação explícita do cofre.
+    if (
+      editing &&
+      needsPocketReversal(editing, {
+        type: form.type,
+        scope,
+        isReimbursable: Boolean(payload.isReimbursable),
+      })
+    ) {
+      setReverseDialog({ kind: "edit", payload, total: editing.amount });
+      return;
+    }
+    await saveTransaction(payload, false);
+  };
 
   const submit = async (event: React.FormEvent) => {
     event.preventDefault();
@@ -725,21 +829,62 @@ export function TransactionsManager({
       notes: form.notes.trim() || null,
     };
 
-    // Edição que tira uma despesa PROFISSIONAL já recebida do escopo
-    // profissional exige confirmação explícita do estorno do cofre.
-    if (
-      editing &&
-      needsPocketReversal(editing, {
-        type: form.type,
-        scope,
-        isReimbursable: Boolean(payload.isReimbursable),
-      })
-    ) {
-      setReverseDialog({ kind: "edit", payload, total: editing.amount });
+    // Alterar o tipo de lançamento vinculado a conciliação exige confirmação
+    // explícita de desvinculação (modal próprio) antes do envio.
+    const editingLinkKinds = editing ? transactionTypeLinkKinds(editing) : [];
+    const editingTypeChanged = Boolean(editing && form.type !== editing.type);
+    const needsUnlinkConfirm = editingTypeChanged && editingLinkKinds.length > 0;
+    if (needsUnlinkConfirm && payload.confirmUnlink !== true) {
+      setUnlinkDialog({
+        payload,
+        kinds: editingLinkKinds,
+        hasOppositeLeg: Boolean(editing?.transferGroupId),
+      });
       return;
     }
 
-    await saveTransaction(payload, false);
+    await finalizeSubmit(payload);
+  };
+
+  const confirmUnlinkAndSubmit = async () => {
+    if (!unlinkDialog) return;
+    const payload = { ...unlinkDialog.payload, confirmUnlink: true };
+    setUnlinkDialog(null);
+    await finalizeSubmit(payload);
+  };
+
+  const handleFormTypeSelect = (nextType: TransactionType) => {
+    setError(null);
+    setUnlinkDialog(null);
+    const flowChanged = isTypeFlowChange(form.type, nextType);
+    const current = categories.find((category) => category.id === form.categoryId) ?? null;
+    const compatible = current ? isCategoryKindCompatible(nextType, current.kind) : false;
+    let nextCategoryId = form.categoryId;
+    let appliedFallbackName: string | null = null;
+    if (nextType === "TRANSFER") {
+      if (current && current.kind === "INCOME") nextCategoryId = "";
+    } else if (flowChanged) {
+      // Troca de fluxo: sempre pré-seleciona a categoria fallback do novo tipo
+      // (Outras Receitas para Entrada; Outros para Saída/Estorno) com aviso.
+      const fallback = findFallbackCategory(categories, nextType);
+      if (fallback) {
+        nextCategoryId = fallback.id;
+        appliedFallbackName = categoryName(fallback);
+      } else {
+        nextCategoryId = "";
+      }
+    } else if (!compatible) {
+      nextCategoryId = "";
+    }
+    setForm((state) => ({
+      ...state,
+      type: nextType,
+      scope: nextType === "TRANSFER" ? "PERSONAL" : state.scope,
+      categoryId: nextCategoryId,
+    }));
+    setTypeNotice(
+      appliedFallbackName ? { type: nextType, categoryName: appliedFallbackName } : null,
+    );
   };
 
   const executeReverseConfirm = async () => {
@@ -843,6 +988,16 @@ export function TransactionsManager({
     [categories],
   );
 
+  const editingLinkKinds = React.useMemo(
+    () => (editing ? transactionTypeLinkKinds(editing) : []),
+    [editing],
+  );
+  const editingTypeChanged = Boolean(editing && form.type !== editing.type);
+  const needsUnlinkConfirm = editingTypeChanged && editingLinkKinds.length > 0;
+  const linkContextText = editingLinkKinds
+    .map((kind) => t(`transactions.link.${kind}` as MessageKey))
+    .join(" ");
+
   return (
     <div className="space-y-5">
       <div className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
@@ -887,6 +1042,31 @@ export function TransactionsManager({
       {reconcileError ? (
         <Alert variant="destructive" data-testid="reconcile-error">
           {reconcileError}
+        </Alert>
+      ) : null}
+      {typeChangeNotice ? (
+        <Alert variant="success" data-testid="type-change-notice">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span>
+              {t("transactions.typeChange.saved", { type: typeChangeNotice.typeLabel })}
+              {typeChangeNotice.categoryName
+                ? ` ${t("transactions.typeChange.categoryApplied", {
+                    category: typeChangeNotice.categoryName,
+                  })}`
+                : ""}
+              {typeChangeNotice.unlinked
+                ? ` ${t("transactions.typeChange.unlinked")}`
+                : ""}
+            </span>
+            <button
+              type="button"
+              onClick={() => setTypeChangeNotice(null)}
+              className="text-[11px] font-medium underline"
+              aria-label={t("common.closeAria")}
+            >
+              {t("common.closeAria")}
+            </button>
+          </div>
         </Alert>
       ) : null}
 
@@ -1058,6 +1238,8 @@ export function TransactionsManager({
                 return (
                 <tr
                   key={tx.id}
+                  data-testid={`tx-row-${tx.id}`}
+                  data-type={tx.type}
                   className={cn(
                     "border-b border-border/60 transition hover:bg-muted/30 last:border-0",
                     selectedIds.has(tx.id) && "bg-primary/5",
@@ -1080,6 +1262,15 @@ export function TransactionsManager({
                       {tx.merchant ?? "—"} · {tx.source} ·{" "}
                       {t(`transactionType.${tx.type}` as Parameters<typeof t>[0])}
                     </p>
+                    {tx.manualTypeOverride ? (
+                      <Badge
+                        variant="outline"
+                        className="mt-1 text-[9px] font-medium"
+                        data-testid={`tx-manual-type-${tx.id}`}
+                      >
+                        {t("transactions.manualTypeBadge")}
+                      </Badge>
+                    ) : null}
                     {reconciliationBadge(tx) ? (
                       <Badge
                         variant="secondary"
@@ -1090,7 +1281,9 @@ export function TransactionsManager({
                         {t(
                           reconciliationBadge(tx)!.kind === "card"
                             ? "badge.cardReconciled"
-                            : "badge.salaryReconciled",
+                            : reconciliationBadge(tx)!.kind === "cross-account"
+                              ? "badge.crossAccountReconciled"
+                              : "badge.salaryReconciled",
                         )}
                       </Badge>
                     ) : null}
@@ -1114,6 +1307,7 @@ export function TransactionsManager({
                       value={tx.amount}
                       transactionType={tx.type}
                       className="justify-end text-xs"
+                      testId={`tx-amount-${tx.id}`}
                     />
                   </td>
                   <td className="whitespace-nowrap px-4 py-3">
@@ -1201,6 +1395,7 @@ export function TransactionsManager({
                         onClick={() => openEdit(tx)}
                         className="rounded p-1.5 text-muted-foreground transition hover:bg-accent hover:text-foreground"
                         aria-label={t("transactions.edit")}
+                        data-testid={`tx-edit-${tx.id}`}
                       >
                         <Pencil className="size-3.5" />
                       </button>
@@ -1478,6 +1673,8 @@ export function TransactionsManager({
           setDialogOpen(open);
           if (!open) {
             setReverseDialog(null);
+            setUnlinkDialog(null);
+            setTypeNotice(null);
             setScopeActionError(null);
           }
         }}
@@ -1485,41 +1682,73 @@ export function TransactionsManager({
         description={t("transactions.dialogDesc")}
       >
         {error ? (
-          <div className="mb-4 rounded-lg border border-red-500/30 bg-red-500/8 p-3 text-xs text-red-700 dark:text-red-300">
+          <div
+            className="mb-4 rounded-lg border border-red-500/30 bg-red-500/8 p-3 text-xs text-red-700 dark:text-red-300"
+            data-testid="tx-form-error"
+            role="alert"
+          >
             {error}
           </div>
         ) : null}
 
         <form onSubmit={submit} className="space-y-4">
+          {editing?.manualTypeOverride ? (
+            <div className="flex justify-end">
+              <Badge
+                variant="outline"
+                className="text-[9px] font-medium"
+                data-testid="tx-manual-type-badge"
+              >
+                {t("transactions.manualTypeBadge")}
+              </Badge>
+            </div>
+          ) : null}
+
+          {editing && editingLinkKinds.length > 0 ? (
+            <div
+              className="rounded-xl border border-blue-500/30 bg-blue-500/5 p-3 text-[11px]"
+              data-testid="tx-linked-notice"
+              data-link-kinds={editingLinkKinds.join(",")}
+            >
+              <p className="flex items-center gap-1.5 font-semibold text-blue-800 dark:text-blue-200">
+                <Link2 className="size-3.5" /> {t("transactions.link.title")}
+              </p>
+              <p className="mt-1 text-muted-foreground">{linkContextText}</p>
+              {needsUnlinkConfirm ? (
+                <p
+                  className="mt-1 font-medium text-amber-700 dark:text-amber-300"
+                  data-testid="tx-unlink-warning"
+                >
+                  {t("transactions.link.changeHint")}
+                </p>
+              ) : null}
+            </div>
+          ) : null}
+
           <div className="grid gap-4 sm:grid-cols-2">
             <div className="space-y-2">
               <Label htmlFor="tx-type">{t("transactions.field.type")}</Label>
               <Select
                 id="tx-type"
+                data-testid="tx-type"
                 value={form.type}
-                onChange={(event) => {
-                  const nextType = event.target.value as TransactionType;
-                  setForm((state) => {
-                    const current = categories.find((category) => category.id === state.categoryId);
-                    const stillCompatible = current
-                      ? nextType === "INCOME"
-                        ? current.kind === "INCOME"
-                        : current.kind !== "INCOME"
-                      : true;
-                    return {
-                      ...state,
-                      type: nextType,
-                      scope: nextType === "TRANSFER" ? "PERSONAL" : state.scope,
-                      categoryId: stillCompatible ? state.categoryId : "",
-                    };
-                  });
-                }}
+                onChange={(event) => handleFormTypeSelect(event.target.value as TransactionType)}
               >
                 <option value="EXPENSE">{t("transactions.field.expense")}</option>
                 <option value="INCOME">{t("transactions.field.income")}</option>
                 <option value="REFUND">{t("transactions.field.refund")}</option>
                 <option value="TRANSFER">{t("transactions.field.transfer")}</option>
               </Select>
+              {typeNotice ? (
+                <p
+                  className="text-[10px] font-medium text-emerald-700 dark:text-emerald-300"
+                  data-testid="tx-type-category-notice"
+                >
+                  {t("transactions.typeChange.categoryApplied", {
+                    category: typeNotice.categoryName,
+                  })}
+                </p>
+              ) : null}
             </div>
             <div className="space-y-2">
               <Label htmlFor="tx-date">{t("transactions.field.date")}</Label>
@@ -1589,7 +1818,10 @@ export function TransactionsManager({
               id="tx-category"
               data-testid="tx-category-select"
               value={form.categoryId}
-              onChange={(event) => setForm((state) => ({ ...state, categoryId: event.target.value }))}
+              onChange={(event) => {
+                setTypeNotice(null);
+                setForm((state) => ({ ...state, categoryId: event.target.value }));
+              }}
             >
               <option value="">{t("transactions.field.categoryNone")}</option>
               {compatibleFormCategories.map((category) => (
@@ -1689,9 +1921,10 @@ export function TransactionsManager({
                   <button
                     type="button"
                     className="rounded-full border border-indigo-300 px-2 py-0.5 text-[10px] font-semibold hover:bg-indigo-50 dark:border-indigo-800 dark:hover:bg-indigo-950/60"
-                    onClick={() =>
-                      setForm((state) => ({ ...state, categoryId: corporateCategory.id }))
-                    }
+                    onClick={() => {
+                      setTypeNotice(null);
+                      setForm((state) => ({ ...state, categoryId: corporateCategory.id }));
+                    }}
                     data-testid="tx-use-corporate-category"
                   >
                     {t("scope.hint.useCorporateCategory")}
@@ -1795,6 +2028,8 @@ export function TransactionsManager({
               onClick={() => {
                 setDialogOpen(false);
                 setReverseDialog(null);
+                setUnlinkDialog(null);
+                setTypeNotice(null);
                 setScopeActionError(null);
               }}
             >
@@ -1803,12 +2038,64 @@ export function TransactionsManager({
             <Button
               type="submit"
               disabled={saving || reverseDialog?.kind === "edit"}
+              data-testid="tx-submit"
             >
               {saving ? <Loader2 className="size-4 animate-spin" /> : null}
-              {editing ? t("transactions.save") : t("transactions.create")}
+              {editing
+                ? needsUnlinkConfirm
+                  ? t("transactions.unlinkAndChange")
+                  : t("transactions.save")
+                : t("transactions.create")}
             </Button>
           </div>
         </form>
+      </Dialog>
+
+      <Dialog
+        open={Boolean(unlinkDialog)}
+        onOpenChange={(open) => {
+          if (!open) setUnlinkDialog(null);
+        }}
+        title={t("transactions.unlinkDialog.title")}
+        description={t("transactions.unlinkDialog.description")}
+      >
+        {unlinkDialog ? (
+          <div className="space-y-3" data-testid="unlink-dialog">
+            <ul className="space-y-1 text-xs text-muted-foreground">
+              {unlinkDialog.kinds.map((kind) => (
+                <li key={kind} className="flex items-start gap-1.5">
+                  <span aria-hidden="true">•</span>
+                  <span>{t(`transactions.link.${kind}` as MessageKey)}</span>
+                </li>
+              ))}
+            </ul>
+            {unlinkDialog.hasOppositeLeg ? (
+              <p
+                className="rounded-lg border border-amber-500/40 bg-amber-500/5 p-2 text-[11px] text-amber-800 dark:text-amber-200"
+                data-testid="unlink-opposite-note"
+              >
+                {t("transactions.unlinkDialog.opposite")}
+              </p>
+            ) : null}
+            <div className="flex justify-end gap-2 pt-1">
+              <Button
+                type="button"
+                variant="ghost"
+                onClick={() => setUnlinkDialog(null)}
+                data-testid="unlink-cancel"
+              >
+                {t("transactions.cancel")}
+              </Button>
+              <Button
+                type="button"
+                onClick={() => void confirmUnlinkAndSubmit()}
+                data-testid="unlink-confirm"
+              >
+                {t("transactions.unlinkAndChange")}
+              </Button>
+            </div>
+          </div>
+        ) : null}
       </Dialog>
 
       <NewCategoryDialog
@@ -1818,6 +2105,7 @@ export function TransactionsManager({
         onCreated={(category) => {
           setCategories((list) => [...list.filter((item) => item.id !== category.id), category]);
           setForm((state) => ({ ...state, categoryId: category.id }));
+          setTypeNotice(null);
           router.refresh();
         }}
       />

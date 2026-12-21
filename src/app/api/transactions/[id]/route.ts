@@ -1,7 +1,14 @@
 import { apiError, clientIpHash, guardRequest, json, readJson, requireApiUser } from "@/lib/api";
 import { normalizeMerchantKey } from "@/lib/categorizer";
+import {
+  categoryKindForTransactionType,
+  findFallbackCategory,
+  isCategoryKindCompatible,
+  isTypeFlowChange,
+} from "@/lib/finance/type-change";
 import { needsPocketReversal } from "@/lib/finance/scope";
 import { rebuildMonthlySnapshots } from "@/lib/monthly-snapshots";
+import { transactionTypeLinkKinds } from "@/lib/reconciliation-display";
 import {
   addAuditLog,
   deleteTransactionWithPocket,
@@ -9,6 +16,7 @@ import {
   getCategories,
   getRefundPocket,
   getTransactionById,
+  getTransactionUnlinkContext,
   updateTransactionAtomic,
   upsertMerchantRule,
 } from "@/lib/repository";
@@ -18,6 +26,7 @@ import {
   firstError,
   transactionUpdateSchema,
 } from "@/lib/validators";
+import type { TransactionType } from "@/lib/types";
 
 export const dynamic = "force-dynamic";
 
@@ -39,26 +48,91 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
     memorizeRule,
     memorizeScopeRule,
     confirmReversePocket,
+    confirmUnlink,
     ...updates
   } = parsed.data;
-  const categories =
-    updates.categoryId || memorizeRule || memorizeScopeRule
-      ? await getCategories(auth.user.id)
-      : [];
-
-  if (updates.categoryId) {
-    if (!categories.some((c) => c.id === updates.categoryId)) {
-      return apiError("Categoria inválida.", 422, "INVALID_CATEGORY");
-    }
-  }
 
   const existingTx = await getTransactionById(auth.user.id, id);
   if (!existingTx) {
     return apiError("Lançamento não encontrado.", 404, "NOT_FOUND");
   }
 
-  // Estorno atômico do cofre: sair de Profissional RECEIVED exige confirmação
-  // explícita no payload (`confirmReversePocket: true`).
+  const nextType = (updates.type ?? existingTx.type) as TransactionType;
+  const typeChanged = updates.type !== undefined && updates.type !== existingTx.type;
+  const needsCategories = Boolean(
+    updates.categoryId !== undefined ||
+      updates.type !== undefined ||
+      memorizeRule ||
+      memorizeScopeRule,
+  );
+  const categories = needsCategories ? await getCategories(auth.user.id) : [];
+
+  // -------------------------------------------------------------------------
+  // Isolamento contábil Transaction.type × Category.kind com remapeamento
+  // automático para a categoria fallback quando o tipo muda de fluxo.
+  // -------------------------------------------------------------------------
+  let resolvedCategoryId: string | null | undefined = updates.categoryId;
+  let categoryAutoMapped = false;
+
+  if (typeof updates.categoryId === "string") {
+    const category = categories.find((item) => item.id === updates.categoryId);
+    if (!category) {
+      return apiError("Categoria inválida.", 422, "INVALID_CATEGORY");
+    }
+    if (!isCategoryKindCompatible(nextType, category.kind)) {
+      const expectedKind = categoryKindForTransactionType(nextType);
+      return apiError(
+        nextType === "INCOME"
+          ? "A categoria selecionada é de saída/despesa e não é compatível com uma entrada (receita)."
+          : "A categoria selecionada é de entrada/receita e não é compatível com uma saída/estorno.",
+        422,
+        "CATEGORY_KIND_MISMATCH",
+        { expectedKind, categoryKind: category.kind, type: nextType },
+      );
+    }
+  } else if (nextType !== "TRANSFER") {
+    const flowChanged = isTypeFlowChange(existingTx.type, nextType);
+    const currentCategory = existingTx.categoryId
+      ? categories.find((item) => item.id === existingTx.categoryId) ?? null
+      : null;
+    const currentCompatible = Boolean(
+      currentCategory && isCategoryKindCompatible(nextType, currentCategory.kind),
+    );
+    if (updates.categoryId === null) {
+      if (typeChanged && flowChanged) {
+        // Trocou de fluxo sem informar categoria compatível: aplica fallback.
+        const fallback = findFallbackCategory(categories, nextType);
+        resolvedCategoryId = fallback?.id ?? null;
+        categoryAutoMapped = Boolean(fallback);
+      }
+      // Sem troca de fluxo: null explícito limpa a categoria (comportamento legado).
+    } else if (flowChanged && !currentCompatible) {
+      const fallback = findFallbackCategory(categories, nextType);
+      resolvedCategoryId = fallback?.id ?? null;
+      categoryAutoMapped = Boolean(fallback);
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // Desvinculação de conciliação ao alterar o tipo de lançamento vinculado.
+  // -------------------------------------------------------------------------
+  const linkKindsBefore = transactionTypeLinkKinds(existingTx);
+  const requiresUnlink = typeChanged && linkKindsBefore.length > 0;
+  let unlinkContext: Awaited<ReturnType<typeof getTransactionUnlinkContext>> | null = null;
+  if (requiresUnlink) {
+    unlinkContext = await getTransactionUnlinkContext(auth.user.id, existingTx);
+    if (confirmUnlink !== true) {
+      return apiError(
+        "Este lançamento está vinculado a uma conciliação automática. Confirme a desvinculação para alterar o tipo.",
+        409,
+        "CONFIRM_UNLINK_REQUIRED",
+        { unlinkContext },
+      );
+    }
+  }
+
+  // Estorno atômico do cofre: sair de Profissional RECEIVED (inclusive por
+  // mudança de tipo) exige confirmação explícita no payload.
   const reversalNeeded = needsPocketReversal(existingTx, {
     type: updates.type,
     scope: updates.scope,
@@ -66,7 +140,7 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
   });
   if (reversalNeeded && confirmReversePocket !== true) {
     return apiError(
-      "Confirme a reversão do valor no cofre de reembolsos antes de alterar o escopo.",
+      "Confirme a reversão do valor no cofre de reembolsos antes de alterar o escopo ou o tipo.",
       409,
       "CONFIRM_REVERSE_POCKET_REQUIRED",
     );
@@ -80,18 +154,44 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
     if (match) matchedStatementId = match.statementId;
   }
 
-  const outcome = await updateTransactionAtomic(
-    auth.user.id,
-    id,
-    {
-      ...updates,
-      ...(matchedStatementId ? { statementId: matchedStatementId } : {}),
-      ...(updates.type === "TRANSFER"
-        ? { isReimbursable: false, reimbursementStatus: "NONE" as const }
-        : {}),
-    },
-    { reversePocket: confirmReversePocket === true },
-  );
+  let outcome: Awaited<ReturnType<typeof updateTransactionAtomic>>;
+  try {
+    outcome = await updateTransactionAtomic(
+      auth.user.id,
+      id,
+      {
+        ...updates,
+        ...(resolvedCategoryId !== undefined ? { categoryId: resolvedCategoryId } : {}),
+        ...(matchedStatementId ? { statementId: matchedStatementId } : {}),
+        ...(updates.type === "TRANSFER"
+          ? { isReimbursable: false, reimbursementStatus: "NONE" as const }
+          : {}),
+      },
+      {
+        reversePocket: confirmReversePocket === true,
+        setManualTypeOverride: typeChanged,
+        unlink: requiresUnlink && confirmUnlink === true ? {} : null,
+      },
+    );
+  } catch (error) {
+    const code = (error as Error)?.message;
+    if (code === "CONFIRM_REVERSE_POCKET_REQUIRED") {
+      return apiError(
+        "Confirme a reversão do valor no cofre de reembolsos antes de alterar o escopo ou o tipo.",
+        409,
+        "CONFIRM_REVERSE_POCKET_REQUIRED",
+      );
+    }
+    if (code === "CONFIRM_UNLINK_REQUIRED" && unlinkContext) {
+      return apiError(
+        "Este lançamento está vinculado a uma conciliação automática. Confirme a desvinculação para alterar o tipo.",
+        409,
+        "CONFIRM_UNLINK_REQUIRED",
+        { unlinkContext },
+      );
+    }
+    throw error;
+  }
   const transaction = outcome.transaction;
 
   let ruleSaved = false;
@@ -122,6 +222,10 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
   }
 
   const pocketBalance = outcome.pocketBalance ?? (await getRefundPocket(auth.user.id));
+  const appliedCategoryId =
+    transaction?.categoryId ?? (resolvedCategoryId !== undefined ? resolvedCategoryId : null);
+  const appliedCategory = transaction?.category ?? null;
+  const unlinkedKinds = requiresUnlink && confirmUnlink === true ? linkKindsBefore : [];
 
   await addAuditLog({
     userId: auth.user.id,
@@ -129,7 +233,8 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
     ipHash: clientIpHash(request),
     metadata: {
       id,
-      categoryId: updates.categoryId ?? null,
+      categoryId: appliedCategoryId,
+      categoryAutoMapped,
       scope: transaction?.scope ?? null,
       isReimbursable: transaction?.isReimbursable ?? null,
       reimbursementStatus: transaction?.reimbursementStatus ?? null,
@@ -137,6 +242,11 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
       memorizeScopeRule: Boolean(memorizeScopeRule),
       ruleSaved,
       type: updates.type ?? null,
+      appliedType: transaction?.type ?? null,
+      typeChanged,
+      manualTypeOverride: Boolean(transaction?.manualTypeOverride),
+      unlinkedKinds,
+      unlinkedOppositeTransactionId: outcome.unlinkedOppositeId ?? null,
       pocketReversed: outcome.pocketReversed,
       reversedPocketAmount: outcome.reversedAmount,
       pocketCredited: outcome.pocketCredited,
@@ -149,6 +259,13 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
   return json({
     ok: true,
     transaction,
+    appliedCategory,
+    appliedCategoryId,
+    categoryAutoMapped,
+    typeChanged,
+    manualTypeOverride: Boolean(transaction?.manualTypeOverride),
+    unlinkedKinds,
+    unlinkedOppositeTransactionId: outcome.unlinkedOppositeId ?? null,
     ruleSaved,
     pocketReversed: outcome.pocketReversed,
     pocketCredited: outcome.pocketCredited,

@@ -413,6 +413,15 @@ export function ImportDiffReviewPanel({
                             {t("import.diff.badge.manual")}
                           </Badge>
                         ) : null}
+                        {item.preservesManualType ? (
+                          <Badge
+                            variant="outline"
+                            className="text-[10px]"
+                            data-testid={`import-diff-manual-type-${item.rowIndex}`}
+                          >
+                            {t("import.diff.badge.manualType")}
+                          </Badge>
+                        ) : null}
                         {item.affectsReconciliation ? (
                           <Badge
                             variant="outline"

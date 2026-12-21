@@ -11,7 +11,44 @@ export const CARD_RECONCILED_BADGE =
 export const SALARY_RECONCILED_BADGE =
   "Adiantamento / Salário conciliado (Transferência — neutro)";
 export const SALARY_RECONCILED_NOTE = "Adiantamento / Salário conciliado (Transferência neutra)";
+export const CROSS_ACCOUNT_TRANSFER_NOTE = "Transferência entre contas próprias (neutra)";
 export const CROSS_ACCOUNT_RECONCILED_BADGE = "Transferência entre contas próprias";
+
+export type TransactionTypeLinkKind = "cross-account" | "card" | "salary";
+
+/**
+ * Vínculos ativos de conciliação de um lançamento. São eles que exigem
+ * confirmação explícita (`confirmUnlink`) antes de alterar o `type`.
+ */
+export function transactionTypeLinkKinds(
+  transaction: Pick<Transaction, "transferGroupId" | "statementId" | "payslipId"> & {
+    notes?: string | null;
+  },
+): TransactionTypeLinkKind[] {
+  const kinds: TransactionTypeLinkKind[] = [];
+  if (transaction.transferGroupId) kinds.push("cross-account");
+  if (transaction.statementId) kinds.push("card");
+  if (transaction.payslipId || (transaction.notes ?? "").includes(SALARY_RECONCILED_NOTE)) {
+    kinds.push("salary");
+  }
+  return kinds;
+}
+
+export function hasActiveTypeLinks(
+  transaction: Pick<Transaction, "transferGroupId" | "statementId" | "payslipId"> & {
+    notes?: string | null;
+  },
+): boolean {
+  return transactionTypeLinkKinds(transaction).length > 0;
+}
+
+/** `true` quando o texto é uma anotação automática de conciliação (não PII). */
+export function isAutomatedReconciliationNote(text: string | null | undefined): boolean {
+  if (!text) return false;
+  return (
+    text.includes(SALARY_RECONCILED_NOTE) || text.includes(CROSS_ACCOUNT_TRANSFER_NOTE)
+  );
+}
 
 const SALARY_TRANSFER_HINTS =
   /\b(salario|remuneracao|folha|adiantamento|decimo|13|ferias|vencimento)\b|ted recebida|pix recebido|cnpj removido|pessoa removida/;

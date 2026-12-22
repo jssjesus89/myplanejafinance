@@ -126,6 +126,7 @@ model User {
   creditCardStatements CreditCardStatement[]
   payslips        Payslip[]
   auditLogs       AuditLog[]
+  duplicateDismissals DuplicateDismissal[]
 
   @@index([email])
 }
@@ -238,6 +239,8 @@ model Transaction {
   statement          CreditCardStatement? @relation(fields: [statementId], references: [id], onDelete: SetNull)
   payslip            Payslip?            @relation(fields: [payslipId], references: [id], onDelete: SetNull)
   account            Account?            @relation(fields: [accountId], references: [id], onDelete: SetNull)
+  duplicateDismissalsAsA DuplicateDismissal[] @relation("DuplicateDismissalA")
+  duplicateDismissalsAsB DuplicateDismissal[] @relation("DuplicateDismissalB")
 
   @@index([userId, occurredAt])
   @@index([userId, categoryId])
@@ -508,4 +511,24 @@ model AuditLog {
 
   @@index([userId, createdAt])
   @@index([action])
+}
+
+/// Par de lançamentos marcado pelo usuário como "não é duplicidade" (ou
+/// confirmado manualmente como duplicidade intencional). `txIdA < txIdB`
+/// (ordem alfabética) com unicidade por usuário. Nunca armazena descrições,
+/// valores ou PII; `reason` é um código curto e fechado.
+model DuplicateDismissal {
+  id        String   @id @default(cuid())
+  userId    String
+  txIdA     String
+  txIdB     String
+  reason    String?
+  createdAt DateTime @default(now())
+  user      User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+  txA       Transaction @relation("DuplicateDismissalA", fields: [txIdA], references: [id], onDelete: Cascade)
+  txB       Transaction @relation("DuplicateDismissalB", fields: [txIdB], references: [id], onDelete: Cascade)
+
+  @@unique([userId, txIdA, txIdB])
+  @@index([userId, txIdA])
+  @@index([userId, txIdB])
 }

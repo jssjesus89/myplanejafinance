@@ -1,6 +1,6 @@
 # User Manual — Consultor Financeiro
 
-> Version 1.9 - Updated December 2026
+> Version 1.10 - Updated December 2026
 >
 > This manual is the official product usage source in English. The **User manual** page inside the
 > application (when the interface language is **English (US)**) renders exactly this file. In
@@ -30,6 +30,7 @@
 20. [Language and semantic colors](#20-language-and-semantic-colors)
 21. [Visual Lab and chart privacy](#21-visual-lab-and-chart-privacy)
 22. [Install on mobile (Android & iPhone)](#22-install-on-mobile-android--iphone)
+23. [Transaction duplicates](#23-transaction-duplicates)
 
 ---
 
@@ -383,8 +384,16 @@ bulk actions.
    while Work is a corporate refund/work income (the dialog suggests the **Corporate Refunds**
    `reembolsos` category to link it to pending expenses); Refunds inherit the scope of the purchase.
 6. Amounts are validated as greater than zero. Nothing is shared with banks.
+7. If a transaction with the **same date, same amount and same anonymized account** (or no
+   account/legacy) already exists, the app does **not** save silently: it opens the amber
+   **“Possible duplicate expense”** warning (or “Possible duplicate transaction” for other types)
+   with **Do not launch** (default) and **Launch anyway**. See section 23.
 
 ### 5.2 Editing and deleting
+
+When you change **date, amount, account or type** of a transaction, the app rechecks duplicates and
+may show the same warning before saving (with **“Do not warn again for this pair”**). Edits that keep
+those fields unchanged (for example, category only) do not trigger the warning.
 
 Use the pencil or trash icons on each row. Deleting opens a confirmation modal and cannot be undone.
 If the entry is a **Work expense already marked Received** (credited to the pocket), the modal shows a
@@ -627,6 +636,14 @@ already imported and shows one of three statuses: **New document**, **Identical 
 imported on [date]** or **Already imported with differences**. Re-importing an identical document
 never duplicates anything and the submit button stays disabled. See section 6.16 to review differences
 and replace entries safely.
+
+**Additional duplicate protection (v1.10).** Even when the hash/fingerprint does not match (for
+example, a legacy batch without `contentHash`, a slightly different description, or the same statement
+re-imported into a **new account**), the wizard flags suspect rows by **date + amount +
+institution/account** — including duplicates **inside the same file** and legacy transactions **with
+no account**. Those rows appear in the **“Possible duplicate transaction”** banner with **Do not
+launch** as the default action; to import them anyway, choose **Launch anyway** on the row (or use
+**Discard all exact duplicates** to keep the safe default). See section 23.
 
 ### 6.11 Automatic categorization and reimbursement
 
@@ -1429,6 +1446,97 @@ this device** status when the app is already running in standalone mode — with
   `manifest-src 'self'`, `worker-src 'self' blob:` and `img-src 'self' data: blob:`. The Service
   Worker is registered only in production (or with an explicit test flag), without interfering with
   development.
+
+---
+
+## 23. Transaction duplicates
+
+The app detects potentially duplicated transactions by comparing **civil date**, **exact amount in
+cents**, **type** and **anonymized account** (`Conta 01`, `Conta 02`... or `No account`). The account
+is always a neutral label: no bank name, COMPE, ISPB, logo or banking data is used or displayed.
+
+### 23.1 What counts as a duplicate
+
+- **High confidence:** same date, same amount, same type, **same account** and equivalent description.
+- **Medium / No account:** same date and amount with at least one transaction **without an account**
+  (legacy) or, in the same account, a divergent description (truncated text, OCR error etc.). It
+  **always requires your confirmation** — it is never deleted automatically.
+- **Sanitized collision:** generic anonymization placeholders (such as `PIX ENVIADO [PESSOA REMOVIDA]`
+  or `[CNPJ REMOVIDO]`) on the same date, amount and account. The app shows the warning: *“Identical
+  sanitized descriptions may represent different people or recipients — confirm before deleting.”*
+- **Different filled accounts** (`Conta 01` ≠ `Conta 02`) **do not** block manual entries. In the
+  scan and when importing into a new account, identical data across different accounts appears as a
+  medium-confidence suspicion (for example, the same statement imported into two accounts), for human
+  review only.
+- **Installments and cards:** different installments (`01/10` × `02/10`), different statements or
+  reference months are never treated as duplicates; lines from different payslips are not compared.
+- **Inside the same file:** repeated rows in a batch are flagged as intra-file duplicates.
+
+### 23.2 Warning when creating or editing manually
+
+Before saving, the app compares the transaction with existing ones on the same day:
+
+1. The amber **“Possible duplicate expense”** dialog (or **“Possible duplicate transaction”**) shows
+   **Already registered** × **New transaction** side by side, with date, sanitized description,
+   account, category, payment method, scope and amount.
+2. The default action and initial focus are on **Do not launch** — the form stays open so you can fix
+   whatever is needed.
+3. To save anyway, click **Launch anyway**. Optionally check **“Do not warn again for this pair”** to
+   dismiss future warnings between those two transactions.
+4. When editing a transaction, the warning only appears if date, amount, account or type changes.
+
+### 23.3 “Review duplicates” window
+
+There are three ways to open it:
+
+- Through the **“X possible duplicate(s) found”** banner on the **Dashboard** and **Transactions**,
+  button **Review duplicates**.
+- Through the **Scan duplicates** button in **Transactions** and **Settings** (section **Duplicate
+  transactions**).
+- Inside the **Spending breakdown by category** modal, through the **Review duplicates** button.
+
+The window opens as a side Drawer (full screen on mobile) with:
+
+- **Impact summary:** amount possibly duplicated in cents (e.g., “R$ 1,183.26 possibly duplicated
+  across 1 group(s)”) and counts by confidence.
+- **Filters:** **All | High confidence | Medium / No account | Sanitized collision | Ignored** and
+  **Scan again**.
+- **Group cards:** each candidate shows date, sanitized description, **Account** (`Conta 01`,
+  `Conta 02` or `No account`), category, payment method, scope, origin (Imported/Manual + creation
+  date), reconciliation/reimbursement/manual-adjustment badges, amount and the **Recommended to keep**
+  badge. The app recommends keeping, in order: reconciled transaction; received/pending reimbursement;
+  manually edited; with a linked account; oldest/imported.
+- **Selection and actions:** select the radio of the transaction to **keep** (default: recommended)
+  and click **Delete duplicate(s)**; or click **Keep both (not a duplicate)** to move the group to
+  **Ignored**, where **Move back to review** returns it.
+- **Batch action:** **Delete recommended duplicates (high confidence)** only acts on high-confidence
+  groups in the same account. Medium groups, sanitized collisions, different accounts, received
+  reimbursements and reconciled transactions are always skipped by the batch action.
+- **Extra confirmations:** if deletion removes a work expense already received, the app asks you to
+  confirm reversing the amount from the reimbursement pocket (clamped at zero); if it removes a
+  reconciled transaction (card statement, payslip or account transfer), it asks for confirmation and
+  automatically restores the opposite leg. The last transaction in a group is never deleted.
+- **Positive empty state:** “No duplicates found in the analyzed transactions.”
+
+### 23.4 Spending breakdown by category
+
+The **Spending breakdown by category** modal (Dashboard) now includes the anonymized **Account**
+column (`Conta 01`, `Conta 02`... or `No account`). Rows belonging to a suspect group in the period
+get an **amber highlight** and the **Possible duplicate** badge, and a banner at the top of the modal
+shows how many suspect transactions exist with the **Review duplicates** shortcut. When you delete a
+duplicate in the review window, totals, subtotals, category pills, rows and counts in the modal update
+**immediately**, with no page refresh.
+
+### 23.5 Privacy and security
+
+- No sensitive description, bank name, COMPE, ISPB, fingerprint or raw link is sent to the audit
+  trail; events record only codes and aggregated counters.
+- With **Stealth Mode** (`Ctrl/Cmd+Shift+H`) enabled, values, impacts and deltas in the window are
+  masked in the DOM, `title` and `aria-label`.
+- **Deleting a duplicate is permanent** in the app. When in doubt, use **Keep both (not a duplicate)**;
+  you can reverse that decision later under **Ignored → Move back to review**.
+- Operators with server access can check and remove duplicates from the command line with
+  `npm run tx:dedupe` (`--dry-run` by default, read-only), as described in the Technical Documentation.
 
 ---
 

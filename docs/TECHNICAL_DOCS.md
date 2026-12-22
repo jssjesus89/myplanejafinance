@@ -1,6 +1,20 @@
 # Documentação Técnica — Consultor Financeiro
 
-> **Versão:** 1.9 · **Atualizado em:** 22/12/2026 · **Escopo desta revisão (v1.9):** drill-down
+> **Versão:** 1.10 · **Atualizado em:** 22/12/2026 · **Escopo desta revisão (v1.10):** detecção ativa,
+> revisão e eliminação segura de **duplicidades de lançamentos** por data + valor + instituição
+> (`accountId` anonimizado): motor puro em centavos inteiros e data civil UTC
+> (`src/lib/transactions/duplicates.ts`), modelo `DuplicateDismissal` (migração idempotente
+> `20261225000000_duplicate_dismissal`), alerta pré-lançamento em `POST/PATCH /api/transactions`
+> (`409 DUPLICATE_DETECTED` com `allowDuplicate`/`dismissDuplicatePairs`), `preview-diff` e
+> `POST /api/import` com `SKIP_DUPLICATE` por padrão, rotas `POST /api/transactions/duplicates/scan`
+> e `/resolve` (rate limit 20/5 min, resolução atômica com optimistic locking, proteção do
+> `RefundPocket` e desvinculação de conciliação), CLI `npm run tx:dedupe`
+> (`--dry-run`/`--apply`/`--print-sql`), Drawer **Revisar duplicidades** reutilizando
+> `src/components/ui/drawer.tsx`, coluna **Conta** anonimizada + destaque âmbar no modal
+> **Detalhamento de gastos por categoria**, paridade pt-BR/en-US, Modo Discreto e auditoria sem PII
+> (seção 8). Mantém a revisão v1.9 descrita a seguir.
+>
+> **Revisão v1.9 (preservada):** drill-down
 > interativo em **Drawer lateral** nos 8 cards da aba **Conta corrente** do `/dashboard` e no
 > **Demonstrativo Consolidado por Conta (Anonimizado)** — dataset único em centavos
 > (`src/lib/finance/dashboard-drilldown.ts`), Drawer acessível (`src/components/ui/drawer.tsx`),
@@ -355,7 +369,19 @@ scripts/
   snapshot, nunca inventados.
 - **AuditLog** — eventos sensíveis com IP em hash e metadados não sensíveis (nunca descrição,
   estabelecimento, corpo de requisição ou PII). Alimenta `GET /api/account/security-events` e o cartão
-  **Atividade recente de segurança**.
+  **Atividade recente de segurança**. Eventos de duplicidade: `transaction.duplicate_detected`,
+  `transaction.duplicate_override`, `transaction.duplicate_scan`, `transaction.duplicate_resolved`,
+  `transaction.duplicate_dismissed` — sempre apenas códigos e contadores agregados
+  (`groupsFound`, `deletedCount`, `dismissedCount`, `duplicateOverride` etc.).
+- **DuplicateDismissal** — par de lançamentos marcado pelo usuário como **“Manter ambas (não é
+  duplicidade)”** ou confirmado como duplicidade intencional. Campos: `id`, `userId`, `txIdA`,
+  `txIdB` (ordenados alfabeticamente, `txIdA < txIdB`), `reason` curto opcional
+  (`NOT_DUPLICATE`/`USER_CONFIRMED`) e `createdAt`; `@@unique([userId, txIdA, txIdB])`, índices por
+  `(userId, txIdA)` e `(userId, txIdB)` e FKs com `onDelete: Cascade` para `User` e para ambas as
+  pontas em `Transaction` (excluir uma transação, resetar os dados ou excluir a conta limpa os pares
+  automaticamente). Migração idempotente `20261225000000_duplicate_dismissal`; nenhuma descrição,
+  valor ou PII é armazenada. Leituras (varredura/dry-run) usam `to_regclass` como fail-safe caso a
+  migração ainda não tenha sido aplicada em produção, sem erro ruidoso nem indisponibilidade.
 
 ### Importação multi-documentos
 
@@ -1709,6 +1735,169 @@ Modo Discreto continua mascarando valores. `POST /api/transactions/reconcile` ma
 passa `respectManualOverride: false`; a ação rápida “Conciliar como pagamento de fatura” continua
 funcionando via `PATCH { type: "TRANSFER" }`.
 
+### Detecção, revisão e eliminação segura de duplicidades (v1.10)
+
+**Incidente de referência e causa raiz (`DEBITO PRESTACAO HAB`, 18/12/2026).** No modal
+**Detalhamento de gastos por categoria** (competência 12/2026), o lançamento de R$ 1.183,26
+aparecia duas vezes, inflando **Pagamento Casa** para R$ 2.366,52 e o total do período para
+–R$ 3.679,07 em 22 lançamentos (em vez de R$ 1.183,26 e –R$ 2.495,81 em 21 lançamentos). O
+diagnóstico em produção (somente leitura) mostrou que **não** havia duplicidade na mesma conta nem
+duas linhas no mesmo PDF: a mesma linha foi importada em **duas contas anonimizadas distintas** —
+a original na **Conta 01** (lote PDF de 20/12/2026 sem `contentHash`) e uma cópia na **Conta 02**
+(criada em 21/12/2026 e alimentada por um novo lote PDF). Falhas encadeadas: (1) o primeiro lote
+não registrou `contentHash`; (2) `findImportBatchByContentHash` ignora a conta quando
+`targetAccount: NEW`; (3) `buildImportDiffPreview` para `BANK_STATEMENT` comparava apenas
+lançamentos já existentes na conta alvo (vazia na conta nova); (4) não havia verificação de
+duplicidade por data + valor + instituição, intra-lote ou cross-account — as duas linhas entraram
+como `NEW`. A eliminação segura mantém o registro da Conta 01 e exclui a cópia da Conta 02.
+
+**Motor puro (`src/lib/transactions/duplicates.ts`, client + server, sem I/O).** Opera em
+**centavos inteiros** (`moneyToCents`, `centsToAmount`) e **data civil UTC** (`civilDateUTC`,
+`YYYY-MM-DD`), imune a fuso (ex.: `2026-12-18T22:30:00-03:00` = `2026-12-19T01:30Z`). Regras:
+
+- **Instituição = `Transaction.accountId`** (exibido só como `Account.displayAlias` neutro;
+  nenhum nome/COMPE/ISPB/logo é armazenado ou retornado). Mesmo `accountId` não nulo →
+  `EXACT_SAME_ACCOUNT`; um ou ambos `accountId: null` (legado/sem conta) → `LEGACY_OR_UNASSIGNED_ACCOUNT`
+  com confiança máxima `MEDIUM` (nunca `HIGH`, sem auto-exclusão); contas distintas preenchidas
+  (`Conta 01` ≠ `Conta 02`) → **não** geram bloqueio automático. `detectDuplicateGroups({ includeCrossAccountIdentical: true })`
+  (usado por `scan`/CLI e por `preview-diff` quando `targetAccountIsNew`) exibe contas diferentes
+  com descrição normalizada idêntica **não genérica** como `MEDIUM DIFFERENT_ACCOUNT_IDENTICAL`,
+  apenas para revisão humana (nunca em lote automático).
+- **Níveis:** `HIGH` = mesma data + valor em centavos + tipo + mesma conta + descrição normalizada
+  idêntica não genérica; `MEDIUM` = mesma data/valor/tipo com legado/sem conta **ou** mesma conta com
+  descrição normalizada divergente (truncamento/OCR); `LOW_SANITIZED_COLLISION` = mesma conta/data/valor
+  com placeholder genérico de anonimização (`PIX ENVIADO [PESSOA REMOVIDA]`, `PIX RECEBIDO [PESSOA REMOVIDA]`,
+  `[CNPJ REMOVIDO]`, `TRANSFERENCIA`), exibindo obrigatoriamente o aviso *“Descrições sanitizadas
+  idênticas podem representar pessoas ou destinatários diferentes — confirme antes de excluir.”*.
+- **Cartão/parcelas/holerite:** `CREDIT_CARD`/`statementId`/`referenceMonth`/`installmentCurrent`/
+  `installmentTotal` precisam ser compatíveis — parcelas `01/10` × `02/10`, faturas diferentes ou
+  meses de referência distintos nunca colidem; lançamentos de holerites diferentes (`payslipId`) não
+  se comparam. Tipos diferentes nunca colidem (`EXPENSE`, `INCOME`, `TRANSFER`, `REFUND`).
+- **Recomendação determinística (`recommendedKeepId`):** 1) vínculo de conciliação ativo
+  (`statementId`/`payslipId`/`transferGroupId`); 2) reembolso `RECEIVED` e depois `PENDING`;
+  3) `manualTypeOverride`/edição manual (`updatedAt` posterior a `createdAt`); 4) `accountId`
+  preenchido sobre `null`; 5) registro mais antigo (`createdAt` menor) e `source: "IMPORT"` sobre
+  `"MANUAL"`; desempate final por `id` (justificativa `recommendedKeepReason` exibida na UI).
+- **Intra-arquivo:** `detectIntraBatchDuplicates` sinaliza linhas repetidas dentro do próprio lote
+  (`isIntraBatchDuplicate` + `intraBatchDuplicateOfRowIndex`), mantendo a primeira ocorrência.
+- **Dispensas:** o motor aceita `dismissedPairKeys` (`pairKey(a,b)` ordenado) e só reexibe grupos
+  dispensados com `includeDismissed: true`.
+
+**Persistência (`DuplicateDismissal`).** Migração idempotente
+`prisma/migrations/20261225000000_duplicate_dismissal/migration.sql` (`CREATE TABLE IF NOT EXISTS`,
+índices únicos/parciais e FKs com `ON DELETE CASCADE`). Pares têm `txIdA < txIdB` e unicidade
+`(userId, txIdA, txIdB)`; `reason` é código curto (`NOT_DUPLICATE`/`USER_CONFIRMED`). Limpeza em
+cascata ao excluir transação/usuário e no reset financeiro (`duplicateDismissal.deleteMany`).
+
+**APIs protegidas.** Todas exigem `guardRequest` (CSRF), `requireApiUser`, `Zod .strict()`, escopo
+`where: { userId }` e rate limit distribuído com `Retry-After`.
+- `POST /api/transactions` e `PATCH /api/transactions/[id]` (ver seção 9): checagem pré-gravação
+  contra os lançamentos do usuário no mesmo dia civil UTC (na edição ignora o próprio `id` e só
+  reavalia quando `occurredAt`/`amount`/`accountId`/`type` mudam); sem `allowDuplicate: true`
+  respondem `409 DUPLICATE_DETECTED` com `{ matches, confidence }` (matches com `id`, `occurredAt`,
+  `amount`, descrição sanitizada, `categoryId`, `paymentMethod`, `scope`, `accountAlias`,
+  `isReconciled`, `reimbursementStatus`, `createdAt`, `confidence`, `institutionRule`, `reasons` —
+  sem `accountId`, notas, fingerprint ou vínculos brutos). Com `allowDuplicate: true` gravam e
+  registram `transaction.duplicate_override`; com `dismissDuplicatePairs: true` criam também os
+  `DuplicateDismissal` do novo par (`transaction.duplicate_dismissed`).
+- `POST /api/transactions/duplicates/scan` (20 req/5 min): filtros `includeDismissed`, `month`,
+  `accountId`, `minConfidence`; devolve `groups` + `summary` (`totalGroups`, `highCount`,
+  `mediumCount`, `sanitizedCollisionCount`, `potentialDoubleCountCents`) e `scannedCount`; DTOs sem
+  PII, notas, fingerprint, `accountId` bruto ou `transferGroupId`; descrições re-sanitizadas com
+  remoção de nomes de bancos/COMPE/ISPB; audita `transaction.duplicate_scan` apenas com contadores.
+- `POST /api/transactions/duplicates/resolve` (20 req/5 min, até 50 itens): `KEEP_AND_DELETE_OTHERS`
+  (`keepId` + `deleteItems[{ id, expectedUpdatedAt }]` + `confirmReversePocket?`/`confirmUnlink?`),
+  `DISMISS_GROUP` e `UNDISMISS_GROUP`. Valida que o `keepId` existe, não está em `deleteItems` e
+  que não há ids repetidos (`409 GROUP_INVALID`); optimistic locking por `expectedUpdatedAt`
+  (`409 DUPLICATE_CONFLICT` + `conflictingIds`/`expectedUpdatedAt`); item
+  `EXPENSE`+`PROFESSIONAL`+`RECEIVED` exige `confirmReversePocket: true` (`409
+  CONFIRM_REVERSE_POCKET_REQUIRED` + `pocketImpact`, estorno atômico com lock
+  `SELECT ... FOR UPDATE` e `GREATEST(0, balance - amount)`); item com vínculo de conciliação exige
+  `confirmUnlink: true` (`409 CONFIRM_UNLINK_REQUIRED` + `unlinkImpact`, restauração da ponta oposta
+  do `transferGroupId` como `INCOME`/`EXPENSE` coerente com categoria fallback, limpeza de
+  anotações automáticas). Exclusão e estorno rodam em `prisma.$transaction`; após o commit executa
+  `reconcileCrossAccountTransfers`, `reconcilePayslipBankTransactions`, `rebuildMonthlySnapshots`
+  (sem sobrescrever `Account.balance`) e `revalidateFinancialPaths()`; audita
+  `transaction.duplicate_resolved`/`transaction.duplicate_dismissed` só com agregados.
+- `POST /api/import/preview-diff` e `POST /api/import` (ver seção 9 e 8.7): o preview sinaliza
+  duplicidades por data+valor+instituição mesmo para linhas `NEW` (`isDuplicateSuspect`,
+  `duplicateConfidence`, `duplicateInstitutionRule`, `duplicateReasons`, `duplicateMatches`,
+  `isIntraBatchDuplicate`, `duplicateSummary`), sem alterar o contrato v1.7/v1.8 de `status`/`counts`;
+  no `POST /api/import` toda linha `NEW` suspeita é **`SKIP_DUPLICATE` por padrão**
+  (`skippedDuplicateCount`), exigindo `CREATE_NEW` explícito na linha ou `allowDuplicate: true`
+  (`duplicateOverrideCount`). O wizard exibe banner âmbar com ações por linha (`Não lançar` padrão |
+  `Lançar mesmo assim`) e `Descartar todas as duplicidades exatas`.
+
+**UI e privacidade visual.**
+- Alerta pré-lançamento `DuplicateLaunchDialog` (pt-BR/en-US): título **“Possível despesa em
+  duplicidade”** (ou “Possível lançamento em duplicidade” para os demais tipos), comparação **Já
+  registrado no sistema × Novo lançamento**, pergunta “Deseja lançar esta duplicidade mesmo assim?”,
+  botões **Não lançar** (foco inicial/ação padrão) e **Lançar mesmo assim** com checkbox “Não
+  alertar novamente para este par”, foco preso (`role="dialog"`, `aria-modal="true"`, Esc/overlay).
+- Drawer **Revisar duplicidades** (`src/components/transactions/duplicate-review-drawer.tsx`)
+  reutiliza `src/components/ui/drawer.tsx` (foco inicial no `X`, focus trap, `Esc`, restauração de
+  foco, tela cheia no mobile, `prefers-reduced-motion`): resumo de impacto em centavos, filtros
+  **Todas | Alta confiança | Média / Sem conta | Colisão sanitizada | Ignoradas**, cartões por grupo
+  com radio para escolher qual manter (padrão `recommendedKeepId`), selo **Recomendado manter**,
+  `Excluir duplicata(s)`, `Manter ambas (não é duplicidade)`, `Voltar para revisão` em Ignoradas,
+  confirmação inline para cofre/desvinculação, ação em lote apenas HIGH da mesma conta sem
+  `RECEIVED`/conciliado e estado vazio positivo. Acessível pelo banner no `/dashboard` e
+  `/transacoes`, botão **Varrer duplicidades** em `/transacoes`, `/configuracoes` e no modal de
+  categorias.
+- Modal **Detalhamento de gastos por categoria** (`category-drilldown.tsx`): nova coluna **Conta**
+  (`Conta 01`, `Conta 02`… ou `Sem conta`), destaque âmbar + selo **Possível duplicidade** para
+  linhas suspeitas do período, banner com contagem e atalho **Revisar duplicidades**; exclusão na
+  janela remove as linhas localmente e atualiza na hora totais, subtotais, pílulas e contagem sem
+  refresh manual.
+- **Modo Discreto** (`Ctrl/Cmd+Shift+H`) mascara valores, impactos e deltas via `AmountValue`/
+  `privacy.formatMoney` no DOM/`aria-label`/`title`; paridade estrita de chaves `pt-BR`/`en-US`
+  (`duplicates.*`, `transactions.duplicate.*`, `import.duplicate.*`, `settings.duplicates.*`,
+  `drilldown.accountHeader`/`duplicateBadge`); auditoria sem PII; DTOs/CLI sem nome de banco.
+
+**CLI de eliminação segura (`scripts/dedupe-transactions.ts`, `npm run tx:dedupe`).** Sem rota
+HTTP pública. `--dry-run` é o padrão (somente leitura): lista grupos com destaque
+(`data`, `valor`, `accountAlias`, `source`, `createdAt`, `updatedAt`, flags de conciliação/reembolso,
+`recommendedKeepId`, candidatos e impacto estimado no mês). `--apply` exige `--i-understand` e
+(`--confirm-group=<key>` ou `--only-high`); usa a mesma `resolveDuplicateAction` transacional,
+bloqueia `RECEIVED`/conciliados sem `--confirm-reverse-pocket`/`--confirm-unlink`, reconstrói
+`MonthlySnapshot`, audita `transaction.duplicate_resolved` (`source: "cli"`) e grava snapshot lógico
+de auditoria em `os.tmpdir()` (fora do repositório/git). `--print-sql` imprime consultas `SELECT`
+somente-leitura para conferência no Neon (sem `DELETE` cego); `--month=YYYY-MM`, `--user=<id>` e
+`--env-file=<arquivo>` são opcionais. Exemplo do incidente real:
+
+```bash
+npm run tx:dedupe -- --dry-run --month=2026-12 --env-file=.env.production.local
+# destaca 2026-12-18:EXPENSE:118326:multi-conta:<hash>
+# Pagamento Casa: R$ 2.366,52 → R$ 1.183,26
+# Total do período (saídas): – R$ 3.679,07 → – R$ 2.495,81 | 22 → 21 lançamentos
+npm run tx:dedupe -- --apply --confirm-group=2026-12-18:EXPENSE:118326:multi-conta:<hash> --i-understand --month=2026-12 --env-file=.env.production.local
+```
+
+A consulta de conferência (`npm run tx:dedupe -- --print-sql`) traz três `SELECT`s: lançamentos
+suspeitos com alias da conta e flags de vínculo, grupos repetidos na mesma conta (data UTC + valor +
+tipo + conta) e grupos repetidos em contas diferentes (possível reimportação em conta duplicada).
+Exemplo para o caso real:
+
+```sql
+SELECT t."id", (t."occurredAt" AT TIME ZONE 'UTC')::date AS occurred_date,
+       t."amount", COALESCE(a."displayAlias", 'Sem conta') AS account_alias,
+       t."description", t."source", t."createdAt", t."updatedAt"
+FROM "Transaction" t
+LEFT JOIN "Account" a ON a."id" = t."accountId"
+WHERE t."description" ILIKE '%PRESTACAO HAB%'
+ORDER BY t."userId", occurred_date, t."createdAt";
+```
+
+**Testes.** `tests/duplicates-engine.test.ts` (motor puro: centavos/UTC, níveis, contas
+diferentes, legado, placeholders, cartão/parcelas/holerite, prioridade de recomendação, dispensa,
+intra-lote) e `tests/duplicates.test.ts` (POST/PATCH 409 + `allowDuplicate`/dispensa + auditoria,
+scan/filtros/privacidade/CSRF/rate limit/Zod, resolução atômica com salvaguardas, caso real
+22→21 e –R$ 3.679,07→–R$ 2.495,81, RefundPocket com clamp, desvinculação com restauração da ponta
+oposta + snapshots + `Account.balance`, importação cross-account/intra-lote/legado com
+`SKIP_DUPLICATE` e override explícito). `e2e/duplicates.spec.ts` cobre alerta manual nas duas
+decisões, modal de categorias + drawer com atualização imediata, banner/dispensa persistente/
+Ignoradas/Modo Discreto e en-US + mobile 390 px.
+
 ### Provisionamento idempotente de categorias
 
 - `provisionUserData` cria as 13 categorias padrão (com `keywords`) para novos usuários
@@ -1796,19 +1985,21 @@ funcionando via `PATCH { type: "TRANSFER" }`.
 | GET | `/api/account/security-events` | `requireApiUser`; últimos 30 eventos de segurança do próprio usuário (`action`, `createdAt`, `success`, `status`, `fromDifferentIp`) sem IP bruto/PII; anti-IDOR por `userId`. |
 | GET/DELETE | `/api/account` | Exportação LGPD (audita `privacy.account_exported`) e exclusão definitiva (limpa ambos os cookies de sessão). |
 | POST | `/api/account/reset-financial` | Zera os dados financeiros do usuário (senha + `ZERAR`/`RESET`) preservando conta, categorias e segurança; rate limit 5/h com `Retry-After`. |
-| GET/POST | `/api/transactions` | Lista e cria lançamentos (`scope?`, `isReimbursable?`, `memorizeScopeRule?`, `confirmReversePocket?`; Zod `.strict()`). |
-| PATCH | `/api/transactions/[id]` | Atualiza qualquer lançamento do usuário (manual ou importado; Zod `.strict()`): aceita `type` (`INCOME`/`EXPENSE`/`REFUND`/`TRANSFER`) com isolamento `Category.kind` (fallback automático `outras-receitas`/`outros`; categoria explícita incompatível → `422 CATEGORY_KIND_MISMATCH`), `scope?`, `isReimbursable?`, `categoryId`, `memorizeRule?`, `memorizeScopeRule?`, `confirmUnlink?` e `confirmReversePocket?`. Mudar o tipo de lançamento vinculado (`transferGroupId`/`statementId`/`payslipId`/nota salarial) sem `confirmUnlink: true` → `409 CONFIRM_UNLINK_REQUIRED` com `unlinkContext`; com confirmação, desvincula atomicamente (inclusive a ponta oposta do par `transferGroupId`, restaurada com o tipo oposto coerente) e grava `manualTypeOverride: true`. Crédito/estorno do `RefundPocket` é atômico (lock + update condicional `count === 1`); `EXPENSE` `PROFESSIONAL` `RECEIVED` → outro tipo/escopo exige `confirmReversePocket: true` (`409 CONFIRM_REVERSE_POCKET_REQUIRED`, `GREATEST(0, balance - amount)`). Recalcula `MonthlySnapshot`, revalida paths e audita `transaction.update` só com flags/contadores. Retorna `transaction`, `appliedCategory`, `appliedCategoryId`, `categoryAutoMapped`, `typeChanged`, `manualTypeOverride`, `unlinkedKinds`, `unlinkedOppositeTransactionId`, `pocketReversed`, `pocketCredited` e `pocketBalance`. |
+| GET/POST | `/api/transactions` | Lista e cria lançamentos (`accountId?` validado por `userId`/`isActive`, `scope?`, `isReimbursable?`, `memorizeScopeRule?`, `confirmReversePocket?`, `allowDuplicate?`, `dismissDuplicatePairs?`; Zod `.strict()`). Antes de gravar executa a checagem de duplicidade por data + valor + tipo + instituição (`accountId`): mesma conta/sem conta (legado `MEDIUM`) retorna `409 DUPLICATE_DETECTED` com `{ matches, confidence }` sanitizados/anonimizados sem `allowDuplicate: true`; com `allowDuplicate: true` grava, audita `transaction.duplicate_override` (`duplicateOverride: true`) e, se `dismissDuplicatePairs: true`, cria `DuplicateDismissal` entre o novo lançamento e cada match (`transaction.duplicate_dismissed`). Contas diferentes preenchidas não bloqueiam. |
+| PATCH | `/api/transactions/[id]` | Atualiza qualquer lançamento do usuário (manual ou importado; Zod `.strict()`): aceita `type` (`INCOME`/`EXPENSE`/`REFUND`/`TRANSFER`) com isolamento `Category.kind` (fallback automático `outras-receitas`/`outros`; categoria explícita incompatível → `422 CATEGORY_KIND_MISMATCH`), `scope?`, `isReimbursable?`, `categoryId`, `accountId?`, `memorizeRule?`, `memorizeScopeRule?`, `confirmUnlink?`, `confirmReversePocket?`, `allowDuplicate?` e `dismissDuplicatePairs?`. Ao alterar `occurredAt`/`amount`/`accountId`/`type` reavalia duplicidades ignorando o próprio `id` e pares dispensados (`409 DUPLICATE_DETECTED` sem `allowDuplicate: true`; confirmação grava `transaction.duplicate_override` e dispensa opcional). Mudar o tipo de lançamento vinculado (`transferGroupId`/`statementId`/`payslipId`/nota salarial) sem `confirmUnlink: true` → `409 CONFIRM_UNLINK_REQUIRED` com `unlinkContext`; com confirmação, desvincula atomicamente (inclusive a ponta oposta do par `transferGroupId`, restaurada com o tipo oposto coerente) e grava `manualTypeOverride: true`. Crédito/estorno do `RefundPocket` é atômico (lock + update condicional `count === 1`); `EXPENSE` `PROFESSIONAL` `RECEIVED` → outro tipo/escopo exige `confirmReversePocket: true` (`409 CONFIRM_REVERSE_POCKET_REQUIRED`, `GREATEST(0, balance - amount)`). Recalcula `MonthlySnapshot`, revalida paths e audita `transaction.update` só com flags/contadores. Retorna `transaction`, `appliedCategory`, `appliedCategoryId`, `categoryAutoMapped`, `typeChanged`, `manualTypeOverride`, `unlinkedKinds`, `unlinkedOppositeTransactionId`, `pocketReversed`, `pocketCredited`, `pocketBalance`. |
 | DELETE | `/api/transactions/[id]` | Exclui lançamento. Para `EXPENSE` `PROFESSIONAL` `RECEIVED` exige `confirmReversePocket=true` (query string e/ou body JSON `{ confirmReversePocket: boolean }` validado por Zod `.strict()`): sem confirmação → `409 CONFIRM_REVERSE_POCKET_REQUIRED`; com confirmação estorna `max(0, saldo - valor)` atomicamente, audita `transaction.delete` (`id`, `reversedPocketAmount`) e chama `revalidateFinancialPaths()`. |
 | PATCH | `/api/transactions/bulk-category` | Reclassifica vários lançamentos de uma vez (`transactionIds` min 1 / **max 500**, `categoryId`, `memorizeRules?`) com escopo por `userId`. |
 | PATCH | `/api/transactions/bulk-scope` | Atualiza escopo Pessoal/Profissional em lote (`transactionIds` min 1 / **max 500**, `scope`, `memorizeRules?`, `confirmReversePocket?`; Zod `.strict()`), ignora `TRANSFER`, valida todos os IDs por `userId` sem atualização parcial, estorna o cofre atomicamente apenas para transições efetivas (`RECEIVED → NONE`, sem double reversal), grava regras distintas e audita `transaction.bulk_scope`. |
 | POST | `/api/transactions/reconcile` | Saneamento retroativo idempotente e explícito (`reconcileExistingUserDuplicates` + `reconcileCrossAccountTransfers` com `{ respectManualOverride: false }`) com rate limit 10/15 min por usuário (`429 RATE_LIMITED` + `Retry-After`); converte pagamentos de fatura e PIX/TED_DOC únicos entre contas próprias **distintas** em `TRANSFER` (mesmo com `manualTypeOverride`, limpando o override), reconstrói snapshots e audita `transaction.reconcile` com `crossAccountPairs`. |
+| POST | `/api/transactions/duplicates/scan` | `guardRequest` + `requireApiUser` + `Zod .strict()` `{ includeDismissed?, month? (YYYY-MM), accountId?, minConfidence? }` + rate limit **20 req / 5 min** por usuário. Varredura completa (inclusive grupos entre contas diferentes com descrição idêntica não genérica, como `MEDIUM DIFFERENT_ACCOUNT_IDENTICAL`) e devolve `{ ok, groups, summary: { totalGroups, highCount, mediumCount, sanitizedCollisionCount, potentialDoubleCountCents }, scannedCount }`. DTOs anonimizados: `accountAlias` (`Conta 01`/`null`), descrição re-sanitizada (nomes de banco/COMPE/ISPB removidos), sem `accountId` bruto, notas, `cleanFingerprint`, `transferGroupId` ou nomes de bancos; auditado como `transaction.duplicate_scan` apenas com contadores. |
+| POST | `/api/transactions/duplicates/resolve` | `guardRequest` + `requireApiUser` + `duplicateResolveSchema` (`Zod .strict()` discriminated union, até 50 itens/lote) + rate limit **20 req / 5 min** por usuário. Ações: `KEEP_AND_DELETE_OTHERS` (`keepId`, `deleteItems: [{ id, expectedUpdatedAt }]`, `confirmReversePocket?`, `confirmUnlink?`), `DISMISS_GROUP` (`transactionIds` ≥ 2, `reason?`) e `UNDISMISS_GROUP` (`transactionIds` ≥ 2). Exclusão em `prisma.$transaction` com `SELECT ... FOR UPDATE`: nunca exclui o `keepId` nem ids repetidos (`409 GROUP_INVALID`), valida `expectedUpdatedAt` (`409 DUPLICATE_CONFLICT` com `conflictingIds`/`expectedUpdatedAt`), exige `confirmReversePocket: true` para `EXPENSE` `PROFESSIONAL` `RECEIVED` (`409 CONFIRM_REVERSE_POCKET_REQUIRED` com `pocketImpact`, estorno atômico `GREATEST(0, balance - amount)`) e `confirmUnlink: true` para itens com `statementId`/`payslipId`/`transferGroupId` (`409 CONFIRM_UNLINK_REQUIRED` com `unlinkImpact`; restaura a ponta oposta). Após o commit executa `reconcileCrossAccountTransfers`, `reconcilePayslipBankTransactions`, `rebuildMonthlySnapshots` (sem alterar `Account.balance`) e `revalidateFinancialPaths()`; audita `transaction.duplicate_resolved`/`transaction.duplicate_dismissed` apenas com códigos/contadores. |
 | GET | `/api/accounts` | `requireApiUser`; lista contas anonimizadas somente com `{ id, displayAlias, sortOrder, isActive, balance, overdraftLimit, usedOverdraft, availableOverdraft, openingBalance, lastStatementDate, lastBalanceVerified }` + `consolidated` (Σ saldo ativo, positivos, uso total de cheque especial sem abater positivos, limite total e disponível por conta, defasagem de datas de corte); zero nome/COMPE/ISPB/hash/perfil/adaptador/banco. |
 | PATCH | `/api/accounts/[id]` | `guardRequest` + `requireApiUser` + Zod `.strict()` `{ displayAlias?, sortOrder?, isActive? }`; alias neutro validado (bloqueia nome de banco, CPF/CNPJ e 5+ dígitos); escopo por `userId` (404 anti-IDOR); audita `account.updated` com `{ accountId, changedFields }` sem valores/nomes de banco e revalida paths financeiros. |
 | POST | `/api/accounts/resolve` | `guardRequest` + `requireApiUser` + Zod `.strict()` `{ accountMatchKey }` efêmero (≤ 160 chars); calcula HMAC-SHA256 com `ACCOUNT_HASH_PEPPER` e devolve apenas `{ ok, accountId: string \| null }`; `503 ACCOUNT_PEPPER_UNAVAILABLE` se o pepper faltar em produção. |
 | GET/POST | `/api/categories` | Lista (com provisionamento idempotente de `outros`/`outras-receitas` e backfill de keywords) e cria categorias (`name`, `kind` obrigatório `INCOME`/`EXPENSE`, `color?`, `keywords?`; 409 `DUPLICATE_CATEGORY` em duplicidade). |
 | PATCH/DELETE | `/api/categories/[id]` | Edita nome/cor/palavras-chave preservando slug e tipo; exclui apenas categorias customizadas migrando transações e regras para `Outras Receitas` (INCOME) ou `Outros` (EXPENSE). |
-| POST | `/api/import` | Recebe lote sanitizado multi-documento (`documentType`, `metadata` estrito com `scopeSummary` numérico e, em extratos, `metadata.bank` fechado com `accountId`/`balanceVerified`/`openingBalance`/`parserLayer`, `targetAccount` `EXISTING`/`NEW`, `accountMatchKey` efêmero, `contracts`, `contentHash?` SHA-256 hex, `rows` com `scope?` por linha, `resolutions?` `{ rowIndex, action: KEEP_EXISTING/REPLACE/CREATE_NEW, existingTransactionId?, expectedUpdatedAt?, overwriteManualFields? }`, `replaceDocumentMetadata?`, `confirmReversePocket?` — Zod `.strict()`). Recalcula o diff no servidor (`buildImportDiffPreview`), aplica `KEEP_EXISTING` por padrão/`CREATE_NEW`/`REPLACE` atômico (`replaceImportedTransaction` com `SELECT ... FOR UPDATE`, preservação de curadoria/escopo/status/conciliação, optimistic locking por `expectedUpdatedAt` → `409 IMPORT_CONFLICT`, `409 PROVISIONAL_BLOCKED`, `409 CONFIRM_REVERSE_POCKET_REQUIRED` com ajuste atômico `GREATEST(0, balance - delta)` do `RefundPocket`), grava `ImportBatch.contentHash` e audita `import.confirmed` só com contadores numéricos/booleanos (`documentAlreadyImported`, `skippedIdenticalCount`, `replacedCount`, `keptCount`, `createdCount`, `replacedMetadata`). Resolve a conta anonimizada via HMAC/`ACCOUNT_HASH_PEPPER`, atualiza somente a conta alvo (retroatividade não sobrescreve saldo/data; `overdraftLimit` só com limite positivo explícito), reconcilia e persiste apenas metadados fechados sem identidade de banco. Limites: **2 MB** (`413 PAYLOAD_TOO_LARGE`) e **5.000 linhas** (`400 PAYLOAD_TOO_LARGE`); rate limit 10/5 min com `Retry-After`; `503 ACCOUNT_PEPPER_UNAVAILABLE` se o pepper faltar em produção. |
-| POST | `/api/import/preview-diff` | Comparação **read-only** do documento com lançamentos já importados (`guardRequest` + `requireApiUser`, Zod `.strict()` `importPreviewDiffSchema` — mesmo payload-base de `/api/import` sem `resolutions`, `contentHash?`, `targetAccount?`/`accountMatchKey?` efêmero). Re-sanitiza as descrições, consulta `ImportBatch` por `(userId, documentType, contentHash)` (+ `accountId` em `BANK_STATEMENT`), correlaciona 1-para-1 (`src/lib/import/diff.ts`) e devolve `{ ok, documentStatus, previousImportAt, documentAlreadyImported, metadataDiff, hasMetadataDiff, counts, items (before/after, diffFields, expectedUpdatedAt, flags de curadoria/conciliação/cofre), allUnchangedNoMetadata, targetAccount, targetAccountIsNew }`, com `documentStatus` em `NEW_DOCUMENT`/`IDENTICAL_DOCUMENT`/`DOCUMENT_WITH_DIFFS`, sem persistir nada e sem PII/`userId`/`externalRef`/nome de banco. Limites: **2 MB** / **5.000 linhas**; rate limit 30/5 min por usuário (`429 RATE_LIMITED` + `Retry-After`); `503 ACCOUNT_PEPPER_UNAVAILABLE` se o pepper faltar em produção. |
+| POST | `/api/import` | Recebe lote sanitizado multi-documento (`documentType`, `metadata` estrito com `scopeSummary` numérico e, em extratos, `metadata.bank` fechado com `accountId`/`balanceVerified`/`openingBalance`/`parserLayer`, `targetAccount` `EXISTING`/`NEW`, `accountMatchKey` efêmero, `contracts`, `contentHash?` SHA-256 hex, `rows` com `scope?` por linha, `resolutions?` `{ rowIndex, action: KEEP_EXISTING/REPLACE/CREATE_NEW, existingTransactionId?, expectedUpdatedAt?, overwriteManualFields? }`, `replaceDocumentMetadata?`, `confirmReversePocket?`, `allowDuplicate?` — Zod `.strict()`). Recalcula o diff no servidor (`buildImportDiffPreview`), aplica `KEEP_EXISTING` por padrão/`CREATE_NEW`/`REPLACE` atômico (`replaceImportedTransaction` com `SELECT ... FOR UPDATE`, preservação de curadoria/escopo/status/conciliação, optimistic locking por `expectedUpdatedAt` → `409 IMPORT_CONFLICT`, `409 PROVISIONAL_BLOCKED`, `409 CONFIRM_REVERSE_POCKET_REQUIRED` com ajuste atômico `GREATEST(0, balance - delta)` do `RefundPocket`), **linhas `NEW` suspeitas de duplicidade por data + valor + instituição (`isDuplicateSuspect`) nunca são inseridas silenciosamente**: o padrão seguro é `SKIP_DUPLICATE` (`skippedDuplicateCount`) e exigem `CREATE_NEW` na linha ou `allowDuplicate: true` (`duplicateOverrideCount`); `REPLACE` em linha `NEW` suspeita → `409 IMPORT_CONFLICT` (`ROW_NOT_CORRELATED`), grava `ImportBatch.contentHash` e audita `import.confirmed` só com contadores numéricos/booleanos (`documentAlreadyImported`, `skippedIdenticalCount`, `replacedCount`, `keptCount`, `createdCount`, `replacedMetadata`), além de `transaction.duplicate_detected` (contadores `groupsFound`/`highCount`/`mediumCount`/`sanitizedCollisionCount`/`intraBatchCount`/`skippedDuplicateCount`/`duplicateOverrideCount`) e `transaction.duplicate_override` (`duplicateOverride: true`, `createdCount`) quando aplicável. A resposta inclui `skippedDuplicateCount` e `duplicateOverrideCount`. Resolve a conta anonimizada via HMAC/`ACCOUNT_HASH_PEPPER`, atualiza somente a conta alvo (retroatividade não sobrescreve saldo/data; `overdraftLimit` só com limite positivo explícito), reconcilia e persiste apenas metadados fechados sem identidade de banco. Limites: **2 MB** (`413 PAYLOAD_TOO_LARGE`) e **5.000 linhas** (`400 PAYLOAD_TOO_LARGE`); rate limit 10/5 min com `Retry-After`; `503 ACCOUNT_PEPPER_UNAVAILABLE` se o pepper faltar em produção. |
+| POST | `/api/import/preview-diff` | Comparação **read-only** do documento com lançamentos já importados (`guardRequest` + `requireApiUser`, Zod `.strict()` `importPreviewDiffSchema` — mesmo payload-base de `/api/import` sem `resolutions`, `contentHash?`, `targetAccount?`/`accountMatchKey?` efêmero). Re-sanitiza as descrições, consulta `ImportBatch` por `(userId, documentType, contentHash)` (+ `accountId` em `BANK_STATEMENT`), correlaciona 1-para-1 (`src/lib/import/diff.ts`) e devolve `{ ok, documentStatus, previousImportAt, documentAlreadyImported, metadataDiff, hasMetadataDiff, counts, items (before/after, diffFields, expectedUpdatedAt, flags de curadoria/conciliação/cofre, isDuplicateSuspect, duplicateConfidence, duplicateInstitutionRule, duplicateReasons, duplicateMatches anonimizados, isIntraBatchDuplicate, intraBatchDuplicateOfRowIndex), duplicateSummary, allUnchangedNoMetadata, targetAccount, targetAccountIsNew }`, com `documentStatus` em `NEW_DOCUMENT`/`IDENTICAL_DOCUMENT`/`DOCUMENT_WITH_DIFFS`, sem persistir nada e sem PII/`userId`/`externalRef`/nome de banco. A detecção de duplicidades por data + valor + instituição (`src/lib/transactions/duplicates.ts`) marca linhas `NEW` mesmo quando o fingerprint/descrição divergem, cobrindo legado/sem conta (`MEDIUM`), mesma conta com descrição divergente (`MEDIUM`), colisão de placeholder sanitizado (`LOW_SANITIZED_COLLISION`), duplicidade intra-arquivo (`isIntraBatchDuplicate`) e, ao criar conta nova (`targetAccount: NEW`), reimportação cross-account idêntica (`MEDIUM DIFFERENT_ACCOUNT_IDENTICAL`) — evitando a recorrência do caso real de conta duplicada; contas diferentes preenchidas continuam sem bloqueio no lançamento manual. Limites: **2 MB** / **5.000 linhas**; rate limit 30/5 min por usuário (`429 RATE_LIMITED` + `Retry-After`); `503 ACCOUNT_PEPPER_UNAVAILABLE` se o pepper faltar em produção. |
 | POST | `/api/import/smart-parse` | Classifica texto/linhas sanitizados via Gemini 2.5 Flash ou heurística. Limites: **32 KB** de texto e **500 linhas** (`413 PAYLOAD_TOO_LARGE`); rate limit 20/15 min por usuário (`429 RATE_LIMITED` + `Retry-After`). |
 | GET/PATCH | `/api/refunds` | Lê/ajusta manualmente o cofre de reembolsos; ajustes auditam `refund_pocket.adjust` (direção e delta, sem PII). |
 | GET/POST/DELETE | `/api/merchant-rules` | Lista, cria/atualiza (`merchant_rule.create`/`merchant_rule.update`) e remove (`DELETE` com `{ merchantKey }` em Zod `.strict()`, audita `merchant_rule.delete`) regras de categorização/escopo. |
@@ -2290,7 +2481,7 @@ na porta 3100 com `DEMO_MODE=true` e `ALLOW_LOCAL_DEMO_MODE=true`, allowlist que
 - `npm run ocr:vendor` — copia/baixa e verifica SHA-256 dos assets OCR em `public/ocr/`.
 - `npm run docs:generate` — regenera `docs/REFERENCE.md` e o Apêndice A de `docs/TECHNICAL_DOCS.md`.
 - `npm run docs:pdf` — regenera `docs/Documentacao-Tecnica.pdf` e `docs/Manual-do-Usuario.pdf`
-  (Playwright `page.pdf()`, versão 1.8).
+  (Playwright `page.pdf()`, versão 1.10).
 - `npm run import:clean-metadata` — limpeza idempotente de `ImportBatch.metadata.bank` legado
   (remove `bankCode`/`profileId`/`adapterId`, preservando `balanceVerified`/`openingBalance`).
 
@@ -2300,7 +2491,17 @@ na porta 3100 com `DEMO_MODE=true` e `ALLOW_LOCAL_DEMO_MODE=true`, allowlist que
 npm test
 ```
 
-A suíte cobre **424 casos em 41 arquivos** em `tests/`, incluindo os **13 casos de
+A suíte cobre **457 casos em 44 arquivos** em `tests/`, incluindo os **10 casos de
+`duplicates-engine.test.ts`** (motor puro de duplicidades em centavos/data civil UTC, níveis
+`HIGH`/`MEDIUM`/`LOW_SANITIZED_COLLISION`, contas diferentes sem bloqueio × revisão cross-account,
+legado sem conta, placeholders sanitizados, cartão/parcelas/faturas/holerite, recomendação
+determinística, agrupamento 3+, dispensa e intra-lote) e os **11 casos de `duplicates.test.ts`**
+(POST/PATCH com `409 DUPLICATE_DETECTED`, `allowDuplicate`/`dismissDuplicatePairs`, auditoria sem
+PII, scan com filtros e DTO anonimizado sem banco/fingerprint, CSRF/401/Zod strict/rate limit 20/5
+min, resolução atômica com último registro/optimistic locking/anti-IDOR, caso real
+`DEBITO PRESTACAO HAB` 22→21 e –R$ 3.679,07→–R$ 2.495,81, `RefundPocket` com clamp em zero,
+desvinculação com restauração da ponta oposta/snapshots/`Account.balance`, importação
+cross-account/intra-lote/legado com `SKIP_DUPLICATE` e override explícito), os **13 casos de
 `transaction-type.test.ts`** (caso 07/12/2026 PIX R$ 2.000,00: mesma conta nunca vira TRANSFER e
 contas distintas conciliam; helpers puros de tipo/categoria; transições `EXPENSE`/`INCOME`/`REFUND`/
 `TRANSFER` com remapeamento de `Category.kind`, escopo e `MonthlySnapshot`; `RefundPocket` com `409
@@ -2428,10 +2629,16 @@ npm run test:e2e
 
 A suíte sobe o app em modo demo na porta `3100` (`DEMO_MODE=true`, `ALLOW_LOCAL_DEMO_MODE=true`,
 `E2E_DISABLE_RATE_LIMIT=true`, `NEXT_PUBLIC_APP_URL=http://localhost:3100`). Em CI, o workflow instala o
-Chromium e publica o relatório em caso de falha. São **71 cenários E2E em 16 arquivos** (42 existentes + 9 de
+Chromium e publica o relatório em caso de falha. São **78 cenários E2E em 17 arquivos** (42 existentes + 9 de
 `e2e/security-hardening.spec.ts` + 6 de `e2e/insights-studio.spec.ts` + 5 de `e2e/pwa.spec.ts` + 4 de
 `e2e/import-multibank.spec.ts` + 1 de `e2e/multi-account.spec.ts` + 2 de `e2e/import-diff.spec.ts` + 2 de
-`e2e/transaction-type.spec.ts`). Os 2 cenários de `e2e/transaction-type.spec.ts` cobrem o caso
+`e2e/transaction-type.spec.ts` + 4 de `e2e/duplicates.spec.ts`). Os 4 cenários de `e2e/duplicates.spec.ts`
+cobrem o alerta pré-lançamento manual (`Não lançar` mantém 1 registro × `Lançar mesmo assim` cria o 2º),
+o modal **Detalhamento de gastos por categoria** com coluna **Conta** anonimizada, destaque âmbar e
+exclusão no Drawer **Revisar duplicidades** com atualização imediata de totais/pílulas/linhas, o banner
+do Dashboard + **Manter ambas (não é duplicidade)** persistindo após reload com aba **Ignoradas**/
+**Voltar para revisão** e Modo Discreto, e a paridade en-US + mobile 390 px (coluna `Account`, banner e
+Drawer traduzidos, foco inicial no `X`, focus trap/Esc e tela cheia sem banco/COMPE/ISPB/fingerprint). Os 2 cenários de `e2e/transaction-type.spec.ts` cobrem o caso
 07/12/2026 (R$ 2.000,00 PIX) conciliado como `TRANSFER` entre Conta 01/Conta 02: edição em
 `/transacoes` com aviso de vínculo, botão/modal “Desvincular e alterar tipo”, alteração para Saída e
 depois Entrada, categoria fallback automática (`Outros`/`Outras Receitas`), cores semânticas
@@ -2983,7 +3190,7 @@ Próximos passos planejados:
 
 ### Modelos do banco
 
-Modelos: `User`, `LoginFailureLock`, `EmailToken`, `PasswordHistory`, `RecoveryCode`, `Category`, `Transaction`, `Account`, `Debt`, `RecurringExpense`, `RefundPocket`, `MerchantRule`, `ImportBatch`, `Investment`, `MonthlySnapshot`, `CreditCardStatement`, `Payslip`, `PayslipItem`, `PayslipLoan`, `AuditLog`.
+Modelos: `User`, `LoginFailureLock`, `EmailToken`, `PasswordHistory`, `RecoveryCode`, `Category`, `Transaction`, `Account`, `Debt`, `RecurringExpense`, `RefundPocket`, `MerchantRule`, `ImportBatch`, `Investment`, `MonthlySnapshot`, `CreditCardStatement`, `Payslip`, `PayslipItem`, `PayslipLoan`, `AuditLog`, `DuplicateDismissal`.
 
 Enums: `EmailTokenPurpose`, `CategoryKind`, `TransactionType`, `ReimbursementStatus`, `TransactionScope`, `ImportSource`, `ImportDocumentType`, `DebtKind`, `PaymentMethod`, `PayslipKind`, `PayslipItemKind`, `InvestmentKind`.
 

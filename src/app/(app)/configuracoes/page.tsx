@@ -8,6 +8,7 @@ import { countUnusedRecoveryCodes } from "@/lib/repository";
 import { getServerLocale } from "@/lib/i18n/server";
 import { getMessages } from "@/lib/i18n/messages";
 import { SecurityPanel } from "./security-panel";
+import { DuplicatesBanner } from "@/components/transactions/duplicates-banner";
 
 export async function generateMetadata(): Promise<Metadata> {
   const locale = await getServerLocale();
@@ -24,18 +25,21 @@ export default async function SettingsPage() {
   const recoveryCodesRemaining = await countUnusedRecoveryCodes(user.id);
 
   return (
-    <SecurityPanel
-      recoveryCodesRemaining={recoveryCodesRemaining}
-      user={{
-        firstName: user.firstName,
-        email: user.email,
-        twoFactorEnabled: user.twoFactorEnabled,
-        passwordUpdatedAt: user.passwordUpdatedAt,
-        createdAt: user.createdAt,
-      }}
-      passwordAgeDays={age}
-      passwordExpiresInDays={expiresIn}
-      isDemo={env.demoMode}
-    />
+    <div className="space-y-4">
+      <SecurityPanel
+        recoveryCodesRemaining={recoveryCodesRemaining}
+        user={{
+          firstName: user.firstName,
+          email: user.email,
+          twoFactorEnabled: user.twoFactorEnabled,
+          passwordUpdatedAt: user.passwordUpdatedAt,
+          createdAt: user.createdAt,
+        }}
+        passwordAgeDays={age}
+        passwordExpiresInDays={expiresIn}
+        isDemo={env.demoMode}
+      />
+      <DuplicatesBanner variant="settings" />
+    </div>
   );
 }

@@ -16,6 +16,7 @@ import {
 import type {
   ImportDiffItem,
   ImportDocumentStatus,
+  ImportDuplicateSummary,
   ImportMetadataDiffEntry,
   ImportResolutionAction,
 } from "@/lib/import/diff";
@@ -33,6 +34,7 @@ export type ImportDiffPreviewResponse = {
     diffCount: number;
   };
   items: ImportDiffItem[];
+  duplicateSummary?: ImportDuplicateSummary;
   allUnchangedNoMetadata: boolean;
   targetAccount: { id: string; displayAlias: string } | null;
   targetAccountIsNew: boolean;
@@ -129,6 +131,7 @@ export function ImportDiffReviewPanel({
   confirmPocket,
   onConfirmPocketChange,
   duplicateBlocked,
+  onDiscardExactDuplicates,
   onRetry,
 }: {
   preview: ImportDiffPreviewResponse | null;
@@ -143,9 +146,10 @@ export function ImportDiffReviewPanel({
   confirmPocket: boolean;
   onConfirmPocketChange: (value: boolean) => void;
   duplicateBlocked: boolean;
+  onDiscardExactDuplicates?: () => void;
   onRetry: () => void;
 }) {
-  const { t, formatDate } = useI18n();
+  const { t, formatDate, paymentMethodLabel } = useI18n();
 
   if (loading) {
     return (
@@ -210,6 +214,18 @@ export function ImportDiffReviewPanel({
         : ShieldCheck;
   const allBlocked =
     conflictItems.length > 0 && conflictItems.every((item) => item.provisionalBlocked);
+  const duplicateItems = preview.items.filter(
+    (item) => item.status === "NEW" && item.isDuplicateSuspect === true,
+  );
+  const duplicateSummary = preview.duplicateSummary ?? {
+    total: duplicateItems.length,
+    highCount: duplicateItems.filter((item) => item.duplicateConfidence === "HIGH").length,
+    mediumCount: duplicateItems.filter((item) => item.duplicateConfidence === "MEDIUM").length,
+    sanitizedCollisionCount: duplicateItems.filter(
+      (item) => item.duplicateConfidence === "LOW_SANITIZED_COLLISION",
+    ).length,
+    intraBatchCount: duplicateItems.filter((item) => item.isIntraBatchDuplicate).length,
+  };
 
   return (
     <Card data-testid="import-diff-section" data-document-status={preview.documentStatus}>
@@ -263,6 +279,199 @@ export function ImportDiffReviewPanel({
                   {t("import.diff.backToDashboard")}
                 </Link>
               </Button>
+            </div>
+          </Alert>
+        ) : null}
+
+        {duplicateItems.length > 0 ? (
+          <Alert
+            variant="warning"
+            title={t("import.duplicate.title")}
+            data-testid="import-duplicate-banner"
+          >
+            <div className="space-y-3">
+              <p className="text-xs">{t("import.duplicate.description")}</p>
+              <p
+                className="text-[11px] text-muted-foreground"
+                data-testid="import-duplicate-summary"
+              >
+                {t("import.duplicate.summary", {
+                  count: duplicateSummary.total,
+                  high: duplicateSummary.highCount,
+                  medium: duplicateSummary.mediumCount,
+                  sanitized: duplicateSummary.sanitizedCollisionCount,
+                  intra: duplicateSummary.intraBatchCount,
+                })}
+              </p>
+              <div className="flex flex-wrap gap-2">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() => onDiscardExactDuplicates?.()}
+                  data-testid="import-duplicate-discard-all"
+                >
+                  {t("import.duplicate.discardAll")}
+                </Button>
+              </div>
+              <div className="space-y-2.5">
+                {duplicateItems.map((item) => {
+                  const action = resolveAction(item);
+                  const allowed = action === "CREATE_NEW";
+                  const sanitizedCollision =
+                    item.duplicateConfidence === "LOW_SANITIZED_COLLISION" ||
+                    (item.duplicateReasons ?? []).includes("SANITIZED_PLACEHOLDER_COLLISION");
+                  const matches = item.duplicateMatches ?? [];
+                  return (
+                    <div
+                      key={item.rowIndex}
+                      className="space-y-2 rounded-xl border border-amber-500/35 bg-card p-3 text-xs"
+                      data-testid={`import-duplicate-item-${item.rowIndex}`}
+                      data-confidence={item.duplicateConfidence ?? "MEDIUM"}
+                    >
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <Badge variant="warning" className="text-[10px]">
+                          {t("import.duplicate.badge")}
+                        </Badge>
+                        {item.duplicateConfidence ? (
+                          <Badge variant="outline" className="text-[10px]">
+                            {t(`duplicates.confidence.${item.duplicateConfidence}` as MessageKey)}
+                          </Badge>
+                        ) : null}
+                        {item.isIntraBatchDuplicate ? (
+                          <Badge variant="outline" className="text-[10px]">
+                            {t("duplicates.badge.intraBatch")}
+                          </Badge>
+                        ) : null}
+                        <Badge
+                          variant={allowed ? "warning" : "secondary"}
+                          className="text-[10px]"
+                          data-testid={`import-duplicate-decision-${item.rowIndex}`}
+                        >
+                          {allowed ? t("import.duplicate.allowedRow") : t("import.duplicate.keptRow")}
+                        </Badge>
+                      </div>
+                      {item.isIntraBatchDuplicate ? (
+                        <p
+                          className="text-[11px] font-medium text-amber-800 dark:text-amber-200"
+                          data-testid={`import-duplicate-intra-${item.rowIndex}`}
+                        >
+                          {t("import.duplicate.intraBatch", {
+                            row: (item.intraBatchDuplicateOfRowIndex ?? 0) + 1,
+                          })}
+                        </p>
+                      ) : null}
+                      {sanitizedCollision ? (
+                        <p
+                          className="text-[11px] font-medium text-amber-800 dark:text-amber-200"
+                          data-testid={`import-duplicate-sanitized-${item.rowIndex}`}
+                        >
+                          {t("duplicates.sanitizedWarning")}
+                        </p>
+                      ) : null}
+                      <div className="grid gap-2 md:grid-cols-2">
+                        <div className="rounded-lg border bg-muted/20 p-2.5">
+                          <p className="mb-1.5 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+                            {t("import.duplicate.existing")}
+                          </p>
+                          {matches.length > 0 ? (
+                            <ul className="space-y-2">
+                              {matches.map((match) => (
+                                <li
+                                  key={match.id}
+                                  className="space-y-0.5 rounded-md border bg-card p-2 text-[11px]"
+                                  data-testid={`import-duplicate-match-${item.rowIndex}-${match.id}`}
+                                >
+                                  <span className="flex items-start justify-between gap-2">
+                                    <span className="min-w-0 break-words font-medium">
+                                      {match.description || "—"}
+                                    </span>
+                                    <AmountValue
+                                      value={match.amount}
+                                      mode="signed"
+                                      showSign
+                                      showIcon={false}
+                                      className="shrink-0 text-[11px]"
+                                    />
+                                  </span>
+                                  <span className="block text-[10px] text-muted-foreground">
+                                    {formatDate(match.occurredAt)} ·{" "}
+                                    {match.accountAlias ?? t("duplicates.noAccount")} ·{" "}
+                                    {paymentMethodLabel(match.paymentMethod ?? "OTHER")}
+                                  </span>
+                                  <span className="flex flex-wrap items-center gap-1">
+                                    <Badge variant="outline" className="text-[9px]">
+                                      {t(`duplicates.confidence.${match.confidence}` as MessageKey)}
+                                    </Badge>
+                                    {match.isReconciled ? (
+                                      <Badge variant="outline" className="text-[9px]">
+                                        {t("duplicates.badge.reconciled")}
+                                      </Badge>
+                                    ) : null}
+                                  </span>
+                                </li>
+                              ))}
+                            </ul>
+                          ) : (
+                            <p className="text-[11px] text-muted-foreground">
+                              {t("import.duplicate.intraBatch", {
+                                row: (item.intraBatchDuplicateOfRowIndex ?? 0) + 1,
+                              })}
+                            </p>
+                          )}
+                        </div>
+                        <div className="rounded-lg border border-amber-500/35 bg-amber-500/5 p-2.5">
+                          <p className="mb-1.5 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+                            {t("import.duplicate.new")}
+                          </p>
+                          <div className="space-y-0.5 text-[11px]">
+                            <span className="flex items-start justify-between gap-2">
+                              <span className="min-w-0 break-words font-medium">
+                                {item.after.description || "—"}
+                              </span>
+                              <AmountValue
+                                value={item.after.amount}
+                                mode="signed"
+                                showSign
+                                showIcon={false}
+                                className="shrink-0 text-[11px]"
+                              />
+                            </span>
+                            <span className="block text-[10px] text-muted-foreground">
+                              {formatDate(`${item.after.date}T12:00:00.000Z`)} ·{" "}
+                              {item.after.paymentMethod
+                                ? paymentMethodLabel(item.after.paymentMethod)
+                                : t("transactions.paymentNotInformed")}
+                            </span>
+                          </div>
+                        </div>
+                      </div>
+                      <div className="flex flex-wrap gap-2">
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant={!allowed ? "default" : "outline"}
+                          aria-pressed={!allowed}
+                          onClick={() => onAction(item.rowIndex, "KEEP_EXISTING")}
+                          data-testid={`import-duplicate-skip-${item.rowIndex}`}
+                        >
+                          {t("import.duplicate.skip")}
+                        </Button>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant={allowed ? "default" : "outline"}
+                          aria-pressed={allowed}
+                          onClick={() => onAction(item.rowIndex, "CREATE_NEW")}
+                          data-testid={`import-duplicate-allow-${item.rowIndex}`}
+                        >
+                          {t("import.duplicate.allow")}
+                        </Button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
             </div>
           </Alert>
         ) : null}

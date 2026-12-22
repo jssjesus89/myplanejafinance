@@ -173,6 +173,7 @@ export async function POST(request: Request) {
   const contentHash = parsed.data.contentHash ?? null;
   const replaceMetadataRequested = parsed.data.replaceDocumentMetadata !== false;
   const confirmReversePocket = parsed.data.confirmReversePocket === true;
+  const allowDuplicate = parsed.data.allowDuplicate === true;
 
   // Snapshot de diff recalculado no servidor (nunca confia em preview do cliente).
   const preview = await buildImportDiffPreview(auth.user.id, {
@@ -241,6 +242,18 @@ export async function POST(request: Request) {
         "PROVISIONAL_BLOCKED",
       );
     }
+    if (
+      item.status === "NEW" &&
+      item.isDuplicateSuspect === true &&
+      resolution.action === "REPLACE"
+    ) {
+      return apiError(
+        "A linha suspeita de duplicidade não possui correspondência existente para substituição.",
+        409,
+        "IMPORT_CONFLICT",
+        { reason: "ROW_NOT_CORRELATED" },
+      );
+    }
     if (resolution.action === "REPLACE" && item.status === "DIFF_FOUND") {
       if (
         resolution.existingTransactionId &&
@@ -305,6 +318,8 @@ export async function POST(request: Request) {
   let replacedCount = 0;
   let keptCount = 0;
   let skippedIdenticalCount = 0;
+  let skippedDuplicateCount = 0;
+  let duplicateOverrideCount = 0;
   let personalCount = 0;
   let professionalCount = 0;
   let personalExpenseTotal = 0;
@@ -643,6 +658,19 @@ export async function POST(request: Request) {
       continue;
     }
 
+    // Duplicidade suspeita por data + valor + instituição (inclusive intra-lote
+    // ou legado sem conta): NUNCA inserir silenciosamente. O padrão seguro é
+    // SKIP_DUPLICATE; exige CREATE_NEW na linha ou allowDuplicate explícito.
+    const duplicateSuspect = previewItem?.status === "NEW" && previewItem.isDuplicateSuspect === true;
+    if (duplicateSuspect) {
+      const explicitlyAllowed = action === "CREATE_NEW" || allowDuplicate;
+      if (!explicitlyAllowed) {
+        skippedDuplicateCount += 1;
+        skipped += 1;
+        continue;
+      }
+    }
+
     // Reconciliação cruzada: pagamento de fatura/parcela já cadastrada vira
     // TRANSFER para não duplicar despesa no fluxo de caixa.
     const reconciliation = row.reconciliationKind
@@ -833,6 +861,7 @@ export async function POST(request: Request) {
       if (reconciliation) reconciled += 1;
       createdCount += 1;
       imported += 1;
+      if (duplicateSuspect) duplicateOverrideCount += 1;
       if (type === "INCOME") incomeImported += 1;
       else if (type === "EXPENSE") expenseImported += 1;
 
@@ -997,6 +1026,39 @@ export async function POST(request: Request) {
 
   revalidateFinancialPaths();
 
+  // Auditoria de duplicidades: apenas contadores agregados (sem descrições,
+  // valores individuais ou PII). Eventos separados preservam o contrato de
+  // `import.confirmed` da v1.7/v1.8.
+  if (preview.duplicateSummary && preview.duplicateSummary.total > 0) {
+    await addAuditLog({
+      userId: auth.user.id,
+      action: "transaction.duplicate_detected",
+      ipHash: clientIpHash(request),
+      metadata: {
+        source: "import",
+        groupsFound: preview.duplicateSummary.total,
+        highCount: preview.duplicateSummary.highCount,
+        mediumCount: preview.duplicateSummary.mediumCount,
+        sanitizedCollisionCount: preview.duplicateSummary.sanitizedCollisionCount,
+        intraBatchCount: preview.duplicateSummary.intraBatchCount,
+        skippedDuplicateCount,
+        duplicateOverrideCount,
+      },
+    });
+  }
+  if (duplicateOverrideCount > 0) {
+    await addAuditLog({
+      userId: auth.user.id,
+      action: "transaction.duplicate_override",
+      ipHash: clientIpHash(request),
+      metadata: {
+        source: "import",
+        duplicateOverride: true,
+        createdCount: duplicateOverrideCount,
+      },
+    });
+  }
+
   // Auditoria import.confirmed: apenas contadores numéricos e flags booleanas
   // (nunca descrições before/after, valores individuais ou nome de arquivo).
   await addAuditLog({
@@ -1043,6 +1105,8 @@ export async function POST(request: Request) {
     documentAlreadyImported: preview.documentAlreadyImported,
     previousImportAt: preview.previousImportAt,
     skippedIdenticalCount,
+    skippedDuplicateCount,
+    duplicateOverrideCount,
     replacedCount,
     keptCount,
     createdCount,

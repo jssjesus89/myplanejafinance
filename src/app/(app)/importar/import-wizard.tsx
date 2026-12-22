@@ -110,6 +110,8 @@ type ImportResult = {
   incomeImported?: number;
   expenseImported?: number;
   skipped: number;
+  skippedDuplicateCount?: number;
+  duplicateOverrideCount?: number;
   reconciled: number;
   contractsSaved?: number;
   rulesLearned: number;
@@ -1172,11 +1174,20 @@ export function ImportWizard({
     }
 
     // Payload mínimo: nenhum nome de arquivo, CPF, conta, cartão, banco ou texto bruto.
+    const pendingDuplicateResolutions = (diffPreview?.items ?? [])
+      .filter(
+        (item) =>
+          item.status === "NEW" &&
+          item.isDuplicateSuspect === true &&
+          diffActions[item.rowIndex] === "CREATE_NEW",
+      )
+      .map((item) => ({ rowIndex: item.rowIndex, action: "CREATE_NEW" as const }));
     const payload: Record<string, unknown> = {
       ...importBasePayload,
       replaceDocumentMetadata,
     };
-    if (pendingDiffResolutions.length > 0) payload.resolutions = pendingDiffResolutions;
+    const allResolutions = [...pendingDiffResolutions, ...pendingDuplicateResolutions];
+    if (allResolutions.length > 0) payload.resolutions = allResolutions;
     if (pocketReplacePending && confirmReversePocket) payload.confirmReversePocket = true;
 
     // Atalho pós-importação: créditos INCOME PROFISSIONAL não PAYROLL +
@@ -1335,6 +1346,17 @@ export function ImportWizard({
     }
     setDiffActions(next);
     setConfirmReversePocket(false);
+  };
+
+  const handleDiscardExactDuplicates = () => {
+    const duplicateItems = (diffPreview?.items ?? []).filter(
+      (item) => item.status === "NEW" && item.isDuplicateSuspect === true,
+    );
+    setDiffActions((current) => {
+      const next = { ...current };
+      for (const item of duplicateItems) next[item.rowIndex] = "KEEP_EXISTING";
+      return next;
+    });
   };
 
   return (
@@ -1539,6 +1561,17 @@ export function ImportWizard({
               <div>
                 <p className="font-semibold">{t("import.completedTitle")}</p>
                 <p className="text-sm text-muted-foreground">{result.message}</p>
+                {(result.skippedDuplicateCount ?? 0) > 0 ? (
+                  <Alert
+                    variant="warning"
+                    className="mt-2 py-2 text-[11px]"
+                    data-testid="import-result-duplicate-skipped"
+                  >
+                    {t("import.duplicate.resultSkipped", {
+                      count: result.skippedDuplicateCount ?? 0,
+                    })}
+                  </Alert>
+                ) : null}
                 <ul className="mt-1 space-y-0.5 text-[11px] text-muted-foreground">
                   <li>
                     {t("import.incomeImported", { count: result.incomeImported ?? 0 })} ·{" "}
@@ -2082,6 +2115,7 @@ export function ImportWizard({
             confirmPocket={confirmReversePocket}
             onConfirmPocketChange={setConfirmReversePocket}
             duplicateBlocked={duplicateBlocked}
+            onDiscardExactDuplicates={handleDiscardExactDuplicates}
             onRetry={() => setDiffReloadNonce((value) => value + 1)}
           />
           <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">

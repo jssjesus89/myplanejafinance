@@ -83,6 +83,15 @@ export type DemoAuditLog = {
   createdAt: string;
 };
 
+export type DemoDuplicateDismissal = {
+  id: string;
+  userId: string;
+  txIdA: string;
+  txIdB: string;
+  reason: string | null;
+  createdAt: string;
+};
+
 export type DemoLoginFailureLock = {
   id: string;
   email: string;
@@ -112,6 +121,7 @@ export type DemoState = {
   creditCardStatements: CreditCardStatement[];
   payslips: Payslip[];
   auditLogs: DemoAuditLog[];
+  duplicateDismissals: DemoDuplicateDismissal[];
   tokens: DemoToken[];
   passwordHistory: DemoPasswordHistory[];
   recoveryCodes: DemoRecoveryCode[];
@@ -474,6 +484,7 @@ export async function buildDemoSeed(): Promise<DemoState> {
     creditCardStatements: [],
     payslips: [],
     auditLogs: [],
+    duplicateDismissals: [],
     tokens: [],
     passwordHistory: [
       {

@@ -102,6 +102,7 @@ node -e "console.log(require('crypto').randomBytes(32).toString('base64'))"
 | `npm run db:seed` | Seed anonimizado de referência. |
 | `npm run test:e2e` | Testes E2E com Playwright. |
 | `npm run docs:generate` | Gera `docs/REFERENCE.md` e atualiza a doc técnica. |
+| `npm run tx:dedupe` | Revisão/eliminação segura de duplicidades (`--dry-run` padrão, `--print-sql` somente leitura; `--apply` exige `--i-understand` + `--confirm-group`/`--only-high`). |
 
 ## Estrutura
 

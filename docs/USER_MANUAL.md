@@ -1,6 +1,6 @@
 # Manual do Usuário — Consultor Financeiro
 
-> Versão 1.9 · Atualizado em dezembro de 2026
+> Versão 1.10 · Atualizado em dezembro de 2026
 >
 > Este manual é a fonte oficial de uso do produto. A página **Manual do usuário** dentro da aplicação
 > renderiza exatamente este arquivo.
@@ -29,6 +29,7 @@
 20. [Idioma e cores semânticas](#20-idioma-e-cores-semânticas)
 21. [Laboratório Visual e privacidade dos gráficos](#21-laboratório-visual-e-privacidade-dos-gráficos)
 22. [Instalar no celular (Android e iPhone)](#22-instalar-no-celular-android-e-iphone)
+23. [Duplicidades de lançamentos](#23-duplicidades-de-lançamentos)
 
 ---
 
@@ -404,11 +405,17 @@ clicável com ícone discreto de expansão e a dica *“Clique para ver a compos
    reembolso corporativo/receita de trabalho (o app sugere a categoria **Reembolsos Corporativos** para
    vinculá-la a despesas pendentes); em **Estorno**, o escopo é herdado da compra.
 6. Se for parcelado, informe parcela atual e total.
-7. Salve.
+7. Salve. Se já existir um lançamento com a **mesma data, mesmo valor e mesma conta anonimizada** (ou
+   sem conta/legado), o app **não grava silenciosamente**: abre o alerta **“Possível despesa em
+   duplicidade”** (ou “Possível lançamento em duplicidade” nos demais tipos) com a escolha **Não
+   lançar** (padrão) ou **Lançar mesmo assim**. Veja a seção 23.
 
 ### 5.2 Editar e excluir
 
 - Clique no lançamento para editar.
+- Ao alterar **data, valor, conta ou tipo** de um lançamento, o app refaz a checagem de duplicidade e
+  pode exibir o mesmo alerta antes de salvar (com a opção **“Não alertar novamente para este par”**).
+  Edições que não mudam esses campos (por exemplo, apenas categoria) não disparam o alerta.
 - Use o ícone de lixeira para excluir; a ação abre um modal de confirmação e não pode ser desfeita.
 - Se o lançamento for uma **despesa Profissional já Recebida** (creditada no cofre), o modal exibe um
   aviso específico: **Excluir e estornar do cofre**. Ao confirmar, o servidor exclui o lançamento e
@@ -788,6 +795,14 @@ lançamentos com o que já foi importado e mostra um dos três status: **Documen
 idêntico já importado em [data]** ou **Já importado com diferenças**. Reimportar um documento idêntico
 não duplica nada e o envio fica bloqueado. Veja a seção 6.16 para revisar diferenças e substituir
 lançamentos com segurança.
+
+**Proteção adicional contra duplicidades (v1.10).** Mesmo quando o hash/fingerprint não coincide (por
+exemplo, um lote antigo sem `contentHash`, uma descrição ligeiramente diferente ou a reimportação do
+mesmo extrato em uma **conta nova**), o wizard sinaliza linhas suspeitas por **data + valor +
+instituição/conta anonimizada** — inclusive duplicidades **dentro do próprio arquivo** e transações
+legadas **sem conta**. Essas linhas aparecem no banner **“Possível lançamento em duplicidade”** com a
+ação padrão **Não lançar**; para lançar mesmo assim é preciso escolher **Lançar mesmo assim** na
+linha ou **Descartar todas as duplicidades exatas** para manter o padrão seguro. Veja a seção 23.
 
 ### 6.11 Categorização e reembolso automáticos
 
@@ -1769,6 +1784,97 @@ popups bloqueando a tela.
   `manifest-src 'self'`, `worker-src 'self' blob:` e `img-src 'self' data: blob:`. O Service Worker é
   registrado somente em produção (ou com flag explícita de testes), sem interferir no
   desenvolvimento.
+
+---
+
+## 23. Duplicidades de lançamentos
+
+O app detecta lançamentos potencialmente duplicados comparando **data civil**, **valor exato em
+centavos**, **tipo** e **conta anonimizada** (`Conta 01`, `Conta 02`... ou `Sem conta`). A conta é
+sempre um rótulo neutro: nenhum nome de banco, COMPE, ISPB, logo ou dado bancário é usado ou exibido.
+
+### 23.1 O que é considerado duplicidade
+
+- **Alta confiança:** mesma data, mesmo valor, mesmo tipo, **mesma conta** e descrição equivalente.
+- **Média / Sem conta:** mesma data e valor com pelo menos um lançamento **sem conta** (legado) ou, na
+  mesma conta, descrição divergente (texto truncado, erro de leitura etc.). **Sempre exige sua
+  confirmação** — nunca é excluído automaticamente.
+- **Colisão sanitizada:** descrições genéricas de anonimização (como `PIX ENVIADO [PESSOA REMOVIDA]`
+  ou `[CNPJ REMOVIDO]`) na mesma data, valor e conta. O app exibe o aviso: *“Descrições sanitizadas
+  idênticas podem representar pessoas ou destinatários diferentes — confirme antes de excluir.”*
+- **Contas diferentes preenchidas** (`Conta 01` ≠ `Conta 02`) **não** bloqueiam lançamentos manuais.
+  Na varredura e na importação para uma conta nova, dados idênticos entre contas diferentes aparecem
+  como suspeita de confiança média (por exemplo, o mesmo extrato importado em duas contas), apenas
+  para revisão humana.
+- **Parcelas e cartões:** parcelas diferentes (`01/10` × `02/10`), faturas diferentes ou meses de
+  referência distintos nunca são tratados como duplicidade; linhas de holerites diferentes também não.
+- **Dentro do mesmo arquivo:** linhas repetidas no lote são sinalizadas como duplicidade intra-arquivo.
+
+### 23.2 Alerta ao lançar ou editar manualmente
+
+Antes de gravar, o app compara o lançamento com os existentes do mesmo dia:
+
+1. O diálogo âmbar **“Possível despesa em duplicidade”** (ou **“Possível lançamento em duplicidade”**)
+   mostra lado a lado **Já registrado no sistema** × **Novo lançamento**, com data, descrição
+   sanitizada, conta, categoria, forma de pagamento, escopo e valor.
+2. A ação padrão e o foco inicial ficam em **Não lançar** — o formulário continua aberto para você
+   corrigir o que precisar.
+3. Para gravar mesmo assim, clique em **Lançar mesmo assim**. Opcionalmente marque **“Não alertar
+   novamente para este par”** para dispensar futuros avisos entre esses dois lançamentos.
+4. Ao editar um lançamento, o alerta aparece apenas quando data, valor, conta ou tipo são alterados.
+
+### 23.3 Janela “Revisar duplicidades”
+
+Acesse de três formas:
+
+- Pelo banner **“X possível(is) duplicidade(s) encontrada(s)”** no **Dashboard** e em **Lançamentos**,
+  botão **Revisar duplicidades**.
+- Pelo botão **Varrer duplicidades** em **Lançamentos** e em **Configurações** (seção **Duplicidades
+  de lançamentos**).
+- Dentro do modal **Detalhamento de gastos por categoria**, pelo botão **Revisar duplicidades**.
+
+A janela abre em Drawer lateral (tela cheia no celular) com:
+
+- **Resumo do impacto:** valor possivelmente duplicado em centavos (ex.: “R$ 1.183,26 possivelmente
+  duplicados em 1 grupo(s)”) e contagem por confiança.
+- **Filtros:** **Todas | Alta confiança | Média / Sem conta | Colisão sanitizada | Ignoradas** e botão
+  **Varrer novamente**.
+- **Cartões por grupo:** cada lançamento candidato mostra data, descrição sanitizada, **Conta**
+  (`Conta 01`, `Conta 02` ou `Sem conta`), categoria, forma de pagamento, escopo, origem (Importado/
+  Manual + data de criação), selos de conciliação/reembolso/ajuste manual, valor e o selo
+  **Recomendado manter**. O app sugere manter, nesta ordem: lançamento conciliado; reembolso já
+  recebido/pendente; editado manualmente; com conta vinculada; mais antigo/importado.
+- **Escolha e ações:** selecione o rádio do lançamento que deseja **manter** (padrão: recomendado) e
+  clique em **Excluir duplicata(s)**; ou clique em **Manter ambas (não é duplicidade)** para mover o
+  grupo para **Ignoradas**, onde o botão **Voltar para revisão** o traz de volta.
+- **Ação em lote:** **Excluir duplicatas recomendadas (alta confiança)** atua apenas em grupos de alta
+  confiança da mesma conta. Grupos médios, colisões sanitizadas, contas diferentes, reembolsos
+  recebidos e lançamentos conciliados são sempre ignorados pela ação em lote.
+- **Confirmações extras:** se a exclusão remover uma despesa Profissional já recebida, o app pede
+  confirmação para estornar o valor do cofre de reembolsos (com trava em zero); se remover um
+  lançamento conciliado (fatura, holerite ou transferência entre contas), pede confirmação e restaura
+  automaticamente a ponta oposta. O último lançamento do grupo nunca é excluído.
+- **Estado vazio positivo:** “Nenhuma duplicidade encontrada nos lançamentos analisados.”
+
+### 23.4 Detalhamento de gastos por categoria
+
+O modal **Detalhamento de gastos por categoria** (Dashboard) ganhou a coluna **Conta** anonimizada
+(`Conta 01`, `Conta 02`... ou `Sem conta`). Linhas que pertencem a um grupo suspeito no período
+recebem **destaque âmbar** e o selo **Possível duplicidade**, e um banner no topo do modal mostra a
+quantidade de lançamentos suspeitos com o atalho **Revisar duplicidades**. Ao excluir uma duplicata
+na janela de revisão, os totais, subtotais, pílulas de categoria, linhas e contagem do modal são
+atualizados **imediatamente**, sem recarregar a página.
+
+### 23.5 Privacidade e segurança
+
+- Nenhuma descrição sensível, nome de banco, COMPE, ISPB, fingerprint ou vínculo bruto é enviado à
+  auditoria; os eventos registram apenas códigos e contadores agregados.
+- Com o **Modo Discreto** (`Ctrl/Cmd+Shift+H`) ativo, valores, impactos e deltas da janela ficam
+  mascarados no DOM, `title` e `aria-label`.
+- **Excluir uma duplicata é definitivo** no app. Em caso de dúvida, use **Manter ambas (não é
+  duplicidade)**; você pode reverter essa decisão depois em **Ignoradas → Voltar para revisão**.
+- Operadores com acesso ao servidor podem conferir e eliminar duplicidades por linha de comando com
+  `npm run tx:dedupe` (por padrão em `--dry-run`, somente leitura), conforme a Documentação Técnica.
 
 ---
 

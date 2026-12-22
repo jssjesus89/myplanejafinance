@@ -18,6 +18,11 @@ import { fingerprint } from "@/lib/crypto";
 import { normalizePaymentMethod } from "@/lib/finance/payment-method";
 import { effectiveTransactionScope } from "@/lib/finance/scope";
 import type {
+  DuplicateConfidence,
+  DuplicateInstitutionRule,
+  DuplicateReason,
+} from "@/lib/transactions/duplicates";
+import type {
   ImportDocumentType,
   PaymentMethod,
   ReimbursementStatus,
@@ -132,6 +137,22 @@ export type RefundPocketImpact = {
   projectedPocketBalance?: number | null;
 };
 
+export type ImportDuplicateMatch = {
+  id: string;
+  occurredAt: string;
+  amount: number;
+  description: string;
+  categoryId?: string | null;
+  accountAlias: string | null;
+  paymentMethod: PaymentMethod | null;
+  isReconciled: boolean;
+  reimbursementStatus: ReimbursementStatus | string | null;
+  createdAt: string;
+  confidence: DuplicateConfidence;
+  institutionRule: DuplicateInstitutionRule;
+  reasons: DuplicateReason[];
+};
+
 export type ImportDiffItem = {
   rowIndex: number;
   status: ImportDiffStatus;
@@ -147,6 +168,23 @@ export type ImportDiffItem = {
   affectsReconciliation: boolean;
   provisionalBlocked: boolean;
   refundPocketImpact?: RefundPocketImpact | null;
+  /** Duplicidade suspeita por data + valor + instituição (mesmo quando status = NEW). */
+  isDuplicateSuspect?: boolean;
+  duplicateConfidence?: DuplicateConfidence | null;
+  duplicateInstitutionRule?: DuplicateInstitutionRule | null;
+  duplicateReasons?: DuplicateReason[];
+  duplicateMatches?: ImportDuplicateMatch[];
+  /** Linha repetida dentro do próprio lote enviado (ocorrência posterior). */
+  isIntraBatchDuplicate?: boolean;
+  intraBatchDuplicateOfRowIndex?: number | null;
+};
+
+export type ImportDuplicateSummary = {
+  total: number;
+  highCount: number;
+  mediumCount: number;
+  sanitizedCollisionCount: number;
+  intraBatchCount: number;
 };
 
 export type ImportDiffCounts = {

@@ -12,6 +12,7 @@ import { getMessages } from "@/lib/i18n/messages";
 import { cn } from "@/lib/utils";
 import { CategoriesManager } from "./categories-manager";
 import { TransactionsManager } from "./transactions-manager";
+import { DuplicatesBanner } from "@/components/transactions/duplicates-banner";
 
 export async function generateMetadata(): Promise<Metadata> {
   const locale = await getServerLocale();
@@ -77,11 +78,14 @@ export default async function TransactionsPage({
           initialCounts={categoryCounts}
         />
       ) : (
-        <TransactionsManager
-          initialTransactions={transactions}
-          categories={categories}
-          openNew={params.new === "1"}
-        />
+        <>
+          <DuplicatesBanner variant="transactions" />
+          <TransactionsManager
+            initialTransactions={transactions}
+            categories={categories}
+            openNew={params.new === "1"}
+          />
+        </>
       )}
     </div>
   );

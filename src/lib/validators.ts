@@ -310,6 +310,7 @@ const transactionFields = {
   installmentTotal: z.coerce.number().int().min(1).max(999).nullable().optional(),
   source: importSourceSchema.optional(),
   paymentMethod: paymentMethodSchema.nullable().optional(),
+  accountId: z.string().trim().min(1).max(64).nullable().optional(),
   notes: z.string().max(500).nullable().optional(),
 };
 
@@ -327,6 +328,10 @@ export const transactionCreateSchema = z
     /** Quando true, memoriza a regra de escopo para o estabelecimento. */
     memorizeScopeRule: z.boolean().optional(),
     confirmReversePocket: z.boolean().optional(),
+    /** Confirmação explícita após 409 DUPLICATE_DETECTED ("Lançar mesmo assim"). */
+    allowDuplicate: z.boolean().optional(),
+    /** Opcional: grava DuplicateDismissal entre o novo lançamento e cada match. */
+    dismissDuplicatePairs: z.boolean().optional(),
   })
   .strict();
 
@@ -344,9 +349,69 @@ export const transactionUpdateSchema = z
      * `statementId`, `payslipId`) ao alterar o `type` de um lançamento vinculado.
      */
     confirmUnlink: z.boolean().optional(),
+    /** Confirmação explícita após 409 DUPLICATE_DETECTED ("Lançar mesmo assim"). */
+    allowDuplicate: z.boolean().optional(),
+    /** Opcional: grava DuplicateDismissal entre o lançamento editado e cada match. */
+    dismissDuplicatePairs: z.boolean().optional(),
   })
   .partial()
   .strict();
+
+/* -------------------------------------------------------------------------- */
+/* Duplicidades de lançamentos                                                */
+/* -------------------------------------------------------------------------- */
+
+export const duplicateConfidenceSchema = z.enum([
+  "HIGH",
+  "MEDIUM",
+  "LOW_SANITIZED_COLLISION",
+]);
+
+export const duplicateScanSchema = z
+  .object({
+    includeDismissed: z.boolean().optional(),
+    month: z
+      .string()
+      .regex(/^\d{4}-\d{2}$/, "Competência inválida (use YYYY-MM).")
+      .optional(),
+    accountId: z.string().trim().min(1).max(64).optional(),
+    minConfidence: duplicateConfidenceSchema.optional(),
+  })
+  .strict();
+
+const duplicateIdSchema = z.string().trim().min(1).max(64);
+
+export const duplicateDeleteItemSchema = z
+  .object({
+    id: duplicateIdSchema,
+    expectedUpdatedAt: z.string().trim().min(1).max(64),
+  })
+  .strict();
+
+export const duplicateResolveSchema = z.discriminatedUnion("action", [
+  z
+    .object({
+      action: z.literal("KEEP_AND_DELETE_OTHERS"),
+      keepId: duplicateIdSchema,
+      deleteItems: z.array(duplicateDeleteItemSchema).min(1).max(50),
+      confirmReversePocket: z.boolean().optional(),
+      confirmUnlink: z.boolean().optional(),
+    })
+    .strict(),
+  z
+    .object({
+      action: z.literal("DISMISS_GROUP"),
+      transactionIds: z.array(duplicateIdSchema).min(2).max(50),
+      reason: z.enum(["NOT_DUPLICATE", "USER_CONFIRMED"]).optional(),
+    })
+    .strict(),
+  z
+    .object({
+      action: z.literal("UNDISMISS_GROUP"),
+      transactionIds: z.array(duplicateIdSchema).min(2).max(50),
+    })
+    .strict(),
+]);
 
 const normalizeKeywordValue = (value: string) =>
   value
@@ -602,6 +667,8 @@ export const importBatchSchema = z
     replaceDocumentMetadata: z.boolean().optional(),
     /** Confirmação explícita do ajuste no cofre blindado (RefundPocket). */
     confirmReversePocket: z.boolean().optional(),
+    /** Confirmação explícita para inserir também linhas suspeitas de duplicidade. */
+    allowDuplicate: z.boolean().optional(),
   })
   .strict();
 

@@ -45,7 +45,10 @@ import { Dialog } from "@/components/ui/dialog";
 import { Input, Select, Textarea } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { AmountValue, MoneyColorLegend } from "@/components/ui/amount-value";
+import { DuplicateLaunchDialog } from "@/components/transactions/duplicate-launch-dialog";
 import { ApiError, deleteJson, patchJson, postJson } from "@/lib/client";
+import type { DuplicateMatchDto } from "@/lib/repository";
+import type { DuplicateConfidence } from "@/lib/transactions/duplicates";
 import { useI18n } from "@/lib/i18n/provider";
 import { normalizeMerchantKey } from "@/lib/categorizer";
 import {
@@ -242,6 +245,14 @@ export function TransactionsManager({
     categoryName: string;
   } | null>(null);
   const [typeChangeNotice, setTypeChangeNotice] = React.useState<TypeChangeNotice | null>(null);
+  const [duplicateDialog, setDuplicateDialog] = React.useState<{
+    payload: Record<string, unknown>;
+    confirmReversePocket: boolean;
+    type: TransactionType;
+    matches: DuplicateMatchDto[];
+    confidence: DuplicateConfidence;
+  } | null>(null);
+  const [duplicateBusy, setDuplicateBusy] = React.useState(false);
   const quickEdit = useCategoryQuickEdit({ transactions });
 
   React.useEffect(() => {
@@ -696,6 +707,7 @@ export function TransactionsManager({
     setError(null);
     setReverseDialog(null);
     setUnlinkDialog(null);
+    setDuplicateDialog(null);
     setTypeNotice(null);
     setTypeChangeNotice(null);
     setScopeActionError(null);
@@ -718,6 +730,7 @@ export function TransactionsManager({
     setError(null);
     setReverseDialog(null);
     setUnlinkDialog(null);
+    setDuplicateDialog(null);
     setTypeNotice(null);
     setTypeChangeNotice(null);
     setScopeActionError(null);
@@ -725,9 +738,19 @@ export function TransactionsManager({
   };
 
   const saveTransaction = React.useCallback(
-    async (payload: Record<string, unknown>, confirmReversePocket: boolean): Promise<boolean> => {
+    async (
+      payload: Record<string, unknown>,
+      confirmReversePocket: boolean,
+      duplicateOptions?: { allowDuplicate?: boolean; dismissDuplicatePairs?: boolean },
+    ): Promise<boolean> => {
       setSaving(true);
       setError(null);
+      const requestPayload: Record<string, unknown> = {
+        ...payload,
+        ...(confirmReversePocket ? { confirmReversePocket: true } : {}),
+        ...(duplicateOptions?.allowDuplicate ? { allowDuplicate: true } : {}),
+        ...(duplicateOptions?.dismissDuplicatePairs ? { dismissDuplicatePairs: true } : {}),
+      };
       try {
         if (editing) {
           const data = await patchJson<{
@@ -735,10 +758,7 @@ export function TransactionsManager({
             categoryAutoMapped?: boolean;
             typeChanged?: boolean;
             unlinkedKinds?: string[];
-          }>(`/api/transactions/${editing.id}`, {
-            ...payload,
-            ...(confirmReversePocket ? { confirmReversePocket: true } : {}),
-          });
+          }>(`/api/transactions/${editing.id}`, requestPayload);
           setTransactions((list) =>
             list.map((item) => (item.id === editing.id ? data.transaction : item)),
           );
@@ -760,17 +780,32 @@ export function TransactionsManager({
         } else {
           const data = await postJson<{ transaction: Transaction }>(
             "/api/transactions",
-            payload,
+            requestPayload,
           );
           setTransactions((list) => [data.transaction, ...list]);
         }
         setDialogOpen(false);
         setReverseDialog(null);
         setUnlinkDialog(null);
+        setDuplicateDialog(null);
         setScopeActionError(null);
         router.refresh();
         return true;
       } catch (err) {
+        if (err instanceof ApiError && err.status === 409 && err.code === "DUPLICATE_DETECTED") {
+          const matches = Array.isArray(err.data.matches)
+            ? (err.data.matches as DuplicateMatchDto[])
+            : [];
+          const confidence = (err.data.confidence as DuplicateConfidence | undefined) ?? "MEDIUM";
+          setDuplicateDialog({
+            payload: requestPayload,
+            confirmReversePocket,
+            type: (payload.type as TransactionType | undefined) ?? editing?.type ?? "EXPENSE",
+            matches,
+            confidence,
+          });
+          return false;
+        }
         setError(transactionErrorText(err, t, "transactions.saveError"));
         return false;
       } finally {
@@ -779,6 +814,22 @@ export function TransactionsManager({
     },
     [categoryName, editing, router, t, typeNotice],
   );
+
+  const confirmDuplicateLaunch = async ({ dismissPair }: { dismissPair: boolean }) => {
+    if (!duplicateDialog) return;
+    setDuplicateBusy(true);
+    try {
+      const ok = await saveTransaction(
+        duplicateDialog.payload,
+        duplicateDialog.confirmReversePocket,
+        { allowDuplicate: true, dismissDuplicatePairs: dismissPair },
+      );
+      setDuplicateDialog(null);
+      if (!ok) setDuplicateBusy(false);
+    } finally {
+      setDuplicateBusy(false);
+    }
+  };
 
   const finalizeSubmit = async (payload: Record<string, unknown>) => {
     const scope: TransactionScope = form.type === "TRANSFER" ? "PERSONAL" : form.scope;
@@ -997,6 +1048,19 @@ export function TransactionsManager({
   const linkContextText = editingLinkKinds
     .map((kind) => t(`transactions.link.${kind}` as MessageKey))
     .join(" ");
+  const duplicateProposed = duplicateDialog
+    ? {
+        type: duplicateDialog.type,
+        description: String(duplicateDialog.payload.description ?? ""),
+        amount: Number(duplicateDialog.payload.amount ?? 0),
+        date: String(duplicateDialog.payload.occurredAt ?? "")
+          .slice(0, 10) || new Date().toISOString().slice(0, 10),
+        categoryId: (duplicateDialog.payload.categoryId as string | null) ?? null,
+        paymentMethod: (duplicateDialog.payload.paymentMethod as PaymentMethod | null) ?? null,
+        scope: (duplicateDialog.payload.scope as TransactionScope) ?? "PERSONAL",
+        accountAlias: null,
+      }
+    : null;
 
   return (
     <div className="space-y-5">
@@ -1674,6 +1738,7 @@ export function TransactionsManager({
           if (!open) {
             setReverseDialog(null);
             setUnlinkDialog(null);
+            setDuplicateDialog(null);
             setTypeNotice(null);
             setScopeActionError(null);
           }
@@ -2029,6 +2094,7 @@ export function TransactionsManager({
                 setDialogOpen(false);
                 setReverseDialog(null);
                 setUnlinkDialog(null);
+                setDuplicateDialog(null);
                 setTypeNotice(null);
                 setScopeActionError(null);
               }}
@@ -2109,6 +2175,22 @@ export function TransactionsManager({
           router.refresh();
         }}
       />
+
+      {duplicateDialog && duplicateProposed ? (
+        <DuplicateLaunchDialog
+          open
+          proposed={duplicateProposed}
+          matches={duplicateDialog.matches}
+          confidence={duplicateDialog.confidence}
+          categories={categories}
+          busy={duplicateBusy || saving}
+          onCancel={() => {
+            if (duplicateBusy) return;
+            setDuplicateDialog(null);
+          }}
+          onConfirm={(options) => void confirmDuplicateLaunch(options)}
+        />
+      ) : null}
     </div>
   );
 }

@@ -68,6 +68,7 @@ import { LoginSecurityBanner } from "./login-security-banner";
 import { DashboardDrilldownProvider } from "./drilldown/dashboard-drilldown-provider";
 import { DashboardDrilldownDrawer } from "./drilldown/dashboard-drilldown-drawer";
 import { DrilldownMetricCard } from "./drilldown/drilldown-metric-card";
+import { DuplicatesBanner } from "@/components/transactions/duplicates-banner";
 
 export const dynamic = "force-dynamic";
 
@@ -309,6 +310,7 @@ export default async function DashboardPage({
 
       {view === "current" ? (
         <>
+          <DuplicatesBanner variant="dashboard" />
           <DashboardDrilldownProvider
             dataset={drilldown}
             initialDetail={initialDetail}
@@ -504,6 +506,10 @@ export default async function DashboardPage({
                   periodTransactions={data.periodTransactions}
                   periodLabel={periodLabelLocalized}
                   categories={data.categories}
+                  periodMonth={period.month ?? period.end.slice(0, 7)}
+                  accountAliases={Object.fromEntries(
+                    consolidatedReport.accounts.map((account) => [account.id, account.displayAlias]),
+                  )}
                 />
               </CardContent>
             </Card>

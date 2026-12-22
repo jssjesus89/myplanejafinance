@@ -15,6 +15,8 @@ import {
   type ImportDiffCounts,
   type ImportDiffItem,
   type ImportDocumentStatus,
+  type ImportDuplicateMatch,
+  type ImportDuplicateSummary,
   type ImportMetadataDiffEntry,
 } from "@/lib/import/diff";
 import {
@@ -83,6 +85,26 @@ import {
   type AccountsConsolidatedSummary,
   type PublicAccountDto,
 } from "@/lib/accounts/consolidated";
+import {
+  confidenceSeverity,
+  detectDuplicateGroups,
+  detectIntraBatchDuplicates,
+  duplicateCandidateFromRowId,
+  findDuplicateMatches,
+  isIntraBatchDuplicateForRow,
+  moneyToCents,
+  pairKey,
+  summarizeDuplicateGroups,
+  type DuplicateCandidate,
+  type DuplicateConfidence,
+  type DuplicateGroup,
+  type DuplicateGroupItem,
+  type DuplicateInstitutionRule,
+  type DuplicateKeepReason,
+  type DuplicateLinkKind,
+  type DuplicateReason,
+  type DuplicateSummary,
+} from "@/lib/transactions/duplicates";
 import { sanitizeLegacyImportMetadata } from "@/lib/import/metadata";
 import { sanitizeDescription } from "@/lib/sanitizer";
 import { env } from "@/lib/env";
@@ -2222,6 +2244,7 @@ export async function updateTransactionAtomic(
     if (input.paymentMethod !== undefined) {
       tx.paymentMethod = normalizePaymentMethod(input.paymentMethod);
     }
+    if (input.accountId !== undefined) tx.accountId = input.accountId;
     if (input.statementId !== undefined) tx.statementId = input.statementId;
     if (input.payslipId !== undefined) tx.payslipId = input.payslipId;
     if (input.notes !== undefined) tx.notes = input.notes;
@@ -2328,6 +2351,7 @@ export async function updateTransactionAtomic(
     if (input.paymentMethod !== undefined) {
       data.paymentMethod = normalizePaymentMethod(input.paymentMethod) as any;
     }
+    if (input.accountId !== undefined) data.accountId = input.accountId;
     if (input.statementId !== undefined) data.statementId = input.statementId;
     if (input.payslipId !== undefined) data.payslipId = input.payslipId;
     if (input.notes !== undefined) {
@@ -3798,6 +3822,7 @@ export async function resetFinancialData(
     state.payslips = [];
     state.refundPockets.set(userId, 0);
     state.accountFingerprints = {};
+    state.duplicateDismissals = [];
     const primaryDemoAccount =
       state.accounts
         .slice()
@@ -3844,6 +3869,7 @@ export async function resetFinancialData(
       orderBy: [{ sortOrder: "asc" }, { createdAt: "asc" }, { id: "asc" }],
     });
     const primaryAccount = existingAccounts[0] ?? null;
+    await tx.duplicateDismissal?.deleteMany({ where: { userId } });
     const transactions = await tx.transaction.deleteMany({ where: { userId } });
     const debts = await tx.debt.deleteMany({ where: { userId } });
     const recurring = await tx.recurringExpense.deleteMany({ where: { userId } });
@@ -3942,6 +3968,11 @@ export async function deleteTransactionWithPocket(
       return { ok: false, code: "CONFIRM_REVERSE_POCKET_REQUIRED" };
     }
     state.transactions.splice(index, 1);
+    if (Array.isArray(state.duplicateDismissals)) {
+      state.duplicateDismissals = state.duplicateDismissals.filter(
+        (item) => item.txIdA !== id && item.txIdB !== id,
+      );
+    }
     let reversedPocketAmount = 0;
     let pocketBalance = state.refundPockets.get(userId) ?? 0;
     if (isReceivedProfessional) {
@@ -6022,6 +6053,7 @@ export type ImportDiffPreviewResult = {
   hasMetadataDiff: boolean;
   counts: ImportDiffCounts;
   items: ImportDiffItem[];
+  duplicateSummary: ImportDuplicateSummary;
   allUnchangedNoMetadata: boolean;
   targetAccount: { id: string; displayAlias: string } | null;
   targetAccountIsNew: boolean;
@@ -6149,6 +6181,230 @@ async function getRefundPocketBalanceReadOnly(userId: string): Promise<number> {
  * Monta o preview de diff (estritamente read-only) para o wizard/API.
  * Re-sanitiza descrições no servidor e nunca persiste nada.
  */
+function diffExistingToDuplicateCandidate(
+  tx: DiffExistingTransaction,
+  aliasMap: Map<string, string>,
+): DuplicateCandidate {
+  return {
+    id: tx.id,
+    type: tx.type,
+    description: tx.description,
+    amount: tx.amount,
+    occurredAt: tx.occurredAt,
+    accountId: tx.accountId ?? null,
+    accountAlias: tx.accountId ? aliasMap.get(tx.accountId) ?? null : null,
+    categoryId: tx.categoryId ?? null,
+    categoryName: null,
+    categorySlug: null,
+    categoryIsDefault: true,
+    paymentMethod: normalizePaymentMethod(tx.paymentMethod),
+    scope: tx.scope ?? null,
+    isReimbursable: Boolean(tx.isReimbursable),
+    reimbursementStatus: tx.reimbursementStatus ?? "NONE",
+    source: null,
+    statementId: tx.statementId ?? null,
+    payslipId: tx.payslipId ?? null,
+    transferGroupId: tx.transferGroupId ?? null,
+    manualTypeOverride: Boolean(tx.manualTypeOverride),
+    manuallyEdited: Boolean(tx.manualTypeOverride),
+    installmentCurrent: tx.installmentCurrent ?? null,
+    installmentTotal: tx.installmentTotal ?? null,
+    referenceMonth: tx.referenceMonth ?? null,
+    createdAt: tx.updatedAt,
+    updatedAt: tx.updatedAt,
+  };
+}
+
+/**
+ * Anota os itens NEW do diff com duplicidades suspeitas por data + valor +
+ * instituição (accountId), incluindo legado/sem conta e duplicidade
+ * intra-arquivo. Nunca altera `status`/contagens existentes do diff.
+ */
+async function annotateImportDuplicateSuspects(input: {
+  userId: string;
+  documentType: ImportDocumentType | null;
+  newItems: DiffNewItem[];
+  items: ImportDiffItem[];
+  existingTransactions: DiffExistingTransaction[];
+  targetAccountId: string | null;
+  targetAccountIsNew: boolean;
+  accounts: Account[];
+}): Promise<ImportDuplicateSummary> {
+  const summary: ImportDuplicateSummary = {
+    total: 0,
+    highCount: 0,
+    mediumCount: 0,
+    sanitizedCollisionCount: 0,
+    intraBatchCount: 0,
+  };
+  const { documentType, newItems, items } = input;
+  if (!documentType || documentType === "PAYSLIP" || newItems.length === 0) {
+    return summary;
+  }
+  const aliasMap = new Map(
+    input.accounts.map((account) => [account.id, account.displayAlias ?? "Conta 01"]),
+  );
+
+  let existingCandidates: DuplicateCandidate[] = [];
+  if (documentType === "BANK_STATEMENT") {
+    const hasTarget = Boolean(input.targetAccountId) || input.targetAccountIsNew;
+    if (hasTarget) {
+      if (isDemoMode()) {
+        const state = await getDemoState();
+        const statementMonthById = new Map(
+          state.creditCardStatements.map((statement) => [statement.id, statement.referenceMonth]),
+        );
+        existingCandidates = state.transactions
+          .filter((tx) => {
+            if (tx.statementId || tx.payslipId) return false;
+            const method = normalizePaymentMethod(tx.paymentMethod);
+            return method !== "CREDIT_CARD" && method !== "PAYROLL";
+          })
+          .map((tx) => mapDemoDuplicateCandidate(tx, aliasMap, statementMonthById));
+      } else {
+        const rows = await db().transaction.findMany({
+          where: {
+            userId: input.userId,
+            statementId: null,
+            payslipId: null,
+            OR: [{ paymentMethod: null }, { paymentMethod: { notIn: ["CREDIT_CARD", "PAYROLL"] } }],
+          },
+          include: {
+            category: { select: { name: true, slug: true, isDefault: true } },
+            statement: { select: { referenceMonth: true } },
+          },
+        });
+        existingCandidates = rows.map((row: any) =>
+          mapPrismaDuplicateCandidate(row, aliasMap),
+        );
+      }
+    }
+  } else {
+    existingCandidates = input.existingTransactions.map((tx) =>
+      diffExistingToDuplicateCandidate(tx, aliasMap),
+    );
+  }
+
+  const newAccountId =
+    documentType === "BANK_STATEMENT"
+      ? input.targetAccountId ?? (input.targetAccountIsNew ? "__new_account__" : "__unassigned__")
+      : null;
+  const includeCross =
+    documentType === "BANK_STATEMENT" && input.targetAccountIsNew === true;
+
+  const intraDuplicates =
+    documentType === "BANK_STATEMENT" || documentType === "CREDIT_CARD" || documentType === "OTHER_EXPENSE"
+      ? detectIntraBatchDuplicates(
+          newItems.map((item) => ({
+            rowIndex: item.rowIndex,
+            date: item.date,
+            occurredAt: item.occurredAt,
+            description: item.description,
+            amount: item.amount,
+            type: item.type,
+            accountId: newAccountId,
+            paymentMethod: item.paymentMethod ?? null,
+            installmentCurrent: item.installmentCurrent ?? null,
+            installmentTotal: item.installmentTotal ?? null,
+            referenceMonth: item.referenceMonth ?? null,
+          })),
+        )
+      : [];
+  const intraByRow = new Map(intraDuplicates.map((entry) => [entry.rowIndex, entry]));
+  const newByRow = new Map(newItems.map((item) => [item.rowIndex, item]));
+
+  for (const item of items) {
+    if (item.status !== "NEW") continue;
+    const newItem = newByRow.get(item.rowIndex);
+    if (!newItem) continue;
+    const intra = intraByRow.get(item.rowIndex) ?? null;
+    const candidate: DuplicateCandidate = {
+      id: duplicateCandidateFromRowId(item.rowIndex),
+      type: newItem.type,
+      description: newItem.description,
+      amount: newItem.amount,
+      occurredAt: newItem.occurredAt ?? `${newItem.date}T12:00:00.000Z`,
+      accountId: newAccountId,
+      accountAlias: newAccountId && aliasMap.has(newAccountId) ? aliasMap.get(newAccountId) ?? null : null,
+      paymentMethod: newItem.paymentMethod ?? null,
+      installmentCurrent: newItem.installmentCurrent ?? null,
+      installmentTotal: newItem.installmentTotal ?? null,
+      referenceMonth: newItem.referenceMonth ?? null,
+      source: "IMPORT",
+    };
+    const found =
+      existingCandidates.length > 0
+        ? findDuplicateMatches(candidate, existingCandidates, {
+            includeCrossAccountIdentical: includeCross,
+          })
+        : null;
+    if (!found && !intra) continue;
+
+    let confidence: DuplicateConfidence | null = found?.confidence ?? null;
+    const reasons = new Set<DuplicateReason>();
+    let institutionRule: DuplicateInstitutionRule | null = null;
+    if (found) {
+      let worstMatchSeverity = -1;
+      for (const match of found.matches) {
+        for (const reason of match.reasons) reasons.add(reason);
+        const severity = confidenceSeverity(match.confidence);
+        if (severity > worstMatchSeverity) {
+          worstMatchSeverity = severity;
+          institutionRule = match.institutionRule;
+        }
+      }
+      if (!institutionRule) institutionRule = found.matches[0]?.institutionRule ?? null;
+    }
+    if (intra) {
+      for (const reason of intra.reasons) reasons.add(reason);
+      if (
+        !confidence ||
+        confidenceSeverity(intra.confidence) > confidenceSeverity(confidence)
+      ) {
+        confidence = intra.confidence;
+      }
+      if (!institutionRule) institutionRule = intra.institutionRule;
+    }
+    const matches: ImportDuplicateMatch[] = found
+      ? found.matches.map((match) => ({
+          id: match.candidate.id,
+          occurredAt: duplicateIso(match.candidate.occurredAt),
+          amount: n(match.candidate.amount),
+          description: sanitizeDuplicateDescription(match.candidate.description),
+          categoryId: match.candidate.categoryId ?? null,
+          accountAlias: match.candidate.accountAlias ?? null,
+          paymentMethod: normalizePaymentMethod(match.candidate.paymentMethod),
+          isReconciled: Boolean(
+            match.candidate.statementId ||
+              match.candidate.payslipId ||
+              match.candidate.transferGroupId,
+          ),
+          reimbursementStatus: match.candidate.reimbursementStatus ?? "NONE",
+          createdAt: duplicateIso(match.candidate.createdAt ?? match.candidate.occurredAt),
+          confidence: match.confidence,
+          institutionRule: match.institutionRule,
+          reasons: match.reasons,
+        }))
+      : [];
+
+    item.isDuplicateSuspect = true;
+    item.duplicateConfidence = confidence ?? "MEDIUM";
+    item.duplicateInstitutionRule = institutionRule;
+    item.duplicateReasons = Array.from(reasons);
+    item.duplicateMatches = matches;
+    if (intra) {
+      item.isIntraBatchDuplicate = true;
+      item.intraBatchDuplicateOfRowIndex = intra.duplicateOfRowIndex;
+    }
+    summary.total += 1;
+    if (item.duplicateConfidence === "HIGH") summary.highCount += 1;
+    else if (item.duplicateConfidence === "MEDIUM") summary.mediumCount += 1;
+    else summary.sanitizedCollisionCount += 1;
+    if (item.isIntraBatchDuplicate) summary.intraBatchCount += 1;
+  }
+  return summary;
+}
+
 export async function buildImportDiffPreview(
   userId: string,
   input: ImportDiffPreviewInput,
@@ -6492,6 +6748,17 @@ export async function buildImportDiffPreview(
     manualEditedIds,
   });
 
+  const duplicateSummary = await annotateImportDuplicateSuspects({
+    userId,
+    documentType,
+    newItems,
+    items,
+    existingTransactions,
+    targetAccountId,
+    targetAccountIsNew,
+    accounts,
+  });
+
   const roundedPocketBalance = roundDiffMoney(pocketBalance);
   for (const item of items) {
     if (item.affectsRefundPocket && item.refundPocketImpact) {
@@ -6719,6 +6986,7 @@ export async function buildImportDiffPreview(
     hasMetadataDiff: metadataDiff.length > 0,
     counts: resolved.counts,
     items,
+    duplicateSummary,
     allUnchangedNoMetadata: resolved.allUnchangedNoMetadata,
     targetAccount: targetAccount
       ? { id: targetAccount.id, displayAlias: targetAccount.displayAlias ?? "Conta 01" }
@@ -7392,3 +7660,1258 @@ export async function getAdminStats() {
   const [users, transactions] = await Promise.all([db().user.count(), db().transaction.count()]);
   return { users, transactions };
 }
+
+/* ========================================================================== */
+/* Duplicidades de lançamentos — serviço server-side (demo + Prisma)           */
+/* ========================================================================== */
+
+export type DuplicateTransactionDto = {
+  id: string;
+  type: TransactionType;
+  occurredAt: string;
+  occurredDate: string;
+  amount: number;
+  description: string;
+  categoryId: string | null;
+  categoryName: string | null;
+  categorySlug: string | null;
+  categoryIsDefault: boolean;
+  paymentMethod: PaymentMethod | null;
+  scope: TransactionScope;
+  isReimbursable: boolean;
+  accountAlias: string | null;
+  source: ImportSource;
+  isReconciled: boolean;
+  linkKinds: DuplicateLinkKind[];
+  reimbursementStatus: ReimbursementStatus;
+  manualTypeOverride: boolean;
+  installmentCurrent: number | null;
+  installmentTotal: number | null;
+  createdAt: string;
+  updatedAt: string;
+  isRecommendedKeep: boolean;
+  isReceivedProfessional: boolean;
+  isIntraBatchDuplicate?: boolean;
+  intraBatchDuplicateOfRowIndex?: number | null;
+};
+
+export type DuplicateGroupDto = {
+  key: string;
+  type: TransactionType;
+  occurredDate: string;
+  amount: number;
+  amountCents: number;
+  confidence: DuplicateConfidence;
+  institutionRule: DuplicateInstitutionRule;
+  reasons: DuplicateReason[];
+  dismissed: boolean;
+  recommendedKeepId: string;
+  recommendedKeepReason: DuplicateKeepReason;
+  items: DuplicateTransactionDto[];
+  deleteCandidateIds: string[];
+  potentialDuplicateCountCents: number;
+  potentialDuplicateCents: number;
+  isCrossAccount: boolean;
+};
+
+export type DuplicateScanResult = {
+  groups: DuplicateGroupDto[];
+  summary: DuplicateSummary;
+  scannedCount: number;
+};
+
+export type DuplicateMatchDto = {
+  id: string;
+  occurredAt: string;
+  amount: number;
+  description: string;
+  categoryId: string | null;
+  paymentMethod: PaymentMethod | null;
+  scope: TransactionScope;
+  accountAlias: string | null;
+  isReconciled: boolean;
+  reimbursementStatus: ReimbursementStatus;
+  createdAt: string;
+  confidence: DuplicateConfidence;
+  institutionRule: DuplicateInstitutionRule;
+  reasons: DuplicateReason[];
+};
+
+export type DuplicateResolveInput =
+  | {
+      action: "KEEP_AND_DELETE_OTHERS";
+      keepId: string;
+      deleteItems: Array<{ id: string; expectedUpdatedAt: string }>;
+      confirmReversePocket?: boolean;
+      confirmUnlink?: boolean;
+    }
+  | {
+      action: "DISMISS_GROUP";
+      transactionIds: string[];
+      reason?: "NOT_DUPLICATE" | "USER_CONFIRMED";
+    }
+  | {
+      action: "UNDISMISS_GROUP";
+      transactionIds: string[];
+    };
+
+export type DuplicateResolveResult =
+  | {
+      ok: true;
+      action: "KEEP_AND_DELETE_OTHERS";
+      keepId: string;
+      deletedIds: string[];
+      deletedCount: number;
+      reversedPocketAmount: number;
+      pocketBalance: number | null;
+      unlinkedOppositeIds: string[];
+      reconciledCrossAccountPairs: number;
+      reconciledPayslipTransactions: number;
+      snapshotsRebuilt: true;
+    }
+  | {
+      ok: true;
+      action: "DISMISS_GROUP" | "UNDISMISS_GROUP";
+      dismissedCount: number;
+      transactionIds: string[];
+    }
+  | {
+      ok: false;
+      code:
+        | "NOT_FOUND"
+        | "GROUP_INVALID"
+        | "DUPLICATE_CONFLICT"
+        | "CONFIRM_REVERSE_POCKET_REQUIRED"
+        | "CONFIRM_UNLINK_REQUIRED";
+      conflictingIds?: string[];
+      expectedUpdatedAt?: Record<string, string>;
+      pocketImpact?: { count: number; totalAmount: number };
+      unlinkImpact?: { count: number; kinds: DuplicateLinkKind[] };
+    };
+
+function duplicateIso(value: unknown, fallback?: string): string {
+  if (value instanceof Date) return value.toISOString();
+  if (typeof value === "string" && value) {
+    const parsed = new Date(value);
+    return Number.isNaN(parsed.getTime()) ? value : parsed.toISOString();
+  }
+  return fallback ?? new Date(0).toISOString();
+}
+
+const DUPLICATE_BANK_NAME_PATTERN =
+  /\b(?:itau|itaú|unibanco|uniclass|iti|caixa(?:\s+econ[oô]mica)?|nubank|nu\s+pagamentos|bradesco|next(?:\s+pagamentos)?|santander|banco\s+do\s+brasil|bb|banrisul|inter(?:\s+medium)?|btg(?:\s+pactual)?|pagbank|pagseguro|mercado\s+pago|mercadopago|c6(?:\s+bank)?|picpay|cora|safra|sicredi|sicoob|bancoob|neon|stone|original|digio|agibank|will\s+bank|xp\s+investimentos)\b/gi;
+const DUPLICATE_BANK_CODE_PATTERN = /\b(?:compe|ispb)\s*[:#-]?\s*\d+\b/gi;
+
+function sanitizeDuplicateDescription(description: string): string {
+  const result = sanitizeDescription(String(description ?? ""), { transactionContext: true });
+  // Descrições legadas podem conter nome de instituição (ex.: "FATURA PAGA ITAU");
+  // o DTO de duplicidades nunca expõe nome de banco/COMPE/ISPB.
+  const scrubbed = result.text
+    .replace(DUPLICATE_BANK_NAME_PATTERN, "[BANCO REMOVIDO]")
+    .replace(DUPLICATE_BANK_CODE_PATTERN, "[BANCO REMOVIDO]");
+  return scrubbed.slice(0, 120);
+}
+
+function isReceivedProfessionalTransaction(tx: Transaction): boolean {
+  const scope = effectiveTransactionScope({
+    type: tx.type,
+    scope: tx.scope ?? null,
+    isReimbursable: tx.isReimbursable ?? false,
+    categorySlug: tx.category?.slug ?? null,
+    category: tx.category ?? null,
+    paymentMethod: tx.paymentMethod ?? null,
+  });
+  return (
+    tx.type === "EXPENSE" && scope === "PROFESSIONAL" && tx.reimbursementStatus === "RECEIVED"
+  );
+}
+
+function manuallyEditedFlag(createdAt: unknown, updatedAt: unknown, manualTypeOverride: boolean) {
+  if (manualTypeOverride) return true;
+  const created = createdAt instanceof Date ? createdAt.getTime() : Date.parse(String(createdAt ?? ""));
+  const updated = updatedAt instanceof Date ? updatedAt.getTime() : Date.parse(String(updatedAt ?? ""));
+  return Number.isFinite(created) && Number.isFinite(updated) && updated - created > 60_000;
+}
+
+function mapDemoDuplicateCandidate(
+  tx: Transaction,
+  aliasMap: Map<string, string>,
+  statementMonthById: Map<string, string>,
+): DuplicateCandidate {
+  return {
+    id: tx.id,
+    type: tx.type,
+    description: tx.description,
+    amount: tx.amount,
+    occurredAt: tx.occurredAt,
+    accountId: tx.accountId ?? null,
+    accountAlias: tx.accountId ? aliasMap.get(tx.accountId) ?? null : null,
+    categoryId: tx.categoryId ?? tx.category?.id ?? null,
+    categoryName: tx.category?.name ?? null,
+    categorySlug: tx.category?.slug ?? null,
+    categoryIsDefault: tx.category?.isDefault !== false,
+    paymentMethod: normalizePaymentMethod(tx.paymentMethod),
+    scope: tx.scope ?? effectiveTransactionScope(tx),
+    isReimbursable: Boolean(tx.isReimbursable),
+    reimbursementStatus: tx.reimbursementStatus ?? "NONE",
+    source: tx.source ?? "MANUAL",
+    statementId: tx.statementId ?? null,
+    payslipId: tx.payslipId ?? null,
+    transferGroupId: tx.transferGroupId ?? null,
+    manualTypeOverride: Boolean(tx.manualTypeOverride),
+    manuallyEdited: manuallyEditedFlag(
+      tx.createdAt,
+      tx.updatedAt ?? tx.createdAt,
+      Boolean(tx.manualTypeOverride),
+    ),
+    installmentCurrent: tx.installmentCurrent ?? null,
+    installmentTotal: tx.installmentTotal ?? null,
+    referenceMonth: tx.statementId ? statementMonthById.get(tx.statementId) ?? null : null,
+    cleanFingerprint: tx.cleanFingerprint ?? null,
+    createdAt: tx.createdAt,
+    updatedAt: tx.updatedAt ?? tx.createdAt,
+  };
+}
+
+function mapPrismaDuplicateCandidate(
+  raw: any,
+  aliasMap: Map<string, string>,
+): DuplicateCandidate {
+  const category = raw.category ?? null;
+  const scope = effectiveTransactionScope({
+    type: raw.type,
+    scope: raw.scope ?? null,
+    isReimbursable: raw.isReimbursable ?? false,
+    categorySlug: category?.slug ?? null,
+    category,
+    paymentMethod: normalizePaymentMethod(raw.paymentMethod),
+  });
+  return {
+    id: raw.id,
+    type: raw.type,
+    description: raw.description ?? "",
+    amount: n(raw.amount),
+    occurredAt: duplicateIso(raw.occurredAt),
+    accountId: raw.accountId ?? null,
+    accountAlias: raw.accountId ? aliasMap.get(raw.accountId) ?? null : null,
+    categoryId: raw.categoryId ?? null,
+    categoryName: category?.name ?? null,
+    categorySlug: category?.slug ?? null,
+    categoryIsDefault: category?.isDefault !== false,
+    paymentMethod: normalizePaymentMethod(raw.paymentMethod),
+    scope,
+    isReimbursable: Boolean(raw.isReimbursable),
+    reimbursementStatus: raw.reimbursementStatus ?? "NONE",
+    source: raw.source ?? "MANUAL",
+    statementId: raw.statementId ?? null,
+    payslipId: raw.payslipId ?? null,
+    transferGroupId: raw.transferGroupId ?? null,
+    manualTypeOverride: Boolean(raw.manualTypeOverride),
+    manuallyEdited: manuallyEditedFlag(
+      raw.createdAt,
+      raw.updatedAt ?? raw.createdAt,
+      Boolean(raw.manualTypeOverride),
+    ),
+    installmentCurrent: raw.installmentCurrent ?? null,
+    installmentTotal: raw.installmentTotal ?? null,
+    referenceMonth: raw.statement?.referenceMonth ?? null,
+    cleanFingerprint: raw.cleanFingerprint ?? null,
+    createdAt: duplicateIso(raw.createdAt),
+    updatedAt: duplicateIso(raw.updatedAt ?? raw.createdAt),
+  };
+}
+
+async function loadDuplicateAliasMap(userId: string): Promise<Map<string, string>> {
+  if (isDemoMode()) {
+    const state = await getDemoState();
+    return new Map(state.accounts.map((account) => [account.id, account.displayAlias ?? "Conta 01"]));
+  }
+  const rows = await db().account.findMany({
+    where: { userId },
+    select: { id: true, displayAlias: true },
+  });
+  return new Map(rows.map((row: any) => [row.id, row.displayAlias ?? "Conta 01"]));
+}
+
+function isMissingDuplicateDismissalTable(error: unknown) {
+  const candidate = error as { code?: string; message?: string } | null;
+  if (!candidate) return false;
+  if (candidate.code === "P2021") return true;
+  const message = String(candidate.message ?? "");
+  return (
+    message.includes("DuplicateDismissal") &&
+    /does not exist|não existe|nao existe/i.test(message)
+  );
+}
+
+export async function listDuplicateDismissals(userId: string): Promise<
+  Array<{ txIdA: string; txIdB: string; reason: string | null; createdAt: string }>
+> {
+  if (isDemoMode()) {
+    const state = await getDemoState();
+    return (state.duplicateDismissals ?? [])
+      .filter((item) => item.userId === userId)
+      .map((item) => ({
+        txIdA: item.txIdA,
+        txIdB: item.txIdB,
+        reason: item.reason,
+        createdAt: item.createdAt,
+      }));
+  }
+  try {
+    // Antes de `prisma migrate deploy` a tabela pode não existir. `to_regclass`
+    // evita erro/log ruidoso do Prisma em leituras (varredura/CLI dry-run).
+    const tableRows = await db().$queryRaw<
+      Array<{ tableName: string | null }>
+    >`SELECT to_regclass('"DuplicateDismissal"')::text AS "tableName"`;
+    const tableName = Array.isArray(tableRows) ? tableRows[0]?.tableName ?? null : null;
+    if (!tableName) return [];
+    const rows = await db().duplicateDismissal.findMany({
+      where: { userId },
+      select: { txIdA: true, txIdB: true, reason: true, createdAt: true },
+    });
+    return rows.map((row: any) => ({
+      txIdA: row.txIdA,
+      txIdB: row.txIdB,
+      reason: row.reason ?? null,
+      createdAt: duplicateIso(row.createdAt),
+    }));
+  } catch (error) {
+    // Fail-safe de implantação: corrida entre checagem e criação da tabela.
+    if (isMissingDuplicateDismissalTable(error)) return [];
+    throw error;
+  }
+}
+
+async function loadDismissedPairKeys(userId: string): Promise<Set<string>> {
+  const rows = await listDuplicateDismissals(userId);
+  return new Set(rows.map((row) => pairKey(row.txIdA, row.txIdB)));
+}
+
+function normalizeDismissalPairs(
+  idsOrPairs: string[] | Array<{ a: string; b: string }>,
+): Array<{ txIdA: string; txIdB: string }> {
+  const pairs: Array<{ txIdA: string; txIdB: string }> = [];
+  const seen = new Set<string>();
+  const addPair = (a: string, b: string) => {
+    if (!a || !b || a === b) return;
+    const txIdA = a < b ? a : b;
+    const txIdB = a < b ? b : a;
+    const key = `${txIdA}::${txIdB}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    pairs.push({ txIdA, txIdB });
+  };
+  if (idsOrPairs.length > 0 && typeof idsOrPairs[0] === "string") {
+    const ids = Array.from(new Set(idsOrPairs as string[]));
+    for (let i = 0; i < ids.length; i += 1) {
+      for (let j = i + 1; j < ids.length; j += 1) addPair(ids[i]!, ids[j]!);
+    }
+  } else {
+    for (const pair of idsOrPairs as Array<{ a: string; b: string }>) {
+      addPair(pair.a, pair.b);
+    }
+  }
+  return pairs;
+}
+
+export async function createDuplicateDismissals(
+  userId: string,
+  pairs: Array<{ a: string; b: string }>,
+  reason?: string | null,
+): Promise<number> {
+  const normalized = normalizeDismissalPairs(pairs);
+  if (normalized.length === 0) return 0;
+  const safeReason =
+    reason === "NOT_DUPLICATE" || reason === "USER_CONFIRMED" ? reason : "NOT_DUPLICATE";
+  if (isDemoMode()) {
+    const state = await getDemoState();
+    if (!Array.isArray(state.duplicateDismissals)) state.duplicateDismissals = [];
+    let created = 0;
+    const now = new Date().toISOString();
+    for (const pair of normalized) {
+      const exists = state.duplicateDismissals.some(
+        (item) =>
+          item.userId === userId &&
+          item.txIdA === pair.txIdA &&
+          item.txIdB === pair.txIdB,
+      );
+      if (exists) continue;
+      state.duplicateDismissals.push({
+        id: `dup-${randomUUID()}`,
+        userId,
+        txIdA: pair.txIdA,
+        txIdB: pair.txIdB,
+        reason: safeReason,
+        createdAt: now,
+      });
+      created += 1;
+    }
+    return created;
+  }
+  const data = normalized.map((pair) => ({
+    userId,
+    txIdA: pair.txIdA,
+    txIdB: pair.txIdB,
+    reason: safeReason,
+  }));
+  const result = await db().duplicateDismissal.createMany({ data, skipDuplicates: true });
+  return result.count ?? 0;
+}
+
+export async function removeDuplicateDismissals(
+  userId: string,
+  transactionIds: string[],
+): Promise<number> {
+  const pairs = normalizeDismissalPairs(transactionIds);
+  if (pairs.length === 0) return 0;
+  if (isDemoMode()) {
+    const state = await getDemoState();
+    const before = (state.duplicateDismissals ?? []).length;
+    state.duplicateDismissals = (state.duplicateDismissals ?? []).filter((item) => {
+      if (item.userId !== userId) return true;
+      return !pairs.some((pair) => pair.txIdA === item.txIdA && pair.txIdB === item.txIdB);
+    });
+    return before - (state.duplicateDismissals?.length ?? 0);
+  }
+  const result = await db().duplicateDismissal.deleteMany({
+    where: {
+      userId,
+      OR: pairs.map((pair) => ({ txIdA: pair.txIdA, txIdB: pair.txIdB })),
+    },
+  });
+  return result.count ?? 0;
+}
+
+function duplicateCandidateInputFromTransaction(
+  tx: Partial<Transaction> & {
+    id?: string;
+    description?: string;
+    amount?: number;
+    occurredAt?: string | Date;
+  },
+): DuplicateCandidate {
+  const amount = Number(tx.amount ?? 0);
+  const occurredAt = duplicateIso(tx.occurredAt ?? new Date());
+  return {
+    id: tx.id ?? "__candidate__",
+    type: (tx.type ?? "EXPENSE") as TransactionType,
+    description: tx.description ?? "",
+    amount,
+    occurredAt,
+    accountId: tx.accountId ?? null,
+    accountAlias: null,
+    categoryId: tx.categoryId ?? tx.category?.id ?? null,
+    categoryName: tx.category?.name ?? null,
+    categorySlug: tx.category?.slug ?? null,
+    categoryIsDefault: tx.category?.isDefault !== false,
+    paymentMethod: normalizePaymentMethod(tx.paymentMethod),
+    scope: tx.scope ?? effectiveTransactionScope(tx),
+    isReimbursable: Boolean(tx.isReimbursable),
+    reimbursementStatus: tx.reimbursementStatus ?? "NONE",
+    source: tx.source ?? "MANUAL",
+    statementId: tx.statementId ?? null,
+    payslipId: tx.payslipId ?? null,
+    transferGroupId: tx.transferGroupId ?? null,
+    manualTypeOverride: Boolean(tx.manualTypeOverride),
+    manuallyEdited: Boolean(tx.manualTypeOverride),
+    installmentCurrent: tx.installmentCurrent ?? null,
+    installmentTotal: tx.installmentTotal ?? null,
+    referenceMonth: null,
+    cleanFingerprint: tx.cleanFingerprint ?? null,
+    createdAt: tx.createdAt ?? occurredAt,
+    updatedAt: tx.updatedAt ?? tx.createdAt ?? occurredAt,
+  };
+}
+
+export function buildDuplicateCandidateFromInput(input: {
+  id?: string;
+  type?: TransactionType | string | null;
+  description?: string;
+  amount?: number;
+  occurredAt?: string | Date | null;
+  accountId?: string | null;
+  categoryId?: string | null;
+  paymentMethod?: PaymentMethod | string | null;
+  scope?: TransactionScope | string | null;
+  isReimbursable?: boolean | null;
+  reimbursementStatus?: ReimbursementStatus | string | null;
+  source?: ImportSource | string | null;
+  statementId?: string | null;
+  payslipId?: string | null;
+  transferGroupId?: string | null;
+  manualTypeOverride?: boolean | null;
+  installmentCurrent?: number | null;
+  installmentTotal?: number | null;
+  createdAt?: string | Date | null;
+  updatedAt?: string | Date | null;
+  accountAlias?: string | null;
+}): DuplicateCandidate {
+  const occurredAt = duplicateIso(input.occurredAt ?? new Date());
+  return {
+    id: input.id ?? "__new_candidate__",
+    type: (input.type ?? "EXPENSE") as TransactionType,
+    description: input.description ?? "",
+    amount: Number(input.amount ?? 0),
+    occurredAt,
+    accountId: input.accountId ?? null,
+    accountAlias: input.accountAlias ?? null,
+    categoryId: input.categoryId ?? null,
+    paymentMethod: normalizePaymentMethod(input.paymentMethod),
+    scope: input.scope ?? effectiveTransactionScope({ type: input.type ?? "EXPENSE", scope: input.scope ?? null, isReimbursable: Boolean(input.isReimbursable) }),
+    isReimbursable: Boolean(input.isReimbursable),
+    reimbursementStatus: input.reimbursementStatus ?? "NONE",
+    source: input.source ?? "MANUAL",
+    statementId: input.statementId ?? null,
+    payslipId: input.payslipId ?? null,
+    transferGroupId: input.transferGroupId ?? null,
+    manualTypeOverride: Boolean(input.manualTypeOverride),
+    manuallyEdited: Boolean(input.manualTypeOverride),
+    installmentCurrent: input.installmentCurrent ?? null,
+    installmentTotal: input.installmentTotal ?? null,
+    referenceMonth: null,
+    createdAt: input.createdAt ?? occurredAt,
+    updatedAt: input.updatedAt ?? input.createdAt ?? occurredAt,
+  };
+}
+
+export function mergeDuplicateCandidateWithPatch(
+  existing: Transaction,
+  patch: Partial<TransactionInput>,
+): DuplicateCandidate {
+  const base = duplicateCandidateInputFromTransaction(existing);
+  return {
+    ...base,
+    type: (patch.type ?? existing.type) as TransactionType,
+    description: patch.description ?? existing.description,
+    amount: patch.amount !== undefined ? Number(patch.amount) : existing.amount,
+    occurredAt:
+      patch.occurredAt !== undefined ? duplicateIso(patch.occurredAt) : base.occurredAt,
+    accountId:
+      patch.accountId !== undefined ? patch.accountId ?? null : existing.accountId ?? null,
+    paymentMethod:
+      patch.paymentMethod !== undefined
+        ? normalizePaymentMethod(patch.paymentMethod)
+        : normalizePaymentMethod(existing.paymentMethod),
+    scope:
+      patch.scope ??
+      (patch.type !== undefined
+        ? effectiveTransactionScope({
+            type: patch.type,
+            scope: patch.scope ?? null,
+            isReimbursable: patch.isReimbursable ?? existing.isReimbursable,
+          })
+        : existing.scope ?? effectiveTransactionScope(existing)),
+    isReimbursable:
+      patch.isReimbursable !== undefined ? Boolean(patch.isReimbursable) : existing.isReimbursable,
+    reimbursementStatus:
+      patch.reimbursementStatus ?? existing.reimbursementStatus ?? "NONE",
+    statementId:
+      patch.statementId !== undefined ? patch.statementId : existing.statementId ?? null,
+    payslipId: patch.payslipId !== undefined ? patch.payslipId : existing.payslipId ?? null,
+    installmentCurrent:
+      patch.installmentCurrent !== undefined
+        ? patch.installmentCurrent
+        : existing.installmentCurrent ?? null,
+    installmentTotal:
+      patch.installmentTotal !== undefined
+        ? patch.installmentTotal
+        : existing.installmentTotal ?? null,
+    manualTypeOverride:
+      patch.type !== undefined && patch.type !== existing.type
+        ? true
+        : Boolean(existing.manualTypeOverride),
+    updatedAt: existing.updatedAt,
+    createdAt: existing.createdAt,
+  };
+}
+
+function mapDuplicateMatchDto(candidate: DuplicateCandidate): DuplicateMatchDto {
+  const scope = effectiveTransactionScope({
+    type: candidate.type,
+    scope: candidate.scope ?? null,
+    isReimbursable: candidate.isReimbursable ?? false,
+  });
+  return {
+    id: candidate.id,
+    occurredAt: duplicateIso(candidate.occurredAt),
+    amount: n(candidate.amount),
+    description: sanitizeDuplicateDescription(candidate.description),
+    categoryId: candidate.categoryId ?? null,
+    paymentMethod: normalizePaymentMethod(candidate.paymentMethod),
+    scope,
+    accountAlias: candidate.accountAlias ?? null,
+    isReconciled: Boolean(candidate.statementId || candidate.payslipId || candidate.transferGroupId),
+    reimbursementStatus: (candidate.reimbursementStatus as ReimbursementStatus) ?? "NONE",
+    createdAt: duplicateIso(candidate.createdAt ?? candidate.occurredAt),
+    confidence: "HIGH",
+    institutionRule: "EXACT_SAME_ACCOUNT",
+    reasons: [],
+  };
+}
+
+export type DuplicateCheckResult = {
+  confidence: DuplicateConfidence;
+  matches: DuplicateMatchDto[];
+  rawMatches: DuplicateCandidate[];
+};
+
+async function loadDuplicateCandidatesForDay(
+  userId: string,
+  civilDate: string,
+  excludeId?: string | null,
+): Promise<DuplicateCandidate[]> {
+  const start = new Date(`${civilDate}T00:00:00.000Z`);
+  const end = new Date(start.getTime() + 86_400_000);
+  const aliasMap = await loadDuplicateAliasMap(userId);
+  if (isDemoMode()) {
+    const state = await getDemoState();
+    if (!state.users.some((user) => user.id === userId)) return [];
+    const statementMonthById = new Map(
+      state.creditCardStatements.map((statement) => [statement.id, statement.referenceMonth]),
+    );
+    return state.transactions
+      .filter((tx) => tx.id !== excludeId)
+      .filter((tx) => {
+        const when = new Date(tx.occurredAt).getTime();
+        return Number.isFinite(when) && when >= start.getTime() && when < end.getTime();
+      })
+      .map((tx) => mapDemoDuplicateCandidate(tx, aliasMap, statementMonthById));
+  }
+  const rows = await db().transaction.findMany({
+    where: {
+      userId,
+      ...(excludeId ? { id: { not: excludeId } } : {}),
+      occurredAt: { gte: start, lt: end },
+    },
+    include: {
+      category: { select: { name: true, slug: true, isDefault: true } },
+      statement: { select: { referenceMonth: true } },
+    },
+  });
+  return rows.map((row: any) => mapPrismaDuplicateCandidate(row, aliasMap));
+}
+
+/**
+ * Checagem pré-lançamento (criação/edição): compara o candidato contra os
+ * lançamentos do usuário na mesma data civil UTC. Nunca cruza contas diferentes
+ * preenchidas (a menos que `includeCrossAccountIdentical` seja true em revisão).
+ */
+export async function findTransactionDuplicateMatches(
+  userId: string,
+  candidate: DuplicateCandidate,
+  options?: { excludeId?: string | null; includeCrossAccountIdentical?: boolean },
+): Promise<DuplicateCheckResult | null> {
+  const civilDate = candidate.occurredAt ? duplicateIso(candidate.occurredAt).slice(0, 10) : "";
+  if (!civilDate) return null;
+  const existing = await loadDuplicateCandidatesForDay(userId, civilDate, options?.excludeId);
+  if (existing.length === 0) return null;
+  const dismissedPairKeys = await loadDismissedPairKeys(userId);
+  const result = findDuplicateMatches(candidate, existing, {
+    includeCrossAccountIdentical: options?.includeCrossAccountIdentical === true,
+    dismissedPairKeys,
+  });
+  if (!result) return null;
+  const matches: DuplicateMatchDto[] = result.matches.map((match) => ({
+    ...mapDuplicateMatchDto({ ...match.candidate, accountAlias: match.candidate.accountAlias ?? null }),
+    confidence: match.confidence,
+    institutionRule: match.institutionRule,
+    reasons: match.reasons,
+  }));
+  return {
+    confidence: result.confidence,
+    matches,
+    rawMatches: result.matches.map((match) => match.candidate),
+  };
+}
+
+function duplicateItemToDto(item: DuplicateGroupItem): DuplicateTransactionDto {
+  const c = item.candidate;
+  const scope = effectiveTransactionScope({
+    type: c.type,
+    scope: c.scope ?? null,
+    isReimbursable: c.isReimbursable ?? false,
+  });
+  return {
+    id: c.id,
+    type: c.type as TransactionType,
+    occurredAt: duplicateIso(c.occurredAt),
+    occurredDate: item.occurredDate,
+    amount: item.amount,
+    description: sanitizeDuplicateDescription(c.description),
+    categoryId: c.categoryId ?? null,
+    categoryName: c.categoryName ?? null,
+    categorySlug: c.categorySlug ?? null,
+    categoryIsDefault: c.categoryIsDefault !== false,
+    paymentMethod: normalizePaymentMethod(c.paymentMethod),
+    scope,
+    isReimbursable: Boolean(c.isReimbursable),
+    accountAlias: c.accountAlias ?? null,
+    source: (c.source as ImportSource) ?? "MANUAL",
+    isReconciled: item.isReconciled,
+    linkKinds: item.linkKinds,
+    reimbursementStatus: (c.reimbursementStatus as ReimbursementStatus) ?? "NONE",
+    manualTypeOverride: Boolean(c.manualTypeOverride),
+    installmentCurrent: c.installmentCurrent ?? null,
+    installmentTotal: c.installmentTotal ?? null,
+    createdAt: duplicateIso(c.createdAt ?? c.occurredAt),
+    updatedAt: duplicateIso(c.updatedAt ?? c.createdAt ?? c.occurredAt),
+    isRecommendedKeep: item.isRecommendedKeep,
+    isReceivedProfessional: item.isReceivedProfessional,
+  };
+}
+
+function duplicateGroupToDto(group: DuplicateGroup): DuplicateGroupDto {
+  return {
+    key: group.key,
+    type: group.type as TransactionType,
+    occurredDate: group.occurredDate,
+    amount: group.amount,
+    amountCents: group.amountCents,
+    confidence: group.confidence,
+    institutionRule: group.institutionRule,
+    reasons: group.reasons,
+    dismissed: group.dismissed,
+    recommendedKeepId: group.recommendedKeepId,
+    recommendedKeepReason: group.recommendedKeepReason,
+    items: group.items.map(duplicateItemToDto),
+    deleteCandidateIds: group.deleteCandidateIds,
+    potentialDuplicateCountCents: group.potentialDuplicateCountCents,
+    potentialDuplicateCents: group.potentialDuplicateCents,
+    isCrossAccount: group.isCrossAccount,
+  };
+}
+
+function filterGroupsByMinConfidence(
+  groups: DuplicateGroup[],
+  minConfidence?: DuplicateConfidence,
+): DuplicateGroup[] {
+  if (!minConfidence) return groups;
+  const quality: Record<DuplicateConfidence, number> = {
+    HIGH: 3,
+    MEDIUM: 2,
+    LOW_SANITIZED_COLLISION: 1,
+  };
+  const minimum = quality[minConfidence] ?? 1;
+  return groups.filter((group) => quality[group.confidence] >= minimum);
+}
+
+/**
+ * Varredura completa dos lançamentos do usuário (ou filtrada por competência/
+ * conta). Inclui grupos entre contas diferentes apenas quando os dados são
+ * idênticos (possível reimportação em conta duplicada), sempre como MEDIUM e
+ * sem auto-exclusão.
+ */
+export async function scanDuplicateGroups(
+  userId: string,
+  options?: {
+    includeDismissed?: boolean;
+    month?: string;
+    accountId?: string;
+    minConfidence?: DuplicateConfidence;
+  },
+): Promise<DuplicateScanResult> {
+  const aliasMap = await loadDuplicateAliasMap(userId);
+  const dismissals = await listDuplicateDismissals(userId);
+  const dismissedPairKeys = new Set(
+    dismissals.map((item) => pairKey(item.txIdA, item.txIdB)),
+  );
+  let candidates: DuplicateCandidate[] = [];
+
+  if (isDemoMode()) {
+    const state = await getDemoState();
+    const emptySummary: DuplicateSummary = {
+      totalGroups: 0,
+      highCount: 0,
+      mediumCount: 0,
+      sanitizedCollisionCount: 0,
+      potentialDoubleCountCents: 0,
+    };
+    if (!state.users.some((user) => user.id === userId)) {
+      return { groups: [], summary: emptySummary, scannedCount: 0 };
+    }
+    const statementMonthById = new Map(
+      state.creditCardStatements.map((statement) => [statement.id, statement.referenceMonth]),
+    );
+    candidates = state.transactions
+      .filter((tx) => {
+        if (options?.accountId) {
+          if (tx.accountId && tx.accountId !== options.accountId) return false;
+        }
+        if (options?.month) {
+          if (!tx.occurredAt.startsWith(options.month)) return false;
+        }
+        return true;
+      })
+      .map((tx) => mapDemoDuplicateCandidate(tx, aliasMap, statementMonthById));
+  } else {
+    const where: any = { userId };
+    if (options?.accountId) {
+      where.OR = [{ accountId: options.accountId }, { accountId: null }];
+    }
+    if (options?.month) {
+      const [year, monthNumber] = options.month.split("-").map(Number);
+      const start = new Date(Date.UTC(year!, monthNumber! - 1, 1));
+      const end = new Date(Date.UTC(year!, monthNumber!, 1));
+      where.occurredAt = { gte: start, lt: end };
+    }
+    const rows = await db().transaction.findMany({
+      where,
+      include: {
+        category: { select: { name: true, slug: true, isDefault: true } },
+        statement: { select: { referenceMonth: true } },
+      },
+    });
+    candidates = rows.map((row: any) => mapPrismaDuplicateCandidate(row, aliasMap));
+  }
+
+  const includeDismissed = options?.includeDismissed === true;
+  const detected = detectDuplicateGroups(candidates, {
+    includeCrossAccountIdentical: true,
+    dismissedPairKeys,
+    includeDismissed,
+  });
+  const filtered = filterGroupsByMinConfidence(detected, options?.minConfidence);
+  const summary = summarizeDuplicateGroups(filtered);
+  return {
+    groups: filtered.map(duplicateGroupToDto),
+    summary,
+    scannedCount: candidates.length,
+  };
+}
+
+/**
+ * Resolve uma decisão explícita de duplicidade (exclusão com preservação de ao
+ * menos 1 registro, dispensa ou revisão de par dispensado). Tudo é validado
+ * antes de mutar; a exclusão roda em transação com locks `FOR UPDATE`.
+ */
+export async function resolveDuplicateAction(
+  userId: string,
+  input: DuplicateResolveInput,
+): Promise<DuplicateResolveResult> {
+  if (input.action === "DISMISS_GROUP" || input.action === "UNDISMISS_GROUP") {
+    const uniqueIds = Array.from(new Set(input.transactionIds));
+    if (uniqueIds.length < 2) return { ok: false, code: "GROUP_INVALID" };
+    if (isDemoMode()) {
+      const state = await getDemoState();
+      if (!state.users.some((user) => user.id === userId)) {
+        return { ok: false, code: "NOT_FOUND" };
+      }
+      const found = state.transactions.filter((tx) => uniqueIds.includes(tx.id));
+      if (found.length !== uniqueIds.length) return { ok: false, code: "NOT_FOUND" };
+    } else {
+      const count = await db().transaction.count({
+        where: { userId, id: { in: uniqueIds } },
+      });
+      if (count !== uniqueIds.length) return { ok: false, code: "NOT_FOUND" };
+    }
+    if (input.action === "DISMISS_GROUP") {
+      const pairs = normalizeDismissalPairs(uniqueIds).map((pair) => ({
+        a: pair.txIdA,
+        b: pair.txIdB,
+      }));
+      const dismissedCount = await createDuplicateDismissals(
+        userId,
+        pairs,
+        input.reason ?? "NOT_DUPLICATE",
+      );
+      return {
+        ok: true,
+        action: "DISMISS_GROUP",
+        dismissedCount,
+        transactionIds: uniqueIds,
+      };
+    }
+    const dismissedCount = await removeDuplicateDismissals(userId, uniqueIds);
+    return {
+      ok: true,
+      action: "UNDISMISS_GROUP",
+      dismissedCount,
+      transactionIds: uniqueIds,
+    };
+  }
+
+  const deleteIds = Array.from(new Set(input.deleteItems.map((item) => item.id)));
+  if (
+    !input.keepId ||
+    deleteIds.length === 0 ||
+    deleteIds.length !== input.deleteItems.length ||
+    deleteIds.includes(input.keepId)
+  ) {
+    return { ok: false, code: "GROUP_INVALID" };
+  }
+  const deleteSet = new Set(deleteIds);
+  if (isDemoMode()) {
+    const state = await getDemoState();
+    if (!state.users.some((user) => user.id === userId)) {
+      return { ok: false, code: "NOT_FOUND" };
+    }
+    const keep = state.transactions.find((tx) => tx.id === input.keepId);
+    if (!keep) return { ok: false, code: "NOT_FOUND" };
+    const deleteRows: Transaction[] = [];
+    const conflictingIds: string[] = [];
+    const expectedUpdatedAt: Record<string, string> = {};
+    for (const item of input.deleteItems) {
+      const tx = state.transactions.find((row) => row.id === item.id);
+      if (!tx) return { ok: false, code: "NOT_FOUND" };
+      const currentUpdated = tx.updatedAt ?? tx.createdAt;
+      if (!sameVersionTimestamp(item.expectedUpdatedAt, currentUpdated)) {
+        conflictingIds.push(tx.id);
+        expectedUpdatedAt[tx.id] = currentUpdated;
+      }
+      deleteRows.push(tx);
+    }
+    if (conflictingIds.length > 0) {
+      return {
+        ok: false,
+        code: "DUPLICATE_CONFLICT",
+        conflictingIds,
+        expectedUpdatedAt,
+      };
+    }
+    const receivedRows = deleteRows.filter((tx) => isReceivedProfessionalTransaction(tx));
+    if (receivedRows.length > 0 && input.confirmReversePocket !== true) {
+      return {
+        ok: false,
+        code: "CONFIRM_REVERSE_POCKET_REQUIRED",
+        pocketImpact: {
+          count: receivedRows.length,
+          totalAmount: roundDiffMoney(
+            receivedRows.reduce((acc, tx) => acc + Math.abs(tx.amount), 0),
+          ),
+        },
+      };
+    }
+    const linkedRows = deleteRows.filter(
+      (tx) => Boolean(tx.statementId || tx.payslipId || tx.transferGroupId),
+    );
+    if (linkedRows.length > 0 && input.confirmUnlink !== true) {
+      const kinds = new Set<DuplicateLinkKind>();
+      for (const tx of linkedRows) {
+        if (tx.statementId) kinds.add("statement");
+        if (tx.payslipId) kinds.add("payslip");
+        if (tx.transferGroupId) kinds.add("transfer");
+      }
+      return {
+        ok: false,
+        code: "CONFIRM_UNLINK_REQUIRED",
+        unlinkImpact: { count: linkedRows.length, kinds: Array.from(kinds) },
+      };
+    }
+
+    let reversedPocketAmount = 0;
+    for (const tx of receivedRows) {
+      reversedPocketAmount = roundDiffMoney(reversedPocketAmount + Math.abs(tx.amount));
+      demoAdjustRefundPocket(state, userId, -Math.abs(tx.amount));
+    }
+    const unlinkedOppositeIds: string[] = [];
+    if (input.confirmUnlink === true) {
+      for (const tx of deleteRows) {
+        if (!tx.transferGroupId) continue;
+        const groupId = tx.transferGroupId;
+        const oppositeType = oppositeTypeAfterUnlink(tx.type);
+        for (const opposite of state.transactions) {
+          if (opposite.id === tx.id || deleteSet.has(opposite.id)) continue;
+          if (opposite.transferGroupId !== groupId) continue;
+          opposite.type = oppositeType;
+          opposite.scope = "PERSONAL";
+          opposite.isReimbursable = false;
+          opposite.reimbursementStatus = "NONE";
+          opposite.transferGroupId = null;
+          if (oppositeType !== "TRANSFER") {
+            const category =
+              state.categories.find((item) => item.id === opposite.categoryId) ?? null;
+            if (!category || !isCategoryKindCompatible(oppositeType, category.kind)) {
+              const fallback = findFallbackCategory(state.categories, oppositeType);
+              opposite.categoryId = fallback?.id ?? null;
+              opposite.category = fallback ? { ...fallback } : null;
+            }
+          }
+          if (isAutomatedReconciliationNote(opposite.notes)) opposite.notes = null;
+          opposite.updatedAt = nextUpdatedAt(opposite.updatedAt);
+          if (!unlinkedOppositeIds.includes(opposite.id)) unlinkedOppositeIds.push(opposite.id);
+        }
+      }
+    }
+    const deletedIds: string[] = [];
+    state.transactions = state.transactions.filter((tx) => {
+      if (!deleteSet.has(tx.id)) return true;
+      deletedIds.push(tx.id);
+      return false;
+    });
+    if (Array.isArray(state.duplicateDismissals)) {
+      state.duplicateDismissals = state.duplicateDismissals.filter(
+        (item) => !deleteSet.has(item.txIdA) && !deleteSet.has(item.txIdB),
+      );
+    }
+    if (!state.transactions.some((tx) => tx.id === input.keepId)) {
+      // Salvaguarda: jamais permitir grupo sem registro remanescente.
+      return { ok: false, code: "GROUP_INVALID" };
+    }
+    let reconciledCrossAccountPairs = 0;
+    let reconciledPayslipTransactions = 0;
+    try {
+      reconciledCrossAccountPairs = await reconcileCrossAccountTransfers(userId);
+    } catch (error) {
+      console.warn("[duplicates] reconcileCrossAccountTransfers", error);
+    }
+    try {
+      reconciledPayslipTransactions = await reconcilePayslipBankTransactions(userId);
+    } catch (error) {
+      console.warn("[duplicates] reconcilePayslipBankTransactions", error);
+    }
+    await rebuildSnapshotsAfterReconcile(userId);
+    return {
+      ok: true,
+      action: "KEEP_AND_DELETE_OTHERS",
+      keepId: input.keepId,
+      deletedIds,
+      deletedCount: deletedIds.length,
+      reversedPocketAmount,
+      pocketBalance: state.refundPockets.get(userId) ?? 0,
+      unlinkedOppositeIds,
+      reconciledCrossAccountPairs,
+      reconciledPayslipTransactions,
+      snapshotsRebuilt: true,
+    };
+  }
+
+  const client = db();
+  type KeepDeleteCoreOutcome =
+    | Extract<DuplicateResolveResult, { ok: false }>
+    | {
+        ok: true;
+        keepId: string;
+        deletedIds: string[];
+        deletedCount: number;
+        reversedPocketAmount: number;
+        pocketBalance: number | null;
+        unlinkedOppositeIds: string[];
+      };
+  let outcome: KeepDeleteCoreOutcome;
+  try {
+    outcome = await client.$transaction(async (tx: any) => {
+      const allIds = Array.from(new Set([input.keepId, ...deleteIds]));
+      await tx.$queryRaw`SELECT "id" FROM "Transaction" WHERE "userId" = ${userId} AND "id" IN (${Prisma.join(allIds)}) ORDER BY "id" FOR UPDATE`;
+      const rows = await tx.transaction.findMany({
+        where: { userId, id: { in: allIds } },
+        include: { category: true },
+      });
+      const byId = new Map<string, any>(rows.map((row: any) => [row.id, row]));
+      if (!byId.has(input.keepId) || byId.size !== allIds.length) {
+        return { ok: false as const, code: "NOT_FOUND" as const };
+      }
+      const conflictingIds: string[] = [];
+      const expectedUpdatedAt: Record<string, string> = {};
+      const deleteRows: Transaction[] = [];
+      for (const item of input.deleteItems) {
+        const row = byId.get(item.id);
+        if (!row) return { ok: false as const, code: "NOT_FOUND" as const };
+        const currentUpdated = duplicateIso(row.updatedAt ?? row.createdAt);
+        if (!sameVersionTimestamp(item.expectedUpdatedAt, currentUpdated)) {
+          conflictingIds.push(item.id);
+          expectedUpdatedAt[item.id] = currentUpdated;
+        }
+        deleteRows.push(mapTransaction(row));
+      }
+      if (conflictingIds.length > 0) {
+        return {
+          ok: false as const,
+          code: "DUPLICATE_CONFLICT" as const,
+          conflictingIds,
+          expectedUpdatedAt,
+        };
+      }
+      const receivedRows = deleteRows.filter((row) => isReceivedProfessionalTransaction(row));
+      if (receivedRows.length > 0 && input.confirmReversePocket !== true) {
+        return {
+          ok: false as const,
+          code: "CONFIRM_REVERSE_POCKET_REQUIRED" as const,
+          pocketImpact: {
+            count: receivedRows.length,
+            totalAmount: roundDiffMoney(
+              receivedRows.reduce((acc, row) => acc + Math.abs(row.amount), 0),
+            ),
+          },
+        };
+      }
+      const linkedRows = deleteRows.filter((row) =>
+        Boolean(row.statementId || row.payslipId || row.transferGroupId),
+      );
+      if (linkedRows.length > 0 && input.confirmUnlink !== true) {
+        const kinds = new Set<DuplicateLinkKind>();
+        for (const row of linkedRows) {
+          if (row.statementId) kinds.add("statement");
+          if (row.payslipId) kinds.add("payslip");
+          if (row.transferGroupId) kinds.add("transfer");
+        }
+        return {
+          ok: false as const,
+          code: "CONFIRM_UNLINK_REQUIRED" as const,
+          unlinkImpact: { count: linkedRows.length, kinds: Array.from(kinds) },
+        };
+      }
+
+      const unlinkedOppositeIds: string[] = [];
+      const fallbackCategories: Array<{ id: string; slug: string; kind: string }> = [];
+      const ensureFallbackCategories = async () => {
+        if (fallbackCategories.length > 0) return;
+        const found = await tx.category.findMany({
+          where: { userId, slug: { in: ["outras-receitas", "outros"] } },
+        });
+        fallbackCategories.push(...found);
+      };
+      if (input.confirmUnlink === true) {
+        for (const deleted of deleteRows) {
+          if (!deleted.transferGroupId) continue;
+          const groupId = deleted.transferGroupId;
+          await tx.$queryRaw`SELECT "id" FROM "Transaction" WHERE "userId" = ${userId} AND "transferGroupId" = ${groupId} ORDER BY "id" FOR UPDATE`;
+          const opposites = await tx.transaction.findMany({
+            where: { userId, transferGroupId: groupId, id: { notIn: deleteIds } },
+            include: { category: true },
+          });
+          if (opposites.length > 0) await ensureFallbackCategories();
+          const oppositeType = oppositeTypeAfterUnlink(deleted.type);
+          for (const row of opposites) {
+            const opposite = mapTransaction(row);
+            const oppositeData: any = {
+              type: oppositeType as any,
+              scope: "PERSONAL" as any,
+              isReimbursable: false,
+              reimbursementStatus: "NONE" as any,
+              transferGroupId: null,
+              updatedAt: new Date(nextUpdatedAt(opposite.updatedAt)),
+            };
+            if (oppositeType !== "TRANSFER") {
+              const category = opposite.category ?? null;
+              if (!category || !isCategoryKindCompatible(oppositeType, category.kind)) {
+                const fallback = findFallbackCategory(fallbackCategories, oppositeType);
+                oppositeData.categoryId = fallback?.id ?? null;
+              }
+            }
+            if (isAutomatedReconciliationNote(opposite.notes)) {
+              oppositeData.notesEncrypted = null;
+            }
+            await tx.transaction.updateMany({
+              where: { id: row.id, userId, transferGroupId: groupId },
+              data: oppositeData,
+            });
+            if (!unlinkedOppositeIds.includes(row.id)) unlinkedOppositeIds.push(row.id);
+          }
+        }
+      }
+
+      for (const deleted of deleteRows) {
+        const result = await tx.transaction.deleteMany({
+          where: { id: deleted.id, userId },
+        });
+        if (result.count !== 1) throw new Error("DUPLICATE_CONFLICT_RACE");
+      }
+      await tx.duplicateDismissal?.deleteMany({
+        where: {
+          userId,
+          OR: [{ txIdA: { in: deleteIds } }, { txIdB: { in: deleteIds } }],
+        },
+      });
+
+      let reversedPocketAmount = 0;
+      let pocketBalance: number | null = null;
+      for (const deleted of receivedRows) {
+        await tx.refundPocket.upsert({
+          where: { userId },
+          create: { userId, balance: 0 },
+          update: { updatedAt: new Date() },
+        });
+        await tx.$queryRaw`SELECT "id" FROM "RefundPocket" WHERE "userId" = ${userId} FOR UPDATE`;
+        pocketBalance = await adjustRefundPocketInTx(tx, userId, -Math.abs(deleted.amount));
+        reversedPocketAmount = roundDiffMoney(
+          reversedPocketAmount + Math.abs(deleted.amount),
+        );
+      }
+      if (receivedRows.length === 0) {
+        const pocket = await tx.refundPocket.findUnique({ where: { userId } });
+        pocketBalance = pocket ? n(pocket.balance) : 0;
+      }
+      const remaining = await tx.transaction.count({
+        where: { userId, id: input.keepId },
+      });
+      if (remaining < 1) throw new Error("GROUP_INVALID_KEEP_MISSING");
+
+      return {
+        ok: true as const,
+        keepId: input.keepId,
+        deletedIds: deleteIds,
+        deletedCount: deleteIds.length,
+        reversedPocketAmount,
+        pocketBalance,
+        unlinkedOppositeIds,
+      };
+    });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    if (message === "DUPLICATE_CONFLICT_RACE") {
+      return { ok: false, code: "DUPLICATE_CONFLICT" };
+    }
+    if (message === "GROUP_INVALID_KEEP_MISSING") {
+      return { ok: false, code: "GROUP_INVALID" };
+    }
+    throw error;
+  }
+
+  if (!outcome.ok) return outcome;
+
+  let reconciledCrossAccountPairs = 0;
+  let reconciledPayslipTransactions = 0;
+  try {
+    reconciledCrossAccountPairs = await reconcileCrossAccountTransfers(userId);
+  } catch (error) {
+    console.warn("[duplicates] reconcileCrossAccountTransfers", error);
+  }
+  try {
+    reconciledPayslipTransactions = await reconcilePayslipBankTransactions(userId);
+  } catch (error) {
+    console.warn("[duplicates] reconcilePayslipBankTransactions", error);
+  }
+  await rebuildSnapshotsAfterReconcile(userId);
+
+  return {
+    ok: true,
+    action: "KEEP_AND_DELETE_OTHERS",
+    keepId: outcome.keepId,
+    deletedIds: outcome.deletedIds,
+    deletedCount: outcome.deletedCount,
+    reversedPocketAmount: outcome.reversedPocketAmount,
+    pocketBalance: outcome.pocketBalance,
+    unlinkedOppositeIds: outcome.unlinkedOppositeIds,
+    reconciledCrossAccountPairs,
+    reconciledPayslipTransactions,
+    snapshotsRebuilt: true,
+  };
+}
+
+export async function findActiveAccountForUser(
+  userId: string,
+  accountId: string,
+): Promise<{ id: string; displayAlias: string } | null> {
+  if (isDemoMode()) {
+    const state = await getDemoState();
+    const account = state.accounts.find(
+      (item) => item.id === accountId && item.isActive !== false,
+    );
+    return account ? { id: account.id, displayAlias: account.displayAlias ?? "Conta 01" } : null;
+  }
+  const row = await db().account.findFirst({
+    where: { id: accountId, userId, isActive: true },
+    select: { id: true, displayAlias: true },
+  });
+  return row ? { id: row.id, displayAlias: row.displayAlias ?? "Conta 01" } : null;
+}
+
+export {
+  confidenceSeverity as duplicateConfidenceSeverity,
+  detectIntraBatchDuplicates,
+  duplicateCandidateFromRowId,
+  isIntraBatchDuplicateForRow,
+  moneyToCents as duplicateMoneyToCents,
+  type DuplicateCandidate,
+};

@@ -1,4 +1,14 @@
-import { apiError, clientIpHash, guardRequest, json, readJson, requireApiUser } from "@/lib/api";
+import {
+  apiError,
+  clientIpHash,
+  guardRequest,
+  json,
+  rateLimitError,
+  readJsonLimited,
+  requireApiUser,
+} from "@/lib/api";
+import { rateLimit } from "@/lib/auth/rate-limit";
+import { formatRetryAfterPtBr } from "@/lib/retry-after";
 import { normalizeMerchantKey } from "@/lib/categorizer";
 import {
   categoryKindForTransactionType,
@@ -11,12 +21,16 @@ import { rebuildMonthlySnapshots } from "@/lib/monthly-snapshots";
 import { transactionTypeLinkKinds } from "@/lib/reconciliation-display";
 import {
   addAuditLog,
+  createDuplicateDismissals,
   deleteTransactionWithPocket,
+  findActiveAccountForUser,
   findCardStatementMatchForTransaction,
+  findTransactionDuplicateMatches,
   getCategories,
   getRefundPocket,
   getTransactionById,
   getTransactionUnlinkContext,
+  mergeDuplicateCandidateWithPatch,
   updateTransactionAtomic,
   upsertMerchantRule,
 } from "@/lib/repository";
@@ -37,11 +51,23 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
   const auth = await requireApiUser();
   if (auth.response) return auth.response;
 
-  const { id } = await context.params;
-  const body = await readJson(request);
-  if (!body) return apiError("Corpo da requisição inválido.", 400);
+  const limit = await rateLimit(`transaction-write:${auth.user.id}`, 240, 5 * 60 * 1000);
+  if (!limit.success) {
+    return rateLimitError(
+      limit,
+      `Limite de operações em lançamentos atingido. Aguarde ${formatRetryAfterPtBr(limit.retryAfterSeconds)}.`,
+      "RATE_LIMITED",
+    );
+  }
+  const ipHash = clientIpHash(request);
 
-  const parsed = transactionUpdateSchema.safeParse(body);
+  const { id } = await context.params;
+  const bodyResult = await readJsonLimited<Record<string, unknown>>(request);
+  if (!bodyResult.ok) {
+    return apiError(bodyResult.message, bodyResult.status, bodyResult.code);
+  }
+
+  const parsed = transactionUpdateSchema.safeParse(bodyResult.data);
   if (!parsed.success) return apiError(firstError(parsed.error), 422, "VALIDATION_ERROR");
 
   const {
@@ -49,12 +75,21 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
     memorizeScopeRule,
     confirmReversePocket,
     confirmUnlink,
+    allowDuplicate,
+    dismissDuplicatePairs,
     ...updates
   } = parsed.data;
 
   const existingTx = await getTransactionById(auth.user.id, id);
   if (!existingTx) {
     return apiError("Lançamento não encontrado.", 404, "NOT_FOUND");
+  }
+
+  if (typeof updates.accountId === "string") {
+    const account = await findActiveAccountForUser(auth.user.id, updates.accountId);
+    if (!account) {
+      return apiError("Conta selecionada não encontrada ou arquivada.", 422, "INVALID_ACCOUNT");
+    }
   }
 
   const nextType = (updates.type ?? existingTx.type) as TransactionType;
@@ -146,6 +181,61 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
     );
   }
 
+  // Checagem ativa de duplicidade ao editar campos que alteram a identidade
+  // (data/valor/conta/tipo). Ignora o próprio id e pares já dispensados.
+  const existingDate = new Date(existingTx.occurredAt).toISOString().slice(0, 10);
+  const nextOccurred = updates.occurredAt ? new Date(updates.occurredAt) : null;
+  const nextDate = nextOccurred ? nextOccurred.toISOString().slice(0, 10) : existingDate;
+  const duplicateRelevantChange =
+    (updates.amount !== undefined &&
+      Math.round(Number(updates.amount) * 100) !== Math.round(existingTx.amount * 100)) ||
+    (nextOccurred !== null && nextDate !== existingDate) ||
+    (updates.type !== undefined && updates.type !== existingTx.type) ||
+    (updates.accountId !== undefined &&
+      (updates.accountId ?? null) !== (existingTx.accountId ?? null));
+  let duplicateOverrideUsed = false;
+  let duplicateDismissedCount = 0;
+  if (duplicateRelevantChange) {
+    const candidate = {
+      ...mergeDuplicateCandidateWithPatch(existingTx, updates),
+      id: existingTx.id,
+    };
+    const duplicateCheck = await findTransactionDuplicateMatches(auth.user.id, candidate, {
+      excludeId: existingTx.id,
+    });
+    if (duplicateCheck && allowDuplicate !== true) {
+      await addAuditLog({
+        userId: auth.user.id,
+        action: "transaction.duplicate_detected",
+        ipHash,
+        metadata: {
+          mode: "update",
+          matchesCount: duplicateCheck.matches.length,
+          confidence: duplicateCheck.confidence,
+        },
+      });
+      return apiError(
+        "Possível lançamento em duplicidade: já existe lançamento com a mesma data, valor e instituição/conta.",
+        409,
+        "DUPLICATE_DETECTED",
+        {
+          matches: duplicateCheck.matches,
+          confidence: duplicateCheck.confidence,
+        },
+      );
+    }
+    if (duplicateCheck && allowDuplicate === true) {
+      duplicateOverrideUsed = true;
+      if (dismissDuplicatePairs === true) {
+        duplicateDismissedCount = await createDuplicateDismissals(
+          auth.user.id,
+          duplicateCheck.rawMatches.map((match) => ({ a: existingTx.id, b: match.id })),
+          "USER_CONFIRMED",
+        );
+      }
+    }
+  }
+
   // Ação manual "Conciliar como pagamento de fatura" (PATCH { type: "TRANSFER" }):
   // vincula automaticamente à fatura compatível quando houver match de data/valor.
   let matchedStatementId: string | null = null;
@@ -209,10 +299,31 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
           categorySlug: category.slug,
           reimbursable,
         },
-        { ipHash: clientIpHash(request) },
+        { ipHash },
       );
       ruleSaved = true;
     }
+  }
+
+  if (duplicateOverrideUsed) {
+    await addAuditLog({
+      userId: auth.user.id,
+      action: "transaction.duplicate_override",
+      ipHash,
+      metadata: {
+        mode: "update",
+        duplicateOverride: true,
+        dismissedCount: duplicateDismissedCount,
+      },
+    });
+  }
+  if (duplicateDismissedCount > 0) {
+    await addAuditLog({
+      userId: auth.user.id,
+      action: "transaction.duplicate_dismissed",
+      ipHash,
+      metadata: { mode: "update", dismissedCount: duplicateDismissedCount },
+    });
   }
 
   if (updates.type !== undefined || outcome.pocketReversed || outcome.pocketCredited) {
@@ -230,7 +341,7 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
   await addAuditLog({
     userId: auth.user.id,
     action: "transaction.update",
-    ipHash: clientIpHash(request),
+    ipHash,
     metadata: {
       id,
       categoryId: appliedCategoryId,
@@ -252,6 +363,7 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
       pocketCredited: outcome.pocketCredited,
       creditedPocketAmount: outcome.creditedAmount,
       statementId: matchedStatementId,
+      ...(duplicateOverrideUsed ? { duplicateOverride: true } : {}),
     },
   });
   revalidateFinancialPaths();

@@ -2,13 +2,21 @@
 
 import * as React from "react";
 import { useRouter } from "next/navigation";
-import { BriefcaseBusiness, ListFilter, Loader2, User } from "lucide-react";
+import {
+  AlertTriangle,
+  BriefcaseBusiness,
+  ListFilter,
+  Loader2,
+  ScanSearch,
+  User,
+} from "lucide-react";
 import { Alert } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
 import { AmountValue } from "@/components/ui/amount-value";
 import { CategoryChart } from "@/components/charts/category-chart";
+import { DuplicateReviewDrawer, type DuplicateScanResponse } from "@/components/transactions/duplicate-review-drawer";
 import {
   CategoryEditToast,
   CategoryMenu,
@@ -33,10 +41,14 @@ export function CategoryDrilldown({
   periodTransactions,
   periodLabel,
   categories,
+  accountAliases = {},
+  periodMonth,
 }: {
   periodTransactions: Transaction[];
   periodLabel: string;
   categories: Category[];
+  accountAliases?: Record<string, string>;
+  periodMonth?: string;
 }) {
   const router = useRouter();
   const { t, locale, formatDate, categoryName, paymentMethodLabel, formatCurrency } = useI18n();
@@ -47,6 +59,10 @@ export function CategoryDrilldown({
   const [error, setError] = React.useState<string | null>(null);
   const [notice, setNotice] = React.useState<string | null>(null);
   const [overrides, setOverrides] = React.useState<Record<string, Override>>({});
+  const [deletedIds, setDeletedIds] = React.useState<Set<string>>(() => new Set());
+  const [duplicateSuspects, setDuplicateSuspects] = React.useState<Set<string>>(() => new Set());
+  const [duplicatesOpen, setDuplicatesOpen] = React.useState(false);
+  const [duplicatesRescan, setDuplicatesRescan] = React.useState(0);
   const categoryEdit = useCategoryQuickEdit({ transactions: periodTransactions });
 
   // Remove cada ajuste de escopo somente quando o servidor devolve o mesmo estado.
@@ -74,11 +90,43 @@ export function CategoryDrilldown({
 
   const mergedTransactions = React.useMemo(
     () =>
-      categoryEdit.merged.map((transaction) => {
-        const override = overrides[transaction.id];
-        return override ? { ...transaction, ...override } : transaction;
-      }),
-    [categoryEdit.merged, overrides],
+      categoryEdit.merged
+        .filter((transaction) => !deletedIds.has(transaction.id))
+        .map((transaction) => {
+          const override = overrides[transaction.id];
+          return override ? { ...transaction, ...override } : transaction;
+        }),
+    [categoryEdit.merged, overrides, deletedIds],
+  );
+
+  // Duplicidades suspeitas do período (inclui grupos entre contas diferentes
+  // com dados idênticos) para destaque inline + atalho para a janela dedicada.
+  React.useEffect(() => {
+    if (!open) return;
+    let cancelled = false;
+    void postJson<DuplicateScanResponse>("/api/transactions/duplicates/scan", {
+      includeDismissed: false,
+      ...(periodMonth ? { month: periodMonth } : {}),
+    })
+      .then((response) => {
+        if (cancelled) return;
+        const ids = new Set<string>();
+        for (const group of response.groups) {
+          for (const item of group.items) ids.add(item.id);
+        }
+        setDuplicateSuspects(ids);
+      })
+      .catch(() => {
+        if (!cancelled) setDuplicateSuspects(new Set());
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [open, periodMonth, duplicatesRescan]);
+
+  const suspectRowsInView = React.useMemo(
+    () => mergedTransactions.filter((transaction) => duplicateSuspects.has(transaction.id)).length,
+    [mergedTransactions, duplicateSuspects],
   );
 
   const drilldown = React.useMemo(
@@ -203,6 +251,27 @@ export function CategoryDrilldown({
         className="sm:max-w-5xl"
       >
         <div className="space-y-4">
+          {suspectRowsInView > 0 ? (
+            <Alert variant="warning" data-testid="drilldown-duplicates-banner" className="py-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="flex items-center gap-1.5 text-[11px] font-medium">
+                  <AlertTriangle className="size-3.5 shrink-0" aria-hidden="true" />
+                  {t("duplicates.drilldownWarning", { count: suspectRowsInView })}
+                </span>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() => setDuplicatesOpen(true)}
+                  data-testid="drilldown-duplicates-open"
+                  className="h-7 gap-1 border-amber-500/40 text-[11px]"
+                >
+                  <ScanSearch className="size-3.5" aria-hidden="true" />
+                  {t("duplicates.bannerAction")}
+                </Button>
+              </div>
+            </Alert>
+          ) : null}
           <div className="grid gap-2 sm:grid-cols-4">
             <div className="rounded-xl border bg-muted/20 p-3">
               <p className="text-[10px] uppercase tracking-wider text-muted-foreground">
@@ -308,11 +377,12 @@ export function CategoryDrilldown({
           {notice ? <Alert variant="success">{notice}</Alert> : null}
 
           <div className="scroll-thin max-h-[380px] overflow-auto rounded-xl border">
-            <table className="w-full min-w-[900px] text-left text-xs">
+            <table className="w-full min-w-[1020px] text-left text-xs">
               <thead className="sticky top-0 bg-muted/90 backdrop-blur">
                 <tr className="text-[10px] uppercase tracking-wider text-muted-foreground">
                   <th className="px-3 py-2.5 font-medium">{t("drilldown.date")}</th>
                   <th className="px-3 py-2.5 font-medium">{t("drilldown.merchant")}</th>
+                  <th className="px-3 py-2.5 font-medium">{t("drilldown.accountHeader")}</th>
                   <th className="px-3 py-2.5 font-medium">{t("drilldown.category")}</th>
                   <th className="px-3 py-2.5 font-medium">{t("drilldown.paymentMethod")}</th>
                   <th className="px-3 py-2.5 font-medium">{t("drilldown.scopeHeader")}</th>
@@ -323,8 +393,20 @@ export function CategoryDrilldown({
                 {drilldown.rows.map((transaction) => {
                   const method = paymentMethodForTransaction(transaction);
                   const busy = busyId === transaction.id;
+                  const isSuspect = duplicateSuspects.has(transaction.id);
+                  const accountAlias = transaction.accountId
+                    ? accountAliases[transaction.accountId] ?? t("duplicates.noAccount")
+                    : t("duplicates.noAccount");
                   return (
-                    <tr key={transaction.id} className="border-t" data-testid={`drilldown-row-${transaction.id}`}>
+                    <tr
+                      key={transaction.id}
+                      className={cn(
+                        "border-t",
+                        isSuspect && "bg-amber-500/5",
+                      )}
+                      data-testid={`drilldown-row-${transaction.id}`}
+                      data-duplicate-suspect={isSuspect ? "true" : undefined}
+                    >
                       <td className="whitespace-nowrap px-3 py-2.5 text-muted-foreground">
                         {formatDate(transaction.occurredAt)}
                       </td>
@@ -335,6 +417,25 @@ export function CategoryDrilldown({
                             {transaction.merchant}
                           </p>
                         ) : null}
+                        {isSuspect ? (
+                          <Badge
+                            variant="warning"
+                            className="mt-1 text-[9px]"
+                            data-testid={`drilldown-duplicate-badge-${transaction.id}`}
+                          >
+                            <AlertTriangle className="size-2.5" aria-hidden="true" />
+                            {t("drilldown.duplicateBadge")}
+                          </Badge>
+                        ) : null}
+                      </td>
+                      <td className="whitespace-nowrap px-3 py-2.5">
+                        <Badge
+                          variant="outline"
+                          className="text-[10px]"
+                          data-testid={`drilldown-account-${transaction.id}`}
+                        >
+                          {accountAlias}
+                        </Badge>
                       </td>
                       <td className="whitespace-nowrap px-3 py-2.5">
                         <CategoryMenu
@@ -388,7 +489,7 @@ export function CategoryDrilldown({
                 })}
                 {drilldown.rows.length === 0 ? (
                   <tr>
-                    <td colSpan={6} className="px-3 py-10 text-center text-muted-foreground">
+                    <td colSpan={7} className="px-3 py-10 text-center text-muted-foreground">
                       {t("drilldown.emptyCategory")}
                     </td>
                   </tr>
@@ -396,7 +497,7 @@ export function CategoryDrilldown({
               </tbody>
               <tfoot className="sticky bottom-0 bg-muted/95 backdrop-blur">
                 <tr className="border-t text-[11px]">
-                  <td colSpan={5} className="px-3 py-2 text-muted-foreground">
+                  <td colSpan={6} className="px-3 py-2 text-muted-foreground">
                     {t("drilldown.personalSubtotal")}
                   </td>
                   <td className="px-3 py-2 text-right">
@@ -409,7 +510,7 @@ export function CategoryDrilldown({
                   </td>
                 </tr>
                 <tr className="border-t text-[11px]">
-                  <td colSpan={5} className="px-3 py-2 text-muted-foreground">
+                  <td colSpan={6} className="px-3 py-2 text-muted-foreground">
                     {t("drilldown.professionalSubtotal")}
                   </td>
                   <td className="px-3 py-2 text-right">
@@ -422,7 +523,7 @@ export function CategoryDrilldown({
                   </td>
                 </tr>
                 <tr className="border-t text-[11px]">
-                  <td colSpan={5} className="px-3 py-2 font-medium">
+                  <td colSpan={6} className="px-3 py-2 font-medium">
                     {t("drilldown.categoryTotalFull")}
                   </td>
                   <td className="px-3 py-2 text-right">
@@ -447,6 +548,23 @@ export function CategoryDrilldown({
           ) : null}
         </div>
       </Dialog>
+
+      <DuplicateReviewDrawer
+        open={duplicatesOpen}
+        onOpenChange={setDuplicatesOpen}
+        initialMonth={periodMonth}
+        onResolved={(ids) => {
+          if (ids.length > 0) {
+            setDeletedIds((current) => {
+              const next = new Set(current);
+              for (const id of ids) next.add(id);
+              return next;
+            });
+          }
+          setDuplicatesRescan((value) => value + 1);
+          router.refresh();
+        }}
+      />
 
       <CategoryEditToast
         notice={categoryEdit.notice}

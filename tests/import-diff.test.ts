@@ -1076,10 +1076,20 @@ describe("POST /api/import/preview-diff e POST /api/import — fluxo assistido",
       contentHash: hashOf("duplicados-v1"),
       rows: [identicalRow, identicalRow],
     });
-    const first = await postImport(bodyV1);
+    const first = await postImport({
+      ...bodyV1,
+      // Duplicidade intra-arquivo é sinalizada no preview; para lançar as duas
+      // ocorrências legítimas é obrigatório confirmar CREATE_NEW explicitamente.
+      resolutions: [{ rowIndex: 1, action: "CREATE_NEW" }],
+    });
     expect(first.status).toBe(200);
     const firstBody = (await first.json()) as Record<string, any>;
-    expect(firstBody).toMatchObject({ imported: 2, createdCount: 2 });
+    expect(firstBody).toMatchObject({
+      imported: 2,
+      createdCount: 2,
+      skippedDuplicateCount: 0,
+      duplicateOverrideCount: 1,
+    });
     const state = await getDemoState();
     expect(state.transactions).toHaveLength(2);
 

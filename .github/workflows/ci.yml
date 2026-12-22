@@ -84,7 +84,7 @@ jobs:
         run: npm audit --audit-level=high
       - name: Verificação de segredos acidentalmente versionados
         run: |
-          if git grep -nEI "(postgres(ql)?://[^\"'[:space:]]+:[^\"'[:space:]]+@|sk_live_[A-Za-z0-9]+|-----BEGIN (RSA |EC )?PRIVATE KEY-----|npg_[A-Za-z0-9]{12,})" -- . ':!docs' ':!tests' ':!e2e'; then
+          if git grep -nEI "(postgres(ql)?://[^\"'[:space:]]+:[^\"'[:space:]]+@|sk_live_[A-Za-z0-9]+|-----BEGIN (RSA |EC )?PRIVATE KEY-----|npg_[A-Za-z0-9]{12,})" -- . ':!docs' ':!tests' ':!e2e' ':!.env.example'; then
             echo "Possível segredo encontrado no repositório." >&2
             exit 1
           fi

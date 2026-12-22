@@ -90,7 +90,9 @@ jobs:
           fi
 
   e2e:
-    runs-on: ubuntu-latest
+    # Chromium/Playwright 1.56 ainda não é suportado no ubuntu26.04 (ubuntu-latest);
+    # fixa 24.04 para manter a instalação de navegadores estável no CI.
+    runs-on: ubuntu-24.04
     timeout-minutes: 35
     needs: [typecheck, lint, unit-tests, build]
     steps:

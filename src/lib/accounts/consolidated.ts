@@ -10,13 +10,28 @@
  * - Limite Disponível Total = Σ max(0, overdraftLimit + min(0, balance))
  *   calculado individualmente por conta (saldo positivo de conta sem limite não
  *   compensa o saldo devedor de outra).
+ * - Todas as somas e rateios são feitos em centavos inteiros (`toCents`) para
+ *   eliminar divergências de ponto flutuante entre cards, demonstrativo e
+ *   drill-down.
  * - Nenhum campo de instituição/banco/COMPE/ISPB/fingerprint nos DTOs.
  */
 import { buildSafeCsv } from "@/lib/finance/export-safe";
 import { accumulatedBalanceUntil } from "@/lib/finance/history";
 import type { Account, Transaction } from "@/lib/types";
 
-const round2 = (value: number) => Number(value.toFixed(2));
+/** Converte um valor monetário em centavos inteiros (fonte única de precisão). */
+export function toCents(value: unknown): number {
+  const parsed = Number(value ?? 0);
+  return Number.isFinite(parsed) ? Math.round(parsed * 100) : 0;
+}
+
+/** Converte centavos inteiros de volta para reais (2 casas). */
+export function fromCents(cents: number): number {
+  const parsed = Number(cents ?? 0);
+  return Number.isFinite(parsed) ? Math.round(parsed) / 100 : 0;
+}
+
+const round2 = (value: number) => fromCents(toCents(value));
 const finite = (value: unknown) => {
   const parsed = Number(value ?? 0);
   return Number.isFinite(parsed) ? parsed : 0;
@@ -49,6 +64,16 @@ export type AccountsConsolidatedSummary = {
   newestCutoffDate: string | null;
 };
 
+/** Somas consolidadas em centavos inteiros (sem arredondamento acumulado). */
+export type ConsolidatedCentsSummary = {
+  accountCount: number;
+  totalBalanceCents: number;
+  totalPositiveCents: number;
+  totalOverdraftUsedCents: number;
+  totalOverdraftLimitCents: number;
+  totalOverdraftAvailableCents: number;
+};
+
 export type AccountConsolidatedRow = PublicAccountDto & {
   checksumVerified: boolean;
   liquiditySharePercent: number;
@@ -63,7 +88,8 @@ export type AccountsConsolidatedReport = {
 };
 
 export function accountUsedOverdraft(balance: number) {
-  return round2(Math.max(0, -finite(balance)));
+  const cents = toCents(balance);
+  return cents < 0 ? fromCents(-cents) : 0;
 }
 
 /** Limite disponível individual: nunca usa saldo positivo de outra conta. */
@@ -71,9 +97,9 @@ export function accountAvailableOverdraft(account: {
   balance: number;
   overdraftLimit?: number | null;
 }) {
-  const limit = Math.max(0, finite(account.overdraftLimit));
-  const negativeBalance = Math.min(0, finite(account.balance));
-  return round2(Math.max(0, limit + negativeBalance));
+  const limitCents = Math.max(0, toCents(account.overdraftLimit));
+  const negativeBalanceCents = Math.min(0, toCents(account.balance));
+  return fromCents(Math.max(0, limitCents + negativeBalanceCents));
 }
 
 export function isAccountActive(account: Pick<Account, "isActive">) {
@@ -154,29 +180,46 @@ function cutoffInfo(activeAccounts: PublicAccountDto[]) {
   };
 }
 
+function summarizeDtoCents(dtos: PublicAccountDto[]): ConsolidatedCentsSummary {
+  let totalBalanceCents = 0;
+  let totalPositiveCents = 0;
+  let totalOverdraftUsedCents = 0;
+  let totalOverdraftLimitCents = 0;
+  let totalOverdraftAvailableCents = 0;
+  for (const account of dtos) {
+    const balanceCents = toCents(account.balance);
+    totalBalanceCents += balanceCents;
+    if (balanceCents > 0) totalPositiveCents += balanceCents;
+    if (balanceCents < 0) totalOverdraftUsedCents += -balanceCents;
+    totalOverdraftLimitCents += Math.max(0, toCents(account.overdraftLimit));
+    totalOverdraftAvailableCents += toCents(account.availableOverdraft);
+  }
+  return {
+    accountCount: dtos.length,
+    totalBalanceCents,
+    totalPositiveCents,
+    totalOverdraftUsedCents,
+    totalOverdraftLimitCents,
+    totalOverdraftAvailableCents,
+  };
+}
+
+/** Resumo consolidado em centavos inteiros das contas ativas. */
+export function summarizeConsolidatedCents(accounts: Account[]): ConsolidatedCentsSummary {
+  return summarizeDtoCents(activeAccountsSorted(accounts).map(toPublicAccountDto));
+}
+
 /** Resumo consolidado das contas ativas (ignora contas arquivadas). */
 export function summarizeConsolidatedAccounts(accounts: Account[]): AccountsConsolidatedSummary {
   const dtos = activeAccountsSorted(accounts).map(toPublicAccountDto);
-  const totalBalance = round2(dtos.reduce((acc, account) => acc + account.balance, 0));
-  const totalPositiveBalances = round2(
-    dtos.filter((account) => account.balance > 0).reduce((acc, account) => acc + account.balance, 0),
-  );
-  const totalOverdraftUsed = round2(
-    dtos.reduce((acc, account) => acc + account.usedOverdraft, 0),
-  );
-  const totalOverdraftLimit = round2(
-    dtos.reduce((acc, account) => acc + Math.max(0, finite(account.overdraftLimit)), 0),
-  );
-  const totalOverdraftAvailable = round2(
-    dtos.reduce((acc, account) => acc + account.availableOverdraft, 0),
-  );
+  const cents = summarizeDtoCents(dtos);
   return {
-    accountCount: dtos.length,
-    totalBalance,
-    totalPositiveBalances,
-    totalOverdraftUsed,
-    totalOverdraftLimit,
-    totalOverdraftAvailable,
+    accountCount: cents.accountCount,
+    totalBalance: fromCents(cents.totalBalanceCents),
+    totalPositiveBalances: fromCents(cents.totalPositiveCents),
+    totalOverdraftUsed: fromCents(cents.totalOverdraftUsedCents),
+    totalOverdraftLimit: fromCents(cents.totalOverdraftLimitCents),
+    totalOverdraftAvailable: fromCents(cents.totalOverdraftAvailableCents),
     ...cutoffInfo(dtos),
   };
 }
@@ -254,23 +297,34 @@ export function buildAccountsConsolidatedReport(
     ...account,
     balance: effectiveBalances.get(account.id)!.balance,
   }));
-  const summary = summarizeConsolidatedAccounts(periodAccounts);
+  const dtos = periodAccounts.map(toPublicAccountDto);
+  const cents = summarizeDtoCents(dtos);
+  const summary: AccountsConsolidatedSummary = {
+    accountCount: cents.accountCount,
+    totalBalance: fromCents(cents.totalBalanceCents),
+    totalPositiveBalances: fromCents(cents.totalPositiveCents),
+    totalOverdraftUsed: fromCents(cents.totalOverdraftUsedCents),
+    totalOverdraftLimit: fromCents(cents.totalOverdraftLimitCents),
+    totalOverdraftAvailable: fromCents(cents.totalOverdraftAvailableCents),
+    ...cutoffInfo(dtos),
+  };
 
-  const totalPositive = summary.totalPositiveBalances;
-  const totalUsed = summary.totalOverdraftUsed;
+  const totalPositiveCents = cents.totalPositiveCents;
+  const totalUsedCents = cents.totalOverdraftUsedCents;
 
-  const rows: AccountConsolidatedRow[] = periodAccounts.map((account) => {
-    const dto = toPublicAccountDto(account);
+  const rows: AccountConsolidatedRow[] = dtos.map((dto, index) => {
+    const account = periodAccounts[index]!;
+    const balanceCents = toCents(dto.balance);
     return {
       ...dto,
       checksumVerified: dto.lastBalanceVerified === true,
       liquiditySharePercent:
-        dto.balance > 0 && totalPositive > 0
-          ? round2((dto.balance / totalPositive) * 100)
+        balanceCents > 0 && totalPositiveCents > 0
+          ? round2((balanceCents / totalPositiveCents) * 100)
           : 0,
       debtSharePercent:
-        dto.balance < 0 && totalUsed > 0
-          ? round2((Math.abs(dto.balance) / totalUsed) * 100)
+        balanceCents < 0 && totalUsedCents > 0
+          ? round2((Math.abs(balanceCents) / totalUsedCents) * 100)
           : 0,
       withoutHistoryUntilPeriod:
         effectiveBalances.get(account.id)?.withoutHistoryUntilPeriod ?? false,

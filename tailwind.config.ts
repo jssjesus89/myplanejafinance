@@ -96,6 +96,10 @@ const config: Config = {
           from: { opacity: "0", transform: "translateY(6px)" },
           to: { opacity: "1", transform: "translateY(0)" },
         },
+        "drawer-in": {
+          from: { opacity: "0", transform: "translateX(28px)" },
+          to: { opacity: "1", transform: "translateX(0)" },
+        },
         shimmer: {
           "0%": { backgroundPosition: "-200% 0" },
           "100%": { backgroundPosition: "200% 0" },
@@ -103,6 +107,7 @@ const config: Config = {
       },
       animation: {
         "fade-in": "fade-in .35s ease-out both",
+        "drawer-in": "drawer-in .24s ease-out both",
         shimmer: "shimmer 2s linear infinite",
       },
     },

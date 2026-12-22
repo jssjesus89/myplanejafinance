@@ -14,6 +14,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { Select } from "@/components/ui/input";
 import { DAY_WINDOWS } from "@/lib/finance/periods";
+import { parseDashboardDrilldownKey } from "@/lib/finance/dashboard-drilldown";
 import { shiftMonth } from "@/lib/finance/history";
 import { monthLongNameForLocale, monthShortLabelForLocale, monthShortNameForLocale, periodLabelForLocale } from "@/lib/i18n";
 import { useI18n } from "@/lib/i18n/provider";
@@ -53,6 +54,7 @@ export function BankPeriodFilter({
   accounts = [],
   selectedAccountId = null,
   accountParam,
+  detailParam,
 }: {
   months: string[];
   period: { month?: string; days?: number; range?: string; label: string };
@@ -62,6 +64,8 @@ export function BankPeriodFilter({
   accounts?: Array<{ id: string; displayAlias?: string; isActive?: boolean }>;
   selectedAccountId?: string | null;
   accountParam?: string;
+  /** `?detalhe=` ativo (validado no servidor) preservado ao trocar filtros. */
+  detailParam?: string;
 }) {
   const router = useRouter();
   const { t, locale } = useI18n();
@@ -145,8 +149,24 @@ export function BankPeriodFilter({
   const accountQuery: Record<string, string | undefined> = accountParam
     ? { account: accountParam }
     : {};
-  const go = (next: Record<string, string | undefined>) =>
-    router.push(`/dashboard${toQuery({ ...accountQuery, ...next, view: viewQuery })}`);
+  const go = (next: Record<string, string | undefined>) => {
+    // Lê o `?detalhe=` vivo da URL (replaceState do Drawer) com fallback no
+    // parâmetro do servidor: trocar mês/conta/intervalo/aba atual nunca perde
+    // o Drawer aberto nem sobrescreve os demais filtros.
+    const liveDetail =
+      typeof window !== "undefined"
+        ? parseDashboardDrilldownKey(new URLSearchParams(window.location.search).get("detalhe"))
+        : null;
+    const detail = liveDetail ?? parseDashboardDrilldownKey(detailParam);
+    router.push(
+      `/dashboard${toQuery({
+        ...accountQuery,
+        ...next,
+        view: viewQuery,
+        ...(detail ? { detalhe: detail } : {}),
+      })}`,
+    );
+  };
   const hrefFor = (target: DashboardView) =>
     `/dashboard${toQuery({
       ...accountQuery,

@@ -126,16 +126,18 @@ export function periodActivityTransactions(
 }
 
 export function summarizeTransactions(transactions: Transaction[]) {
-  const income = transactions
-    .filter((transaction) => transaction.type === "INCOME")
-    .reduce((acc, transaction) => acc + transaction.amount, 0);
-  const expenses = transactions
-    .filter((transaction) => transaction.type === "EXPENSE")
-    .reduce((acc, transaction) => acc + transaction.amount, 0);
+  // Somas em centavos inteiros: mesma precisão do drill-down e dos cards.
+  let incomeCents = 0;
+  let expensesCents = 0;
+  for (const transaction of transactions) {
+    const cents = Number.isFinite(transaction.amount) ? Math.round(transaction.amount * 100) : 0;
+    if (transaction.type === "INCOME") incomeCents += cents;
+    else if (transaction.type === "EXPENSE") expensesCents += cents;
+  }
   return {
-    income: Number(income.toFixed(2)),
-    expenses: Number(expenses.toFixed(2)),
-    net: Number((income - expenses).toFixed(2)),
+    income: incomeCents / 100,
+    expenses: expensesCents / 100,
+    net: (incomeCents - expensesCents) / 100,
   };
 }
 

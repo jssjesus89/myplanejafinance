@@ -15,6 +15,8 @@ import {
   buildConsolidatedAccountsCsv,
   type AccountsConsolidatedReport,
 } from "@/lib/accounts/consolidated";
+import { cn } from "@/lib/utils";
+import { useDashboardDrilldownOptional } from "./drilldown/dashboard-drilldown-provider";
 
 /**
  * Demonstrativo Consolidado por Conta (Anonimizado).
@@ -37,6 +39,8 @@ export function ConsolidatedAccountsCard({
 }) {
   const { t, locale } = useI18n();
   const privacy = usePrivacy();
+  const drilldown = useDashboardDrilldownOptional();
+  const highlightedAccountId = drilldown?.highlightedAccountId ?? null;
   const [busy, setBusy] = React.useState<"csv" | "print" | null>(null);
   const total = report.consolidated;
 
@@ -145,11 +149,18 @@ export function ConsolidatedAccountsCard({
               </tr>
             </thead>
             <tbody>
-              {report.accounts.map((account, index) => (
+              {report.accounts.map((account, index) => {
+                const isHighlighted = highlightedAccountId === account.id;
+                return (
                 <tr
                   key={account.id}
-                  className="border-t"
+                  tabIndex={-1}
+                  className={cn(
+                    "border-t outline-none transition-colors duration-500 motion-reduce:transition-none",
+                    isHighlighted && "bg-primary/10",
+                  )}
                   data-testid={`consolidated-account-row-${index}`}
+                  data-highlighted={isHighlighted ? "true" : undefined}
                   data-amount-tone={account.balance > 0 ? "in" : account.balance < 0 ? "out" : "neutral"}
                 >
                   <td className="px-3 py-2.5">
@@ -224,7 +235,8 @@ export function ConsolidatedAccountsCard({
                     </span>
                   </td>
                 </tr>
-              ))}
+                );
+              })}
               {report.accounts.length === 0 ? (
                 <tr className="border-t">
                   <td colSpan={7} className="px-3 py-6 text-center text-muted-foreground">

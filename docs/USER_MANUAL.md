@@ -1,6 +1,6 @@
 # Manual do Usuário — Consultor Financeiro
 
-> Versão 1.8 · Atualizado em dezembro de 2026
+> Versão 1.9 · Atualizado em dezembro de 2026
 >
 > Este manual é a fonte oficial de uso do produto. A página **Manual do usuário** dentro da aplicação
 > renderiza exatamente este arquivo.
@@ -211,6 +211,9 @@ O Dashboard principal reflete os dados do extrato bancário e do patrimônio:
 5. **Limite disponível total** — crédito livre calculado individualmente por conta (`Σ max(0, limite + min(0, saldo))`), com o limite total contratado no subtexto. O saldo positivo de uma conta sem limite não compensa o saldo devedor de outra.
 6. **Total de entradas** — soma das receitas no período selecionado; em mês retroativo exibe a variação percentual (MoM) em relação ao mês anterior.
 7. **Total de saídas** — soma das despesas efetivadas no período + **A Receber (Reembolsos)** no rodapé; em mês retroativo exibe também a variação MoM.
+8. **Resultado do período** — `Total de Entradas − Total de Saídas`, com comparativo MoM exibido somente quando existe histórico real do mês anterior.
+
+> **Novidade (v1.9):** **todos os cards são clicáveis** — clique (ou foque com `Tab` e pressione `Enter`/`Space`) para abrir um **Drawer lateral** com o valor detalhado, a prova matemática e a composição por conta ou lançamento. Veja a seção 4.7.
 
 ### 4.1 Filtros de período
 
@@ -318,6 +321,66 @@ O rodapé fixo **TOTAL CONSOLIDADO** soma as linhas e bate centavo a centavo com
   **Modo Discreto** (`Ctrl/Cmd+Shift+H`), que mascara os montantes no DOM, `aria-label` e `title`.
 - **Privacidade por design:** o demonstrativo, as APIs de contas e o HTML/RSC não contêm nome, sigla,
   COMPE/ISPB, logotipo, cor de instituição, `profileId`, `adapterId` dedicado nem hash de fingerprint.
+
+### 4.7 Drill-down dos indicadores em Drawer lateral
+
+Cada card da aba **Conta corrente** (incluindo o 8º card **Resultado do período**) é um botão
+clicável com ícone discreto de expansão e a dica *“Clique para ver a composição”*. Ao abrir, um
+**Drawer lateral** desliza da direita (520–580 px no desktop; tela cheia no mobile, respeitando as
+áreas seguras do PWA) mantendo o fundo visível:
+
+- **Fechar e navegar:** feche pelo botão **X**, clicando fora do painel (overlay) ou pressionando
+  `Esc`; o foco volta ao card de origem. No cabeçalho, **Anterior** e **Próximo** percorrem os 8
+  indicadores sem fechar o painel (com a posição, ex.: `3 de 8`). `Enter`/`Space` no card também abre.
+- **URL compartilhável:** o painel aberto é refletido em `?detalhe=` (`saldo-consolidado`,
+  `saldos-positivos`, `cheque-especial`, `entradas`, `saidas`, `limite-total`, `limite-disponivel`,
+  `resultado-periodo`) sem sobrescrever `?account=`, `?month=`, `?range=`, `?days=` nem `?view=`;
+  valores inválidos são ignorados e um link direto já abre o Drawer correspondente.
+- **Saldo consolidado (soma das contas):** total, quantidade de contas ativas e corte mais recente;
+  prova matemática `Total de Saldos Positivos + (− Uso Total de Cheque Especial) = Saldo
+  Consolidado`; tabela por conta com `Conta 01`, `Conta 02`..., data de corte, Checksum
+  (`Verificado`/`Verificar`), saldo, classificação `LIQUIDEZ`/`DÍVIDA` e `%` de participação; banner
+  âmbar quando alguma conta está com **Checksum pendente** (`Verificar`) e o alerta de datas de corte
+  divergentes; ação para **filtrar o dashboard por aquela conta** (`?account=<id>`). Clicar no nome da
+  conta rola até a linha correspondente no **Demonstrativo Consolidado**, destaca-a temporariamente e
+  fecha o Drawer apenas no mobile (no desktop ele permanece aberto).
+- **Total de saldos positivos:** soma apenas das contas com saldo positivo (nunca abate cheque
+  especial de outras contas), barras proporcionais e bloco recolhível de exclusões (contas zeradas ou
+  negativas); se nenhuma conta for positiva, mostra *“Nenhuma conta com saldo positivo na data de
+  corte”*.
+- **Uso total de cheque especial:** soma dos saldos negativos por conta sem abatimento cruzado, barra
+  consolidada de uso frente ao **Limite Total**, detalhamento por conta com limite contratado, valor
+  utilizado, limite disponível individual (`máx(0, limite + mín(0, saldo))`) e `%`/mini barra; bloco
+  de contas que não usam cheque especial ou não têm limite informado; se ninguém estiver usando,
+  mostra *“Nenhuma conta utilizando cheque especial neste período”*. Nenhuma taxa de juros ou IOF é
+  estimada.
+- **Total de entradas:** total do período/filtro ativo, quantidade, subtotais por conta, distribuição
+  proporcional por categoria (com as cores das categorias) e por conta, filtros de conta e categoria,
+  busca por descrição, ordenação por data/valor (asc/desc) e tabela com data, descrição, conta,
+  categoria, forma de pagamento (Pix, Crédito, Débito, Débito Automático, Boleto, TED/DOC, Folha,
+  Saque, Outro), escopo (`Pessoal`/`Profissional`), selo de conciliação e valor. Transferências e
+  estornos neutros nunca entram na soma: ficam no toggle **“Transferências e estornos neutros — fora
+  da soma”**, com selos como *“Transferência entre contas próprias”*, *“Fatura conciliada”* e *“Tipo
+  ajustado manualmente”*.
+- **Total de saídas:** total, **A receber (reembolsos)** (despesas profissionais pendentes) e
+  **Custo líquido real**; abas **Todas | Próprias | Reembolsáveis | A receber** combinadas com os
+  mesmos filtros, resumos e ordenação; tabela com status/escopo (`Própria`, `A receber`,
+  `Reembolsada`, `Rejeitada`), selo de conciliação e o mesmo toggle de neutros.
+- **Limite total de cheque especial** e **Limite disponível total:** tabela por conta com limite
+  contratado, utilizado e disponível, `%` de participação e exclusão das contas sem limite informado
+  (a fórmula individual do disponível é exibida).
+- **Resultado do período:** prova `Entradas − Saídas = Resultado`, composição com atalhos para abrir
+  os Drawers de Entradas/Saídas e comparativo com o mês anterior apenas quando há histórico real;
+  caso contrário informa que não há histórico para comparar.
+- **Exportar CSV:** o botão no rodapé do Drawer registra `privacy.report_exported` na auditoria (sem
+  valores financeiros no log) e baixa um CSV seguro contra fórmulas maliciosas (`CWE-1236`) apenas
+  com rótulos neutros, sem nome de banco/COMPE/ISPB/fingerprint.
+- **Modo Discreto (`Ctrl/Cmd+Shift+H`):** no Drawer inteiro — valores, subtotais, percentuais,
+  barras, `aria-label` e `title` — nada em reais ou percentual real permanece no DOM; títulos, dicas
+  e tooltips continuam legíveis.
+- **Estados:** o conteúdo mostra um esqueleto (`aria-busy`) ao trocar de indicador, estados vazios
+  claros (por exemplo, nenhum lançamento encontrado com os filtros atuais) e, em caso de falha de
+  renderização ou exportação, uma mensagem com **Tentar novamente**.
 
 ---
 

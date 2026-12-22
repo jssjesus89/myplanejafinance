@@ -1,6 +1,14 @@
 # Documentação Técnica — Consultor Financeiro
 
-> **Versão:** 1.8 · **Atualizado em:** 20/12/2026 · **Escopo desta revisão:** correção da **edição
+> **Versão:** 1.9 · **Atualizado em:** 22/12/2026 · **Escopo desta revisão (v1.9):** drill-down
+> interativo em **Drawer lateral** nos 8 cards da aba **Conta corrente** do `/dashboard` e no
+> **Demonstrativo Consolidado por Conta (Anonimizado)** — dataset único em centavos
+> (`src/lib/finance/dashboard-drilldown.ts`), Drawer acessível (`src/components/ui/drawer.tsx`),
+> URL `?detalhe=...` validada, destaque de linha na tabela consolidada, exportação CSV auditada
+> (`CWE-1236`), comparativo MoM apenas com histórico real, paridade pt-BR/en-US e Modo Discreto
+> integral. Mantém a revisão v1.8 descrita a seguir.
+>
+> **Revisão v1.8 (preservada):** correção da **edição
 > bidirecional do tipo de lançamento** (`INCOME`/Entrada, `EXPENSE`/Saída, `REFUND`/Estorno e
 > `TRANSFER`/Transferência) para lançamentos manuais e importados, com consistência contábil,
 > desvinculação atômica de conciliações e proteção contra reversões automáticas. Inclui:
@@ -115,7 +123,15 @@ Helpers centrais do hardening:
   relógio regressivo da UI.
 - `src/lib/accounts/privacy.ts` / `src/lib/accounts/alias.ts` / `src/lib/accounts/consolidated.ts` —
   pseudonimização HMAC-SHA256 de contas com `ACCOUNT_HASH_PEPPER` (fail-closed em produção), validação
-  de aliases neutros e fórmulas/CSV do demonstrativo consolidado anonimizado.
+  de aliases neutros e fórmulas/CSV do demonstrativo consolidado anonimizado, com somas e rateios em
+  centavos inteiros (`toCents`/`fromCents`/`summarizeConsolidatedCents`).
+- `src/lib/finance/dashboard-drilldown.ts` — dataset puro do drill-down do Dashboard (fonte única em
+  centavos para cards e Drawers: contas, positivos, cheque especial, limites, entradas, saídas,
+  A receber, custo líquido real, resultado e lançamentos neutros `TRANSFER`/`REFUND`), chaves fechadas
+  com Zod `.strict()` para `?detalhe=`, agrupamentos, comparativo MoM real e CSV seguro por indicador.
+  `src/components/ui/drawer.tsx` — Drawer lateral acessível (focus trap, `Esc`/overlay/X, safe areas,
+  `print-hide`); componentes client em `src/app/(app)/dashboard/drilldown/` (provider/URL sync, card
+  clicável, Drawer e conteúdo por indicador).
 - `src/lib/import/account-token.ts` / `src/lib/import/metadata.ts` — token efêmero de correspondência
   de conta (memória do navegador) e contrato fechado/sanitização de `ImportBatch.metadata.bank`.
 - `src/lib/auth/rate-limit-keys.ts` — chaves lógicas hasheadas (SHA-256 do e-mail normalizado, hash
@@ -721,6 +737,10 @@ senha, token ou IP bruto.
 `buildReimbursementCsv` sanitiza toda célula de texto antes das aspas CSV: se o valor (ou o valor após
 whitespace/NBSP inicial) começar com `=`, `+`, `-`, `@`, `\t` ou `\r`, prefixa `'` (apóstrofo simples).
 Colunas numéricas/formatadas como número e cabeçalhos/rodapé bilíngues permanecem inalterados.
+`buildConsolidatedAccountsCsv` e `buildDashboardDrilldownCsv` (CSV de cada Drawer do dashboard, v1.9)
+reutilizam `buildSafeCsv`/`sanitizeCsvText` (`src/lib/finance/export-safe.ts`) com BOM UTF-8 e
+delimitador `;`: todas as descrições sanitizadas, aliases, categorias e cabeçalhos passam pela mesma
+neutralização anti-fórmula, sem nome de banco/COMPE/ISPB/fingerprint.
 
 ### Dependências client-side e OCR self-hosted
 
@@ -1268,6 +1288,87 @@ com `chartId: "accountsConsolidated"` (sem valores no log). Os valores monetári
 `PrivacyShieldBar` (Modo Discreto `Ctrl/Cmd+Shift+H` mascara DOM, `aria-label`, `title` e exportação
 visual) e com o modo Índice Base 100 do Laboratório Visual.
 
+**Drill-down interativo dos cards (Drawer lateral, v1.9).** A aba **Conta corrente** ganhou um
+detalhamento sob demanda sem criar novo endpoint: `page.tsx` (RSC) monta o dataset com
+`buildDashboardDrilldown({ report, transactions: data.periodTransactions, categories, periodLabel,
+isRetroactive })` e o entrega ao `DashboardDrilldownProvider` (client). Cards, demonstrativo e Drawers
+consomem os mesmos totais em centavos inteiros (`DashboardDrilldownTotals`), eliminando divergência de
+arredondamento; `summarizeTransactions` (`periods.ts`) também soma em centavos.
+
+- **Chaves e URL:** `DASHBOARD_DRILLDOWN_KEYS` = `saldo-consolidado`, `saldos-positivos`,
+  `cheque-especial`, `entradas`, `saidas`, `limite-total`, `limite-disponivel`, `resultado-periodo`
+  (`dashboardDrilldownKeySchema`/`dashboardDrilldownQuerySchema` `.strict()`). O Drawer ativo é
+  refletido em `?detalhe=` via `URLSearchParams` + `history.replaceState`, preservando `account`,
+  `month`, `range`, `days`, `view` e `statement`; valores desconhecidos são ignorados; deep link,
+  refresh e `popstate` sincronizam o estado. `BankPeriodFilter` lê o `?detalhe=` vivo no `go()` (com
+  fallback no parâmetro do servidor) para não perder o Drawer ao trocar mês/intervalo/conta, e remove
+  `detalhe` ao alternar de aba.
+- **Cards clicáveis:** cada indicador é um `<button>` nativo com `cursor-pointer`, hover/focus-visible
+  claro/escuro, ícone discreto de expansão (`PanelRightOpen`), tooltip localizado
+  (`dashboard.drilldown.cardTooltip`), `aria-haspopup="dialog"`, `aria-expanded` e `aria-label`
+  traduzido sem valores monetários (seguro no Modo Discreto). `Enter`/`Space` abrem pelo comportamento
+  nativo do botão. O 8º card **Resultado do Período** (`Total de Entradas − Total de Saídas`) exibe MoM
+  somente quando `periodComparison.hasPreviousData` é real (`buildResultComparison` +
+  `PrivacyDeltaText`).
+- **Drawer (`src/components/ui/drawer.tsx`):** painel direito 520–580 px no desktop (`sm`→`xl`) e tela
+  cheia no mobile com `env(safe-area-inset-top/bottom)`, `role="dialog"`, `aria-modal="true"`,
+  `aria-label`/`aria-labelledby` traduzidos sem valores, foco inicial no botão X, focus trap
+  `Tab`/`Shift+Tab`, fechamento por `X`, overlay e `Esc`, bloqueio de scroll do body, restauração do
+  foco ao card de origem, animação `drawer-in` desligada em `prefers-reduced-motion` e `print-hide`.
+  Cabeçalho com **Anterior / Próximo** na ordem fechada (sem fechar o painel) e posição `N de 8`.
+  Na troca de indicador, skeleton com `aria-busy`; falhas de renderização caem em error boundary com
+  **Tentar novamente**; falhas de exportação mostram alerta com retry; estados vazios são explícitos.
+- **Conteúdo por indicador:** (A) **Saldo consolidado** — total, nº de contas ativas, corte mais
+  recente, prova matemática `Total de Saldos Positivos + (− Uso Total de Cheque Especial) = Saldo
+  Consolidado`, alerta âmbar de Checksum `lastBalanceVerified === false` (`Checksum pendente`), alerta
+  de datas de corte divergentes, nota retroativa, tabela por conta com `displayAlias`, corte, Checksum
+  (`Verificado`/`Verificar`), `<AmountValue />`, classificação `LIQUIDEZ`/`DÍVIDA`, `%` via
+  `usePrivacy().formatShare`, barra proporcional e atalho `?account=<id>` (além do clique que destaca a
+  linha); (B) **Saldos positivos** — `Σ balance > 0`, nota de que não abate cheque especial de outras
+  contas, lista com barra `%` e bloco recolhível de exclusões (zeradas/negativas) ou vazio
+  *“Nenhuma conta com saldo positivo na data de corte”*; (C) **Cheque especial** — `Σ |balance|` com
+  `balance < 0` sem abatimento cruzado, barra consolidada de uso frente ao Limite Total, tabela por
+  conta (`overdraftLimit`, `usedOverdraft`, `availableOverdraft = max(0, limite + min(0, saldo))`,
+  `%`/mini barra individual), bloco de exclusões (não usa/sem limite informado), vazio *“Nenhuma conta
+  utilizando cheque especial neste período”* e nenhuma taxa/juros/IOF inventados; (D) **Entradas** —
+  total, quantidade, subtotais por conta, distribuição proporcional por categoria (preservando
+  `Category.color`) e por conta, filtros de conta/categoria, busca normalizada por descrição
+  sanitizada, ordenação data/valor asc/desc, tabela com data, descrição, conta, categoria,
+  `paymentMethod` (9 enums), escopo (`scope.ts`), badges de conciliação (`reconciliation-display.ts`)
+  e valor verde; (E) **Saídas** — total, **A receber (reembolsos)** (`EXPENSE` + `PROFESSIONAL` +
+  `PENDING`) e **Custo Líquido Real** (`Total − A receber`), abas **Todas | Próprias | Reembolsáveis |
+  A receber**, mesmos filtros/resumos e tabela com status/escopo (`Própria`, `A receber`,
+  `Reembolsada`, `Rejeitada`); (G/H) **Limite total** e **Limite disponível** por conta com
+  `overdraftLimit`/`usedOverdraft`/`availableOverdraft` (fórmula individual explícita) e exclusões sem
+  limite; (Resultado) prova `Entradas − Saídas = Resultado`, composição com atalhos para Entradas/Saídas
+  e comparativo MoM apenas com histórico real. Em (D)/(E), `TRANSFER`/`REFUND` (incluindo pares
+  cross-account com `transferGroupId`, fatura conciliada e adiantamento/salário conciliado) nunca entram
+  nas somas: ficam num toggle informativo *“Transferências e estornos neutros — fora da soma”* com
+  badges de conciliação, motivo e selo `manualTypeOverride` (“Tipo ajustado manualmente”).
+- **Destaque na tabela:** clicar numa conta no Drawer chama `highlightAccount` no provider: localiza a
+  linha `consolidated-account-row-${index}` do demonstrativo, rola até ela (`scrollIntoView`, respeitando
+  `prefers-reduced-motion`), foca a linha (`tabIndex={-1}`) e aplica `data-highlighted="true"` +
+  `bg-primary/10` por 2,6 s. No desktop o Drawer permanece aberto; em viewport `< 768px` ele fecha antes
+  de rolar (o overlay cobria a tabela).
+- **CSV + auditoria:** o botão **Exportar CSV** do Drawer (testid `drilldown-export-csv`) envia
+  `POST /api/insights/export-audit` com `{ chartId: "accountsConsolidated", format: "CSV",
+  anonymizedIndex: false }` (schema Zod `.strict()` já existente; `AuditLog` sem valores/descrições/PII)
+  e baixa o CSV do indicador ativo gerado por `buildDashboardDrilldownCsv` → `buildSafeCsv` (BOM UTF-8,
+  delimitador `;`, neutralização anti-fórmula `CWE-1236` em todas as células textuais, sem nome de
+  banco/COMPE/ISPB/fingerprint). O nome do arquivo é estático (`detalhamento-<chave>.csv` ou
+  `dashboard-drilldown-<chave>.csv` em en-US).
+- **Modo Discreto e LGPD:** todo valor monetário usa `<AmountValue />`/`<PrivateMoney>`, percentuais usam
+  `usePrivacy().formatShare`, e o componente `ShareBar` remove `width`/`style` e usa
+  `privacy.maskedLabel` como `aria-label` quando mascarado — sem percentual real em atributos, `title`
+  ou `aria-label`. O DTO `DrilldownTransactionRow` exclui `notes`, `statementId`, `payslipId`,
+  `transferGroupId` (exposto só como booleano `crossAccountTransfer`), `merchant`, `cleanFingerprint` e
+  descrições passam por `sanitizeDescription` (PII removida, limite 120). Os testes Vitest
+  (`tests/dashboard-drilldown.test.ts`, 12 casos) cobrem centavos/fórmulas, exclusões, neutros,
+  retroativo via `accumulatedBalanceUntil`, MoM real, CSV CWE-1236/zero-leak, Zod `.strict()` e paridade
+  i18n; os 3 cenários Playwright (`e2e/dashboard-drilldown.spec.ts`) cobrem PT/EN, teclado, focus trap,
+  URL/`?month=`/`?account=`, filtros, CSV auditado, destaque desktop/mobile e Modo Discreto em
+  DOM/`aria-label`/`title`/barras.
+
 **Reconciliação cross-account.** `findCrossAccountTransferPairs` (`src/lib/import/reconcile.ts`) e
 `reconcileCrossAccountTransfers(userId, options?)` (`src/lib/repository.ts`, executada automaticamente
 após importações e em `POST /api/transactions/reconcile`) cruzam saídas `EXPENSE` com `paymentMethod`
@@ -1810,13 +1911,16 @@ Cada item calcula:
   atual**, o selo *"Saldo histórico do mês"* no card de saldo e a variação MoM nos cards de entradas e
   saídas. A tabela detalhada usa `periodActivityTransactions` (inclui `TRANSFER`/`REFUND` para exibir
   conciliações), enquanto resumos e gráficos continuam contando apenas `INCOME`/`EXPENSE`.
-- **Conta corrente (consolidada por conta):** cards de **Saldo consolidado (soma das contas ativas)**
-  — exibindo o saldo histórico consolidado com selo *“Saldo histórico do mês”* e variação MoM quando
-  retroativo —, **Total de saldos positivos**, **Uso total de cheque especial** (Σ |saldo| das contas
+- **Conta corrente (consolidada por conta):** 8 cards clicáveis — **Saldo consolidado (soma das
+  contas ativas)** (saldo histórico consolidado com selo *“Saldo Histórico do Mês”* e MoM quando
+  retroativo), **Total de saldos positivos**, **Uso total de cheque especial** (Σ |saldo| das contas
   negativas, sem abater saldos positivos de outras contas), **Limite total de cheque especial** (Σ
-  limites positivos) e **Limite disponível total** (Σ `max(0, limite + min(0, saldo))` por conta),
-  além de total de entradas e total de saídas (com A Receber de reembolsos do período no rodapé);
-  card **“Demonstrativo Consolidado por Conta (Anonimizado)”** com colunas Conta | Data de corte |
+  limites positivos), **Limite disponível total** (Σ `max(0, limite + min(0, saldo))` por conta),
+  **Total de entradas**, **Total de saídas** (com A Receber de reembolsos do período no rodapé) e
+  **Resultado do período** (`Total de Entradas − Total de Saídas`, com MoM só com histórico real) —
+  cada um abrindo um **Drawer lateral** (v1.9) com prova matemática, composição por conta/lançamento,
+  filtros, CSV seguro/auditado e Modo Discreto (ver seção 7); card **“Demonstrativo Consolidado por
+  Conta (Anonimizado)”** com colunas Conta | Data de corte |
   Checksum | Saldo atual | Cheque especial usado | Limite disponível | `% da liquidez / dívida de
   conta`, rodapé `TOTAL CONSOLIDADO`, alerta âmbar de datas de corte divergentes, exportação CSV
   (`CWE-1236`)/impressão e nota de privacidade (ver seção 7); tabela detalhada com filtros
@@ -2349,7 +2453,16 @@ banco), confere `GET /api/accounts` com DTO anônimo + `consolidated`, valida no
 saldo consolidado), o alerta âmbar de datas de corte divergentes, os cards de saldos positivos/uso
 total de cheque especial/limite total/limite disponível, o filtro `Todas as contas (Consolidado)` ↔
 `Conta 01` sincronizado com `?account=`, e o **Modo Discreto** (`Ctrl+Shift+H`) mascarando os
-montantes no DOM. Os 4 cenários de `e2e/import-multibank.spec.ts` cobrem upload de
+montantes no DOM. Os 3 cenários de `e2e/dashboard-drilldown.spec.ts` (v1.9) validam o drill-down em
+Drawer: PT desktop (abertura por clique/`Enter`/`Space`, `X`/`Esc`/overlay, *Anterior/Próximo*,
+somas linha a linha = card, CSV auditado `accountsConsolidated`/`CWE-1236`, abas/filtros/ordenação de
+Entradas e Saídas, toggle de neutros `TRANSFER`, foco restaurado, focus trap e Modo Discreto em
+DOM/`aria-label`/`title`/barras), PT com URL (`?detalhe=` preservando `account=all`/`month=`,
+retroativo, deep link, `?detalhe=inválido` ignorado, atalho `?account=<id>`, limites, resultado,
+MoM só com histórico real, destaque de linha no desktop) e en-US + mobile 390 px (rótulos
+traduzidos, Drawer em tela cheia, fechamento ao clicar conta com rolagem/destaque e DOM sem
+banco/PII). O arquivo `tests/dashboard-drilldown.test.ts` cobre Vitest em centavos, fórmulas,
+exclusões, neutros, retroativo, CSV, Zod e i18n. Os 4 cenários de `e2e/import-multibank.spec.ts` cobrem upload de
 fixture sintética Itaú Uniclass com badge neutro (`Extrato reconhecido (padrão dedicado)`)/confiança/
 camada 1, saldo não verificável e exigência de escolha de conta; CAIXA “Extrato por período” com
 saldo reconciliado/fórmula, seletor obrigatório de conta, filtro **A revisar**, pré-visualização sem
@@ -2786,7 +2899,7 @@ Próximos passos planejados:
 
 <!-- BEGIN GENERATED -->
 
-<!-- Gerado automaticamente por scripts/generate-docs.ts em 2026-12-21. -->
+<!-- Gerado automaticamente por scripts/generate-docs.ts em 2026-12-22. -->
 
 ### Categorias padrão
 

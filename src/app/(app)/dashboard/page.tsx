@@ -8,6 +8,7 @@ import {
   Landmark,
   Plus,
   ReceiptText,
+  Scale,
   ShieldCheck,
   UploadCloud,
   Wallet,
@@ -27,8 +28,15 @@ import {
   PrivacyTemplate,
   PrivateMoney,
 } from "@/components/privacy/private-text";
-import type { AmountMode } from "@/lib/finance/amount-tone";
-import { summarizeConsolidatedAccounts } from "@/lib/accounts/consolidated";
+import {
+  buildAccountsConsolidatedReport,
+  fromCents,
+} from "@/lib/accounts/consolidated";
+import {
+  buildDashboardDrilldown,
+  buildResultComparison,
+  parseDashboardDrilldownKey,
+} from "@/lib/finance/dashboard-drilldown";
 import { getServerLocale } from "@/lib/i18n/server";
 import { getMessages } from "@/lib/i18n/messages";
 import {
@@ -41,7 +49,7 @@ import {
   type MessageKey,
 } from "@/lib/i18n";
 import type { PeriodDelta } from "@/lib/types";
-import { cn, monthKey } from "@/lib/utils";
+import { monthKey } from "@/lib/utils";
 import { Alert } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -57,72 +65,11 @@ import { CategoryDrilldown } from "./category-drilldown";
 import { PayslipPanel } from "./payslip-panel";
 import { WorkExpensesPanel } from "./work-expenses-panel";
 import { LoginSecurityBanner } from "./login-security-banner";
+import { DashboardDrilldownProvider } from "./drilldown/dashboard-drilldown-provider";
+import { DashboardDrilldownDrawer } from "./drilldown/dashboard-drilldown-drawer";
+import { DrilldownMetricCard } from "./drilldown/drilldown-metric-card";
 
 export const dynamic = "force-dynamic";
-
-type MetricAmount = {
-  value: number;
-  transactionType?: string | null;
-  payslipItemKind?: string | null;
-  mode?: AmountMode;
-  showSign?: boolean;
-  showIcon?: boolean;
-};
-
-function MetricCard({
-  title,
-  value,
-  amount,
-  hint,
-  icon: Icon,
-  tone = "neutral",
-  footer,
-  testId,
-}: {
-  title: string;
-  value?: string;
-  amount?: MetricAmount;
-  hint: React.ReactNode;
-  icon: React.ElementType;
-  tone?: "neutral" | "positive" | "negative" | "warning";
-  footer?: React.ReactNode;
-  testId?: string;
-}) {
-  const toneClass =
-    tone === "positive"
-      ? "text-emerald-700 dark:text-emerald-400"
-      : tone === "negative"
-        ? "text-rose-700 dark:text-rose-400"
-        : tone === "warning"
-          ? "text-amber-600 dark:text-amber-400"
-          : "text-foreground";
-
-  return (
-    <Card className="p-5" data-testid={testId}>
-      <div className="flex items-start justify-between gap-2">
-        <p className="text-[11px] font-medium uppercase tracking-wider text-muted-foreground">{title}</p>
-        <span className="flex size-8 items-center justify-center rounded-lg bg-muted text-muted-foreground">
-          <Icon className="size-4" />
-        </span>
-      </div>
-      {amount ? (
-        <AmountValue
-          value={amount.value}
-          transactionType={amount.transactionType}
-          payslipItemKind={amount.payslipItemKind}
-          mode={amount.mode}
-          showSign={amount.showSign}
-          showIcon={amount.showIcon}
-          className="mt-3 text-[22px] leading-tight tracking-tight"
-        />
-      ) : (
-        <p className={cn("mt-3 text-[22px] font-semibold leading-tight tracking-tight", toneClass)}>{value}</p>
-      )}
-      <p className="mt-1 text-[11px] leading-relaxed text-muted-foreground">{hint}</p>
-      {footer ? <div className="mt-3">{footer}</div> : null}
-    </Card>
-  );
-}
 
 function deltaTone(delta: PeriodDelta, kind: "income" | "expenses") {
   if (Math.abs(delta.absolute) < 0.005) return "text-muted-foreground";
@@ -140,6 +87,7 @@ export default async function DashboardPage({
     view?: string;
     statement?: string;
     account?: string;
+    detalhe?: string;
   }>;
 }) {
   const user = await getAuthenticatedUser();
@@ -172,7 +120,6 @@ export default async function DashboardPage({
     debts,
     recurring,
     refundPocket,
-    periodSummary,
     period,
     monthHistory,
     isRetroactive,
@@ -180,30 +127,53 @@ export default async function DashboardPage({
     accountsConsolidated,
     selectedAccountId,
   } = data;
+  const initialDetail = parseDashboardDrilldownKey(params.detalhe);
+  const initialQuery: Record<string, string> = {};
+  for (const key of ["account", "month", "range", "days", "view", "statement"] as const) {
+    const value = params[key];
+    if (typeof value === "string" && value) initialQuery[key] = value;
+  }
   const otherDebts = debts.filter((d) => d.kind !== "OVERDRAFT");
   const pending = data.transactions.filter(
     (t) => t.isReimbursable && t.reimbursementStatus === "PENDING",
   );
-  const periodPendingReimbursements = data.periodTransactions
-    .filter(
-      (transaction) =>
-        transaction.type === "EXPENSE" &&
-        transaction.isReimbursable &&
-        transaction.reimbursementStatus === "PENDING",
-    )
-    .reduce((acc, transaction) => acc + transaction.amount, 0);
-  const accountsSummary =
-    accountsConsolidated?.consolidated ?? summarizeConsolidatedAccounts(data.accounts);
-  const displayBalance = accountsSummary.totalBalance;
-  const positiveBalances = accountsSummary.totalPositiveBalances;
-  const overdraftUsed = accountsSummary.totalOverdraftUsed;
-  const overdraftLimit = accountsSummary.totalOverdraftLimit;
-  const overdraftAvailable = accountsSummary.totalOverdraftAvailable;
-  const phase1 = periodSummary.net <= 0 || metrics.incomeCommitment >= 0.5;
-  const overdraftUsage =
-    overdraftLimit > 0 ? Math.min(100, (overdraftUsed / overdraftLimit) * 100) : 0;
   const explicitPeriod = Boolean(params.month || params.range === "last");
   const periodLabelLocalized = periodLabelForLocale(period, locale) || period.label;
+
+  // Fonte única em centavos: cards, demonstrativo e Drawers leem o mesmo dataset.
+  const consolidatedReport =
+    accountsConsolidated ?? buildAccountsConsolidatedReport(data.accounts);
+  const drilldown = buildDashboardDrilldown({
+    report: consolidatedReport,
+    transactions: data.periodTransactions,
+    categories: data.categories,
+    periodLabel: periodLabelLocalized,
+    isRetroactive,
+  });
+  const totals = drilldown.totals;
+  const displayBalance = fromCents(totals.totalBalanceCents);
+  const positiveBalances = fromCents(totals.totalPositiveCents);
+  const overdraftUsed = fromCents(totals.totalOverdraftUsedCents);
+  const overdraftLimit = fromCents(totals.totalOverdraftLimitCents);
+  const overdraftAvailable = fromCents(totals.totalOverdraftAvailableCents);
+  const totalIncome = fromCents(totals.totalIncomeCents);
+  const totalExpenses = fromCents(totals.totalExpensesCents);
+  const receivable = fromCents(totals.receivableCents);
+  const periodResult = fromCents(totals.resultCents);
+  const overdraftUsageRatio =
+    totals.totalOverdraftLimitCents > 0
+      ? totals.totalOverdraftUsedCents / totals.totalOverdraftLimitCents
+      : 0;
+  const overdraftUsage = Math.min(100, overdraftUsageRatio * 100);
+  const resultComparison = buildResultComparison(periodComparison);
+  const resultDelta: PeriodDelta | null = resultComparison
+    ? {
+        previous: fromCents(resultComparison.previousCents),
+        absolute: fromCents(resultComparison.absoluteCents),
+        percent: resultComparison.percent,
+      }
+    : null;
+  const phase1 = periodResult <= 0 || metrics.incomeCommitment >= 0.5;
 
   let cardPanel: React.ReactNode = null;
   if (view === "card") {
@@ -283,6 +253,7 @@ export default async function DashboardPage({
             accountParam={
               params.account === "all" ? "all" : selectedAccountId ?? undefined
             }
+            detailParam={initialDetail ?? undefined}
           />
           <div className="flex gap-2">
             <Button asChild variant="outline">
@@ -338,118 +309,167 @@ export default async function DashboardPage({
 
       {view === "current" ? (
         <>
-          <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
-            <MetricCard
-              title={t("dashboard.metric.consolidatedBalance")}
-              amount={{ value: displayBalance, mode: "signed", showSign: true }}
-              hint={
-                isRetroactive
-                  ? t("dashboard.metric.balanceHistoricalHint", { date: localDate(`${period.end}T12:00:00`) })
-                  : t("dashboard.metric.consolidatedBalanceHint", {
-                      count: accountsSummary.accountCount,
-                    })
-              }
-              icon={Wallet}
-              tone={displayBalance >= 0 ? "positive" : "negative"}
-              testId="metric-account-balance"
-              footer={
-                isRetroactive ? (
-                  <Badge variant="outline" className="text-[9px]" data-testid="historical-balance-badge">
-                    {t("dashboard.metric.historicalBadge")}
-                  </Badge>
-                ) : undefined
-              }
-            />
-            <MetricCard
-              title={t("dashboard.metric.positiveBalances")}
-              amount={{ value: positiveBalances, mode: "signed", showSign: true }}
-              hint={t("dashboard.metric.positiveBalancesHint")}
-              icon={Wallet}
-              tone={positiveBalances > 0 ? "positive" : "neutral"}
-              testId="metric-positive-balances"
-            />
-            <MetricCard
-              title={t("dashboard.metric.overdraftUsedTotal")}
-              amount={{ value: overdraftUsed, mode: "debt", showSign: true }}
-              hint={t("dashboard.metric.overdraftHint", { percent: percent(overdraftUsage / 100) })}
-              icon={Landmark}
-              tone={overdraftUsed > 0 ? "negative" : "positive"}
-              testId="metric-overdraft-used"
-            />
-            <MetricCard
-              title={t("dashboard.metric.overdraftLimitTotal")}
-              amount={{ value: overdraftLimit, mode: "signed", showSign: false }}
-              hint={t("dashboard.metric.overdraftLimitHint")}
-              icon={ShieldCheck}
-              tone={overdraftLimit > 0 ? "positive" : "neutral"}
-              testId="metric-overdraft-limit"
-            />
-            <MetricCard
-              title={t("dashboard.metric.limitAvailableTotal")}
-              amount={{ value: overdraftAvailable, mode: "signed", showSign: true }}
-              hint={
-                <PrivacyTemplate
-                  messageKey="dashboard.metric.limitHint"
-                  vars={{ value: { kind: "money", value: overdraftLimit } }}
-                />
-              }
-              icon={ShieldCheck}
-              tone="positive"
-              testId="metric-overdraft-available"
-            />
-            <MetricCard
-              title={t("dashboard.metric.totalIncome")}
-              amount={{ value: periodSummary.income, transactionType: "INCOME", showSign: true }}
-              hint={t("dashboard.metric.incomeHint", { period: periodLabelLocalized })}
-              icon={ArrowUpDown}
-              tone="positive"
-              testId="metric-period-income"
-              footer={
-                isRetroactive && periodComparison ? (
-                  <p className="text-[10px] text-muted-foreground" data-testid="metric-period-income-mom">
-                    {t("dashboard.metric.mom", { month: monthShortLabelForLocale(periodComparison.previousMonth, locale) })}{" "}
-                    <strong className={deltaTone(periodComparison.income, "income")}>
-                      <PrivacyDeltaText delta={periodComparison.income} kind="income" />
-                    </strong>
-                  </p>
-                ) : undefined
-              }
-            />
-            <MetricCard
-              title={t("dashboard.metric.totalExpenses")}
-              amount={{ value: periodSummary.expenses, transactionType: "EXPENSE", showSign: true }}
-              hint={t("dashboard.metric.expensesHint", { period: periodLabelLocalized })}
-              icon={HandCoins}
-              tone={periodSummary.expenses > 0 ? "negative" : "neutral"}
-              testId="metric-period-expenses"
-              footer={
-                <div className="space-y-1">
-                  {isRetroactive && periodComparison ? (
-                    <p className="text-[10px] text-muted-foreground" data-testid="metric-period-expenses-mom">
+          <DashboardDrilldownProvider
+            dataset={drilldown}
+            initialDetail={initialDetail}
+            initialQuery={initialQuery}
+            periodComparison={periodComparison}
+          >
+            <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+              <DrilldownMetricCard
+                detail="saldo-consolidado"
+                title={t("dashboard.metric.consolidatedBalance")}
+                amount={{ value: displayBalance, mode: "signed", showSign: true }}
+                hint={
+                  isRetroactive
+                    ? t("dashboard.metric.balanceHistoricalHint", { date: localDate(`${period.end}T12:00:00`) })
+                    : t("dashboard.metric.consolidatedBalanceHint", {
+                        count: totals.accountCount,
+                      })
+                }
+                icon={<Wallet className="size-4" aria-hidden="true" />}
+                tone={displayBalance >= 0 ? "positive" : "negative"}
+                testId="metric-account-balance"
+                footer={
+                  isRetroactive ? (
+                    <span
+                      className="inline-flex items-center rounded-full border px-2.5 py-0.5 text-[9px] font-medium text-foreground"
+                      data-testid="historical-balance-badge"
+                    >
+                      {t("dashboard.metric.historicalBadge")}
+                    </span>
+                  ) : undefined
+                }
+              />
+              <DrilldownMetricCard
+                detail="saldos-positivos"
+                title={t("dashboard.metric.positiveBalances")}
+                amount={{ value: positiveBalances, mode: "signed", showSign: true }}
+                hint={t("dashboard.metric.positiveBalancesHint")}
+                icon={<Wallet className="size-4" aria-hidden="true" />}
+                tone={positiveBalances > 0 ? "positive" : "neutral"}
+                testId="metric-positive-balances"
+              />
+              <DrilldownMetricCard
+                detail="cheque-especial"
+                title={t("dashboard.metric.overdraftUsedTotal")}
+                amount={{ value: overdraftUsed, mode: "debt", showSign: true }}
+                hint={
+                  <PrivacyTemplate
+                    messageKey="dashboard.metric.overdraftHint"
+                    vars={{ percent: { kind: "percentRatio", value: overdraftUsageRatio, digits: 1 } }}
+                  />
+                }
+                icon={<Landmark className="size-4" aria-hidden="true" />}
+                tone={overdraftUsed > 0 ? "negative" : "positive"}
+                testId="metric-overdraft-used"
+              />
+              <DrilldownMetricCard
+                detail="limite-total"
+                title={t("dashboard.metric.overdraftLimitTotal")}
+                amount={{ value: overdraftLimit, mode: "signed", showSign: false }}
+                hint={t("dashboard.metric.overdraftLimitHint")}
+                icon={<ShieldCheck className="size-4" aria-hidden="true" />}
+                tone={overdraftLimit > 0 ? "positive" : "neutral"}
+                testId="metric-overdraft-limit"
+              />
+              <DrilldownMetricCard
+                detail="limite-disponivel"
+                title={t("dashboard.metric.limitAvailableTotal")}
+                amount={{ value: overdraftAvailable, mode: "signed", showSign: true }}
+                hint={
+                  <PrivacyTemplate
+                    messageKey="dashboard.metric.limitHint"
+                    vars={{ value: { kind: "money", value: overdraftLimit } }}
+                  />
+                }
+                icon={<ShieldCheck className="size-4" aria-hidden="true" />}
+                tone="positive"
+                testId="metric-overdraft-available"
+              />
+              <DrilldownMetricCard
+                detail="entradas"
+                title={t("dashboard.metric.totalIncome")}
+                amount={{ value: totalIncome, transactionType: "INCOME", showSign: true }}
+                hint={t("dashboard.metric.incomeHint", { period: periodLabelLocalized })}
+                icon={<ArrowUpDown className="size-4" aria-hidden="true" />}
+                tone="positive"
+                testId="metric-period-income"
+                footer={
+                  isRetroactive && periodComparison ? (
+                    <span
+                      className="block text-[10px] text-muted-foreground"
+                      data-testid="metric-period-income-mom"
+                    >
                       {t("dashboard.metric.mom", { month: monthShortLabelForLocale(periodComparison.previousMonth, locale) })}{" "}
-                      <strong className={deltaTone(periodComparison.expenses, "expenses")}>
-                        <PrivacyDeltaText delta={periodComparison.expenses} kind="expenses" />
+                      <strong className={deltaTone(periodComparison.income, "income")}>
+                        <PrivacyDeltaText delta={periodComparison.income} kind="income" />
                       </strong>
-                    </p>
-                  ) : null}
-                  <p className="text-[10px] text-muted-foreground">
-                    {t("dashboard.metric.receivable")}{" "}
-                    <strong>
-                      <PrivateMoney value={periodPendingReimbursements} transactionType="EXPENSE" />
-                    </strong>
-                  </p>
-                </div>
-              }
-            />
-          </div>
+                    </span>
+                  ) : undefined
+                }
+              />
+              <DrilldownMetricCard
+                detail="saidas"
+                title={t("dashboard.metric.totalExpenses")}
+                amount={{ value: totalExpenses, transactionType: "EXPENSE", showSign: true }}
+                hint={t("dashboard.metric.expensesHint", { period: periodLabelLocalized })}
+                icon={<HandCoins className="size-4" aria-hidden="true" />}
+                tone={totalExpenses > 0 ? "negative" : "neutral"}
+                testId="metric-period-expenses"
+                footer={
+                  <span className="block space-y-1">
+                    {isRetroactive && periodComparison ? (
+                      <span
+                        className="block text-[10px] text-muted-foreground"
+                        data-testid="metric-period-expenses-mom"
+                      >
+                        {t("dashboard.metric.mom", { month: monthShortLabelForLocale(periodComparison.previousMonth, locale) })}{" "}
+                        <strong className={deltaTone(periodComparison.expenses, "expenses")}>
+                          <PrivacyDeltaText delta={periodComparison.expenses} kind="expenses" />
+                        </strong>
+                      </span>
+                    ) : null}
+                    <span className="block text-[10px] text-muted-foreground">
+                      {t("dashboard.metric.receivable")}{" "}
+                      <strong>
+                        <PrivateMoney value={receivable} transactionType="EXPENSE" />
+                      </strong>
+                    </span>
+                  </span>
+                }
+              />
+              <DrilldownMetricCard
+                detail="resultado-periodo"
+                title={t("dashboard.metric.periodResult")}
+                amount={{ value: periodResult, mode: "signed", showSign: true }}
+                hint={t("dashboard.metric.periodResultHint")}
+                icon={<Scale className="size-4" aria-hidden="true" />}
+                tone={periodResult > 0 ? "positive" : periodResult < 0 ? "negative" : "neutral"}
+                testId="metric-period-result"
+                footer={
+                  resultDelta && periodComparison ? (
+                    <span
+                      className="block text-[10px] text-muted-foreground"
+                      data-testid="metric-period-result-mom"
+                    >
+                      {t("dashboard.metric.mom", { month: monthShortLabelForLocale(periodComparison.previousMonth, locale) })}{" "}
+                      <strong className={deltaTone(resultDelta, "income")}>
+                        <PrivacyDeltaText delta={resultDelta} kind="income" />
+                      </strong>
+                    </span>
+                  ) : undefined
+                }
+              />
+            </div>
 
-          {accountsConsolidated ? (
             <ConsolidatedAccountsCard
-              report={accountsConsolidated}
+              report={consolidatedReport}
               periodLabel={periodLabelLocalized}
               isRetroactive={isRetroactive}
             />
-          ) : null}
+            <DashboardDrilldownDrawer />
+          </DashboardDrilldownProvider>
 
           {phase1 ? (
             <Alert variant="warning" title={t("dashboard.phase1.title")}>

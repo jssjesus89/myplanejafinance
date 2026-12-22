@@ -1,6 +1,6 @@
 # User Manual — Consultor Financeiro
 
-> Version 1.8 - Updated December 2026
+> Version 1.9 - Updated December 2026
 >
 > This manual is the official product usage source in English. The **User manual** page inside the
 > application (when the interface language is **English (US)**) renders exactly this file. In
@@ -216,6 +216,9 @@ The top cards in the **Checking account** tab aggregate all active accounts:
 5. **Total available limit** — available credit calculated individually per account (`Σ max(0, limit + min(0, balance))`), with the total contracted limit in the subtext. A positive balance in an account without a limit does not offset another account’s negative balance.
 6. **Total income** — income in the selected period; in a retroactive month it also shows month-over-month variation (MoM).
 7. **Total expenses** — expenses settled in the period + **Receivable (Reimbursements)** in the footer; in a retroactive month it also shows MoM.
+8. **Period result** — `Total income − Total expenses`, with MoM shown only when real previous-month history exists.
+
+> **New in v1.9:** **every card is clickable** — click it (or focus it with `Tab` and press `Enter`/`Space`) to open a **lateral Drawer** with the detailed amount, the math proof and the breakdown by account or transaction. See section 4.7.
 
 ### 4.1 Period filters
 
@@ -297,6 +300,66 @@ cent (**Consolidated balance**, **Total overdraft used** and **Total available l
   which masks displayed amounts in the DOM, `aria-label` and `title`.
 - **Privacy by design:** the statement, account APIs and HTML/RSC contain no bank name, acronym,
   COMPE/ISPB, logo, brand color, `profileId`, dedicated `adapterId` or fingerprint hash.
+
+### 4.7 Indicator drill-down in the lateral Drawer
+
+Every card in the **Checking account** tab (including the 8th **Period result** card) is a clickable
+button with a discreet expand icon and the tip *“Click to see the breakdown”*. It opens a **lateral
+Drawer** sliding from the right (520–580 px on desktop; full screen on mobile, respecting PWA safe
+areas) while keeping the background visible:
+
+- **Close and navigate:** close it with the **X** button, by clicking the overlay outside the panel or
+  by pressing `Esc`; focus returns to the originating card. In the header, **Previous** and **Next**
+  cycle through the 8 indicators without closing the panel (showing the position, e.g. `3 of 8`).
+  `Enter`/`Space` on the card also opens it.
+- **Shareable URL:** the open panel is reflected in `?detalhe=` (`saldo-consolidado`,
+  `saldos-positivos`, `cheque-especial`, `entradas`, `saidas`, `limite-total`, `limite-disponivel`,
+  `resultado-periodo`) without overwriting `?account=`, `?month=`, `?range=`, `?days=` or `?view=`;
+  invalid values are ignored and a direct link opens the matching Drawer.
+- **Consolidated balance (sum of accounts):** total, active account count and latest cutoff; math
+  proof `Total Positive Balances + (− Total Overdraft Used) = Consolidated Balance`; per-account table
+  with `Conta 01`, `Conta 02`..., cutoff date, Checksum (`Verified`/`Check`), balance,
+  `LIQUIDITY`/`DEBT` classification and `%` share; amber banner when any account has **Checksum
+  pending** (`Check`) and the different-cutoff-dates warning; action to **filter the dashboard by
+  that account** (`?account=<id>`). Clicking an account name scrolls to the matching row in the
+  **Consolidated Statement**, briefly highlights it and closes the Drawer only on mobile (it stays
+  open on desktop).
+- **Total positive balances:** sum of positive-balance accounts only (never offsetting another
+  account's overdraft), proportional bars and a collapsible exclusions block (zero or negative
+  accounts); when no account is positive it shows *“No account with a positive balance on the cutoff
+  date”*.
+- **Total overdraft used:** sum of negative balances per account with no cross-account offsetting,
+  consolidated usage bar against the **Total overdraft limit**, per-account details with contracted
+  limit, used amount, individual available limit (`max(0, limit + min(0, balance))`) and `%`/mini bar;
+  block of accounts not using overdraft or without an informed limit; when none is using it, it shows
+  *“No account using overdraft in this period”*. No interest or IOF rates are ever estimated.
+- **Total income:** period/filter total, count, subtotals by account, proportional breakdown by
+  category (preserving category colors) and by account, account and category filters, description
+  search, date/amount sorting (asc/desc) and a table with date, description, account, category,
+  payment method (Pix, Credit, Debit, Auto Debit, Boleto, TED/DOC, Payroll, Cash, Other), scope
+  (`Personal`/`Work`), reconciliation badge and amount. Neutral transfers and refunds are never
+  summed: they live in the **“Neutral transfers and refunds — excluded from total”** toggle with
+  badges such as *“Transfer between your own accounts”*, *“Reconciled invoice”* and *“Manually
+  adjusted type”*.
+- **Total expenses:** total, **Receivable (reimbursements)** (pending work expenses) and **Net real
+  cost**; tabs **All | Personal | Reimbursable | Receivable** combined with the same filters,
+  summaries and sorting; table with status/scope (`Personal`, `Receivable`, `Reimbursed`, `Rejected`),
+  reconciliation badge and the same neutral toggle.
+- **Total overdraft limit** and **Total available limit:** per-account table with contracted limit,
+  used amount and available limit, `%` share and the exclusion of accounts without an informed limit
+  (the individual available-limit formula is shown).
+- **Period result:** proof `Income − Expenses = Result`, breakdown with shortcuts to open the
+  Income/Expenses Drawers and previous-month comparison only when real history exists; otherwise it
+  states there is no history to compare.
+- **Export CSV:** the footer button records `privacy.report_exported` in the audit trail (never
+  financial values in the log) and downloads a CSV protected against CSV formula injection
+  (`CWE-1236`) with neutral labels only, no bank name/COMPE/ISPB/fingerprint.
+- **Stealth Mode (`Ctrl/Cmd+Shift+H`):** across the whole Drawer — amounts, subtotals, percentages,
+  bars, `aria-label` and `title` — no BRL amount or real percentage remains in the DOM, while titles,
+  tips and tooltips stay readable.
+- **States:** the body shows a skeleton (`aria-busy`) when switching indicators, clear empty states
+  (for example, no transactions found with the current filters) and, on rendering or export failure,
+  a message with **Try again**.
 
 ---
 

@@ -104,6 +104,15 @@ const emptyForm = (): FormState => ({
   notes: "",
 });
 
+function parseDisplayAmount(raw: string): number | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const value = trimmed.includes(",")
+    ? Number(trimmed.replace(/\./g, "").replace(",", "."))
+    : Number(trimmed);
+  return Number.isFinite(value) ? value : null;
+}
+
 function toForm(tx: Transaction, locale: "pt-BR" | "en-US" = "pt-BR"): FormState {
   return {
     type: tx.type,
@@ -855,11 +864,8 @@ export function TransactionsManager({
     event.preventDefault();
     setError(null);
 
-    const rawAmount = form.amount.trim();
-    const amount = rawAmount.includes(",")
-      ? Number(rawAmount.replace(/\./g, "").replace(",", "."))
-      : Number(rawAmount);
-    if (!Number.isFinite(amount) || amount <= 0) {
+    const amount = parseDisplayAmount(form.amount);
+    if (amount === null || amount <= 0) {
       setError(t("transactions.amountError"));
       return;
     }
@@ -881,6 +887,9 @@ export function TransactionsManager({
       installmentTotal: form.installmentTotal ? Number(form.installmentTotal) : null,
       notes: form.notes.trim() || null,
     };
+    if (editing && editing.source !== "MANUAL" && editingAmountChanged) {
+      payload.manualAmountOverride = true;
+    }
 
     // Alterar o tipo de lançamento vinculado a conciliação exige confirmação
     // explícita de desvinculação (modal próprio) antes do envio.
@@ -1046,6 +1055,14 @@ export function TransactionsManager({
     [editing],
   );
   const editingTypeChanged = Boolean(editing && form.type !== editing.type);
+  const editingAmountChanged = React.useMemo(() => {
+    if (!editing) return false;
+    const parsed = parseDisplayAmount(form.amount);
+    return (
+      parsed !== null &&
+      Math.round(parsed * 100) !== Math.round(editing.amount * 100)
+    );
+  }, [editing, form.amount]);
   const needsUnlinkConfirm = editingTypeChanged && editingLinkKinds.length > 0;
   const linkContextText = editingLinkKinds
     .map((kind) => t(`transactions.link.${kind}` as MessageKey))
@@ -1335,6 +1352,15 @@ export function TransactionsManager({
                         data-testid={`tx-manual-type-${tx.id}`}
                       >
                         {t("transactions.manualTypeBadge")}
+                      </Badge>
+                    ) : null}
+                    {tx.manualAmountOverride ? (
+                      <Badge
+                        variant="warning"
+                        className="mt-1 text-[9px] font-medium"
+                        data-testid={`tx-manual-amount-${tx.id}`}
+                      >
+                        {t("transactions.manualAmountBadge")}
                       </Badge>
                     ) : null}
                     {reconciliationBadge(tx) ? (
@@ -1759,16 +1785,39 @@ export function TransactionsManager({
         ) : null}
 
         <form onSubmit={submit} className="space-y-4">
-          {editing?.manualTypeOverride ? (
-            <div className="flex justify-end">
-              <Badge
-                variant="outline"
-                className="text-[9px] font-medium"
-                data-testid="tx-manual-type-badge"
-              >
-                {t("transactions.manualTypeBadge")}
-              </Badge>
+          {editing?.manualTypeOverride || editing?.manualAmountOverride ? (
+            <div className="flex flex-wrap justify-end gap-1.5">
+              {editing?.manualTypeOverride ? (
+                <Badge
+                  variant="outline"
+                  className="text-[9px] font-medium"
+                  data-testid="tx-manual-type-badge"
+                >
+                  {t("transactions.manualTypeBadge")}
+                </Badge>
+              ) : null}
+              {editing?.manualAmountOverride ? (
+                <Badge
+                  variant="warning"
+                  className="text-[9px] font-medium"
+                  data-testid="tx-manual-amount-badge"
+                >
+                  {t("transactions.manualAmountBadge")}
+                </Badge>
+              ) : null}
             </div>
+          ) : null}
+
+          {editing && editing.source !== "MANUAL" && (editingAmountChanged || editing.manualAmountOverride) ? (
+            <Alert
+              variant={editingAmountChanged ? "warning" : "info"}
+              className="py-2.5 text-[11px]"
+              data-testid="tx-manual-amount-alert"
+            >
+              {editingAmountChanged
+                ? t("transactions.manualAmountChangeHint")
+                : t("transactions.manualAmountRecordedHint")}
+            </Alert>
           ) : null}
 
           {editing && editingLinkKinds.length > 0 ? (

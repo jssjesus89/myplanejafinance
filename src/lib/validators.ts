@@ -355,6 +355,11 @@ export const transactionUpdateSchema = z
     /** Confirmação explícita para estornar o RefundPocket ao sair de Profissional recebido. */
     confirmReversePocket: z.boolean().optional(),
     /**
+     * Marca/desmarca explicitamente o valor como ajustado manualmente. Alterar
+     * `amount` de um lançamento importado já marca automaticamente como manual.
+     */
+    manualAmountOverride: z.boolean().optional(),
+    /**
      * Confirmação explícita para desvincular conciliações (`transferGroupId`,
      * `statementId`, `payslipId`) ao alterar o `type` de um lançamento vinculado.
      */

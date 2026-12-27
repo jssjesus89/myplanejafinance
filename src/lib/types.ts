@@ -78,6 +78,8 @@ export type Transaction = {
   cleanFingerprint?: string | null;
   /** Override manual do tipo: reconciliações automáticas não revertem o tipo. */
   manualTypeOverride?: boolean;
+  /** Valor corrigido manualmente em lançamento importado (não veio do documento). */
+  manualAmountOverride?: boolean;
   /** Versão do registro para optimistic locking no diff de importação. */
   updatedAt?: string;
   createdAt: string;

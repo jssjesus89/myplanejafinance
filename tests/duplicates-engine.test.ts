@@ -362,6 +362,19 @@ describe("motor puro de duplicidades — recomendação, agrupamento e intra-lot
       ]),
     ).toEqual({ keepId: "edited", reason: "MANUAL_OVERRIDE_OR_EDIT" });
 
+    // Valor corrigido manualmente também conta como prioridade manual.
+    expect(
+      recommendKeepCandidate([
+        cand({
+          id: "manual-amount",
+          accountId: null,
+          manualAmountOverride: true,
+          createdAt: "2026-12-01T00:00:00.000Z",
+        }),
+        cand({ id: "with-account", accountId: "acc-1" }),
+      ]),
+    ).toEqual({ keepId: "manual-amount", reason: "MANUAL_OVERRIDE_OR_EDIT" });
+
     // 4) Conta preenchida vence conta nula (mesmo sendo mais novo).
     expect(
       recommendKeepCandidate([

@@ -127,6 +127,8 @@ export type DiffExistingTransaction = {
   notes?: string | null;
   /** Override manual do tipo: a substituição assistida nunca troca o tipo. */
   manualTypeOverride?: boolean | null;
+  /** Valor ajustado manualmente: exibido como indicador no diff. */
+  manualAmountOverride?: boolean | null;
 };
 
 export type RefundPocketImpact = {
@@ -164,6 +166,8 @@ export type ImportDiffItem = {
   preservesManualEdits: boolean;
   /** `type` foi ajustado manualmente pelo usuário e não será revertido automaticamente. */
   preservesManualType: boolean;
+  /** Valor existente foi ajustado manualmente pelo usuário (indicador de origem). */
+  preservesManualAmount: boolean;
   affectsRefundPocket: boolean;
   affectsReconciliation: boolean;
   provisionalBlocked: boolean;
@@ -664,6 +668,7 @@ function computeItemFlags(input: {
   ImportDiffItem,
   | "preservesManualEdits"
   | "preservesManualType"
+  | "preservesManualAmount"
   | "affectsRefundPocket"
   | "affectsReconciliation"
   | "provisionalBlocked"
@@ -674,6 +679,7 @@ function computeItemFlags(input: {
     return {
       preservesManualEdits: false,
       preservesManualType: false,
+      preservesManualAmount: false,
       affectsRefundPocket: false,
       affectsReconciliation: false,
       provisionalBlocked,
@@ -699,6 +705,7 @@ function computeItemFlags(input: {
   return {
     preservesManualEdits: manualEditedIds.has(existing.id),
     preservesManualType: Boolean(existing.manualTypeOverride),
+    preservesManualAmount: Boolean(existing.manualAmountOverride),
     affectsRefundPocket,
     affectsReconciliation,
     provisionalBlocked,

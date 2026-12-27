@@ -745,6 +745,15 @@ export function DuplicateReviewDrawer({
                                     {t("duplicates.badge.manualOverride")}
                                   </Badge>
                                 ) : null}
+                                {item.manualAmountOverride ? (
+                                  <Badge
+                                    variant="warning"
+                                    className="text-[9px]"
+                                    data-testid={`duplicates-item-manual-amount-${groupIndex}-${itemIndex}`}
+                                  >
+                                    {t("duplicates.badge.manualAmountOverride")}
+                                  </Badge>
+                                ) : null}
                               </span>
                             </span>
                           </span>

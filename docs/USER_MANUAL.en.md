@@ -1,6 +1,6 @@
 # User Manual — Consultor Financeiro
 
-> Version 1.11 - Updated December 2026
+> Version 1.12 - Updated December 2026
 >
 > This manual is the official product usage source in English. The **User manual** page inside the
 > application (when the interface language is **English (US)**) renders exactly this file. In
@@ -408,7 +408,8 @@ The reimbursement badge can be confirmed as received directly from the table. If
 received **Work** expense to **Personal** (or changes its type), the app opens the **“Reverse from
 Refund Pocket?”** confirmation before saving: confirming reverses the amount atomically from the
 protected pocket (`max(0, balance - amount)`, never negative), clears `isReimbursable`/reimbursement
-status and records an audit log entry.
+status and records an audit log entry. Imported entries can also be corrected manually; when the
+amount is changed, the entry displays the **“Manually adjusted amount”** badge (see section 5.7).
 
 ### 5.3 Categories
 
@@ -489,6 +490,34 @@ transaction — manual or imported — between **Income** (`INCOME`), **Expense*
   red for Expense and blue for Transfer —, Dashboard and Monthly Evolution are recalculated, and
   **Stealth Mode** (`Ctrl/Cmd+Shift+H`) keeps masking amounts. Labels and error messages (including
   `400`, `409` and network failures) follow the active language (Portuguese or English).
+
+### 5.7 Manually correcting an imported transaction amount
+
+If an imported transaction was saved with a wrong amount (for example, a file reading error), open
+its edit modal in **Transactions** (`/transacoes`) and type the correct value. The app clearly
+distinguishes the original document value from the value corrected by you:
+
+- **Alert before saving:** when you change the **Amount** field of an imported transaction, the modal
+  shows an amber alert warning that, on save, the new amount will be marked as a **manually adjusted
+  amount** rather than imported from the document.
+- **Persistent indicator:** after saving, the entry receives the **“Manually adjusted amount”** badge
+  in the Transactions list, Dashboard table, drill-down and duplicate review. When you reopen the edit
+  modal, the badge appears at the top together with an alert reminding you that the amount does not
+  match the value originally imported from the document.
+- **Automatic recalculation:** Dashboard, Monthly Evolution and the month snapshots are recalculated
+  immediately with the corrected amount; if you also move the date to another month, the original
+  month stops counting that entry.
+- **Protections:** editing other fields (such as description or category) does not remove the badge.
+  The indicator is cleared only when you explicitly unmark it through the API without changing the
+  amount, or when a re-import/assisted replacement brings a document amount **different** from the
+  current one (in that case the document value prevails). If the re-imported document has the exact
+  same amount already saved, the badge is preserved. **Manual** transactions (created by you, not
+  imported) never receive this badge.
+- **API:** the `manualAmountOverride` (`true`/`false`) parameter can be sent in
+  `PATCH /api/transactions/[id]`; changing `amount` of an imported transaction already marks the
+  indicator automatically and a `manualAmountOverride: false` sent along cannot suppress that mark.
+- **Privacy:** the audit log records only flags (`amountChanged` and `manualAmountOverride`), never
+  the amount or description of the transaction.
 
 ---
 
@@ -764,12 +793,14 @@ the wizard checks already imported entries **without saving anything** and shows
 - **“Review found differences” panel** — for each entry with a difference, the panel shows a
   side-by-side **Current in the system × New in the file** comparison (date, amount, clean
   description, installments, payment method or financing contract fields), the change (delta) and
-  badges when there is **manual curation preserved**, **linked reconciliation preserved**, **protected
-  pocket impact** or a **blocked provisional** payslip. Choose per row:
+  badges when there is **manual curation preserved**, **linked reconciliation preserved**, **manually
+  adjusted amount**, **protected pocket impact** or a **blocked provisional** payslip. Choose per row:
   - **Keep current** (safe default) — preserves the entry already stored in the system;
   - **Replace** — updates date, amount, description, installments and payment method while keeping the
     category, merchant rule, scope, reimbursement status and reconciliation links you had already
-    adjusted;
+    adjusted. If the document amount differs from the current amount, the “Manually adjusted amount”
+    badge is removed and the document amount prevails; if the amount does not change, the badge is
+    preserved;
   - **Import as new** — adds the entry from the file without changing the existing one.
   Use **Keep all current** or **Replace all** to apply the same decision to the batch.
 - **Document header metadata alert** — when balances, overdraft limit, card totals/charges, payslip

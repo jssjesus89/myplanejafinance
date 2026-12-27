@@ -94,6 +94,9 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
 
   const nextType = (updates.type ?? existingTx.type) as TransactionType;
   const typeChanged = updates.type !== undefined && updates.type !== existingTx.type;
+  const amountChanged =
+    updates.amount !== undefined &&
+    Math.round(Number(updates.amount) * 100) !== Math.round(existingTx.amount * 100);
   const needsCategories = Boolean(
     updates.categoryId !== undefined ||
       updates.type !== undefined ||
@@ -187,8 +190,7 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
   const nextOccurred = updates.occurredAt ? new Date(updates.occurredAt) : null;
   const nextDate = nextOccurred ? nextOccurred.toISOString().slice(0, 10) : existingDate;
   const duplicateRelevantChange =
-    (updates.amount !== undefined &&
-      Math.round(Number(updates.amount) * 100) !== Math.round(existingTx.amount * 100)) ||
+    amountChanged ||
     (nextOccurred !== null && nextDate !== existingDate) ||
     (updates.type !== undefined && updates.type !== existingTx.type) ||
     (updates.accountId !== undefined &&
@@ -326,7 +328,13 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
     });
   }
 
-  if (updates.type !== undefined || outcome.pocketReversed || outcome.pocketCredited) {
+  if (
+    typeChanged ||
+    amountChanged ||
+    updates.occurredAt !== undefined ||
+    outcome.pocketReversed ||
+    outcome.pocketCredited
+  ) {
     await rebuildMonthlySnapshots(auth.user.id).catch((error) => {
       console.warn("[transactions] snapshots", error);
     });
@@ -355,7 +363,9 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
       type: updates.type ?? null,
       appliedType: transaction?.type ?? null,
       typeChanged,
+      amountChanged,
       manualTypeOverride: Boolean(transaction?.manualTypeOverride),
+      manualAmountOverride: Boolean(transaction?.manualAmountOverride),
       unlinkedKinds,
       unlinkedOppositeTransactionId: outcome.unlinkedOppositeId ?? null,
       pocketReversed: outcome.pocketReversed,
@@ -373,7 +383,9 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
     appliedCategoryId,
     categoryAutoMapped,
     typeChanged,
+    amountChanged,
     manualTypeOverride: Boolean(transaction?.manualTypeOverride),
+    manualAmountOverride: Boolean(transaction?.manualAmountOverride),
     unlinkedKinds,
     unlinkedOppositeTransactionId: outcome.unlinkedOppositeId ?? null,
     ruleSaved,

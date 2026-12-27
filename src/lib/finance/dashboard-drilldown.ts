@@ -155,6 +155,7 @@ export type DrilldownTransactionRow = {
   reconciliationKind: TransactionTypeLinkKind | null;
   neutralReason: DrilldownNeutralReason | null;
   manualTypeOverride: boolean;
+  manualAmountOverride: boolean;
   /** `true` quando é ponta de transferência entre contas próprias (`transferGroupId`). */
   crossAccountTransfer: boolean;
 };
@@ -352,6 +353,7 @@ function buildTransactionRow(
     reconciliationKind: badge?.kind ?? null,
     neutralReason,
     manualTypeOverride: transaction.manualTypeOverride === true,
+    manualAmountOverride: transaction.manualAmountOverride === true,
     crossAccountTransfer: transaction.type === "TRANSFER" && Boolean(transaction.transferGroupId),
   };
 }

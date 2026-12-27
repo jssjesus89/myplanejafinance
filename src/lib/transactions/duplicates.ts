@@ -82,6 +82,7 @@ export type DuplicateCandidate = {
   payslipId?: string | null;
   transferGroupId?: string | null;
   manualTypeOverride?: boolean | null;
+  manualAmountOverride?: boolean | null;
   /** Heurística server-side: updatedAt posterior a createdAt (curadoria manual). */
   manuallyEdited?: boolean | null;
   installmentCurrent?: number | null;
@@ -479,7 +480,12 @@ function keepPriority(candidate: DuplicateCandidate): {
   return {
     link: links.length > 0 ? 1 : 0,
     reimbursement: status === "RECEIVED" ? 2 : status === "PENDING" ? 1 : 0,
-    manual: candidate.manualTypeOverride === true || candidate.manuallyEdited === true ? 1 : 0,
+    manual:
+      candidate.manualTypeOverride === true ||
+      candidate.manualAmountOverride === true ||
+      candidate.manuallyEdited === true
+        ? 1
+        : 0,
     account: candidate.accountId ? 1 : 0,
     createdMs: Number.isFinite(created) ? created : Number.MAX_SAFE_INTEGER,
     imported: String(candidate.source ?? "").toUpperCase() !== "MANUAL" ? 1 : 0,

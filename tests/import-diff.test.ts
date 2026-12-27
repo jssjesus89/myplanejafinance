@@ -691,6 +691,7 @@ describe("motor puro de diff de importação", () => {
       diffFields: [],
       preservesManualEdits: false,
       preservesManualType: false,
+      preservesManualAmount: false,
       affectsRefundPocket: false,
       affectsReconciliation: false,
       provisionalBlocked: false,

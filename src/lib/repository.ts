@@ -281,6 +281,7 @@ function mapTransaction(tx: any): Transaction {
     notes: tx.notesEncrypted ? decryptSensitive(tx.notesEncrypted) : tx.notes ?? null,
     cleanFingerprint,
     manualTypeOverride: Boolean(tx.manualTypeOverride),
+    manualAmountOverride: Boolean(tx.manualAmountOverride),
     updatedAt: iso(tx.updatedAt) ?? createdAt,
     createdAt,
   };
@@ -2022,6 +2023,8 @@ export type TransactionInput = {
   transferGroupId?: string | null;
   city?: string | null;
   notes?: string | null;
+  /** Parâmetro explícito para marcar/desmarcar valor ajustado manualmente. */
+  manualAmountOverride?: boolean;
 };
 
 export async function createTransaction(userId: string, input: TransactionInput): Promise<Transaction> {
@@ -2067,6 +2070,7 @@ export async function createTransaction(userId: string, input: TransactionInput)
       notes: input.notes ?? null,
       cleanFingerprint,
       manualTypeOverride: false,
+      manualAmountOverride: false,
       updatedAt: nowIso,
       createdAt: nowIso,
     };
@@ -2153,6 +2157,33 @@ export type TransactionUpdateAtomicOptions = {
   /** Marca override manual do tipo (aplicado somente quando o tipo muda). */
   setManualTypeOverride?: boolean;
 };
+
+/**
+ * Resolve o indicador de valor ajustado manualmente:
+ * - lançamento de origem manual (`source === "MANUAL"`) nunca recebe o
+ *   indicador: o valor já não veio de documento importado;
+ * - alterar `amount` de lançamento importado marca automaticamente como
+ *   manual (não pode ser suprimido por `manualAmountOverride: false`);
+ * - sem alteração de valor, `manualAmountOverride` explícito marca/desmarca;
+ * - caso contrário, preserva o indicador existente.
+ */
+function resolveManualAmountOverride(
+  existing: Pick<Transaction, "amount" | "source" | "manualAmountOverride">,
+  input: Partial<TransactionInput>,
+): boolean {
+  if ((existing.source ?? "MANUAL") === "MANUAL") return false;
+  const existingFlag = existing.manualAmountOverride === true;
+  if (input.amount === undefined) {
+    return input.manualAmountOverride !== undefined
+      ? Boolean(input.manualAmountOverride)
+      : existingFlag;
+  }
+  const amountChanged =
+    Math.round(Number(input.amount) * 100) !== Math.round(Number(existing.amount) * 100);
+  if (amountChanged) return true;
+  if (input.manualAmountOverride !== undefined) return Boolean(input.manualAmountOverride);
+  return existingFlag;
+}
 
 /**
  * Atualiza um lançamento com normalização determinística de escopo.
@@ -2250,6 +2281,7 @@ export async function updateTransactionAtomic(
     if (input.payslipId !== undefined) tx.payslipId = input.payslipId;
     if (input.notes !== undefined) tx.notes = input.notes;
     if (options?.setManualTypeOverride) tx.manualTypeOverride = true;
+    tx.manualAmountOverride = resolveManualAmountOverride(existing, input);
 
     let unlinkedOppositeId: string | null = null;
     if (options?.unlink) {
@@ -2359,6 +2391,7 @@ export async function updateTransactionAtomic(
       data.notesEncrypted = input.notes ? encryptSensitive(input.notes) : null;
     }
     if (options?.setManualTypeOverride) data.manualTypeOverride = true;
+    data.manualAmountOverride = resolveManualAmountOverride(existing, input);
     if (options?.unlink) {
       data.transferGroupId = null;
       data.statementId = null;
@@ -5867,6 +5900,7 @@ function toDiffExistingCandidate(
       ? decryptSensitive(raw.notesEncrypted)
       : raw.notes ?? null,
     manualTypeOverride: Boolean(raw.manualTypeOverride),
+    manualAmountOverride: Boolean(raw.manualAmountOverride),
     ...(extras ?? {}),
   };
 }
@@ -6221,7 +6255,8 @@ function diffExistingToDuplicateCandidate(
     payslipId: tx.payslipId ?? null,
     transferGroupId: tx.transferGroupId ?? null,
     manualTypeOverride: Boolean(tx.manualTypeOverride),
-    manuallyEdited: Boolean(tx.manualTypeOverride),
+    manualAmountOverride: Boolean(tx.manualAmountOverride),
+    manuallyEdited: Boolean(tx.manualTypeOverride) || Boolean(tx.manualAmountOverride),
     installmentCurrent: tx.installmentCurrent ?? null,
     installmentTotal: tx.installmentTotal ?? null,
     referenceMonth: tx.referenceMonth ?? null,
@@ -7099,6 +7134,7 @@ export async function replaceImportedTransaction(
       tx.reimbursementStatus === "RECEIVED";
     const previousAmount = roundDiffMoney(tx.amount);
     const amountChanged = roundDiffMoney(previousAmount) !== newAmount;
+    const previousManualAmountOverride = tx.manualAmountOverride === true;
     const pocketBalanceBefore = roundDiffMoney(state.refundPockets.get(userId) ?? 0);
     if (receivedProfessional && amountChanged && !input.confirmReversePocket) {
       const delta = roundDiffMoney(newAmount - previousAmount);
@@ -7124,6 +7160,11 @@ export async function replaceImportedTransaction(
     tx.installmentTotal = input.installmentTotal ?? null;
     tx.paymentMethod = normalizedMethod;
     tx.cleanFingerprint = input.cleanFingerprint;
+    // Substituição pelo documento: se o valor mudou, volta a ser valor
+    // importado; se o valor não mudou, preserva o indicador manual existente
+    // (lançamento de origem manual nunca carrega o indicador).
+    tx.manualAmountOverride =
+      amountChanged || (tx.source ?? "MANUAL") === "MANUAL" ? false : previousManualAmountOverride;
     // Override manual do tipo protege também a curadoria (categoria/escopo):
     // a substituição assistida nunca reverte um lançamento ajustado à mão.
     if (input.overwriteManualFields && input.curation && !tx.manualTypeOverride) {
@@ -7207,6 +7248,10 @@ export async function replaceImportedTransaction(
       installmentTotal: input.installmentTotal ?? null,
       paymentMethod: normalizedMethod as any,
       cleanFingerprint: input.cleanFingerprint,
+      manualAmountOverride:
+        amountChanged || (existing.source ?? "MANUAL") === "MANUAL"
+          ? false
+          : Boolean(existing.manualAmountOverride),
       updatedAt: new Date(nextUpdatedAt(currentUpdatedAt)),
     };
     // Override manual do tipo protege também a curadoria (categoria/escopo):
@@ -7699,6 +7744,7 @@ export type DuplicateTransactionDto = {
   linkKinds: DuplicateLinkKind[];
   reimbursementStatus: ReimbursementStatus;
   manualTypeOverride: boolean;
+  manualAmountOverride: boolean;
   installmentCurrent: number | null;
   installmentTotal: number | null;
   createdAt: string;
@@ -7840,8 +7886,8 @@ function isReceivedProfessionalTransaction(tx: Transaction): boolean {
   );
 }
 
-function manuallyEditedFlag(createdAt: unknown, updatedAt: unknown, manualTypeOverride: boolean) {
-  if (manualTypeOverride) return true;
+function manuallyEditedFlag(createdAt: unknown, updatedAt: unknown, manualOverride: boolean) {
+  if (manualOverride) return true;
   const created = createdAt instanceof Date ? createdAt.getTime() : Date.parse(String(createdAt ?? ""));
   const updated = updatedAt instanceof Date ? updatedAt.getTime() : Date.parse(String(updatedAt ?? ""));
   return Number.isFinite(created) && Number.isFinite(updated) && updated - created > 60_000;
@@ -7873,10 +7919,11 @@ function mapDemoDuplicateCandidate(
     payslipId: tx.payslipId ?? null,
     transferGroupId: tx.transferGroupId ?? null,
     manualTypeOverride: Boolean(tx.manualTypeOverride),
+    manualAmountOverride: Boolean(tx.manualAmountOverride),
     manuallyEdited: manuallyEditedFlag(
       tx.createdAt,
       tx.updatedAt ?? tx.createdAt,
-      Boolean(tx.manualTypeOverride),
+      Boolean(tx.manualTypeOverride) || Boolean(tx.manualAmountOverride),
     ),
     installmentCurrent: tx.installmentCurrent ?? null,
     installmentTotal: tx.installmentTotal ?? null,
@@ -7921,10 +7968,11 @@ function mapPrismaDuplicateCandidate(
     payslipId: raw.payslipId ?? null,
     transferGroupId: raw.transferGroupId ?? null,
     manualTypeOverride: Boolean(raw.manualTypeOverride),
+    manualAmountOverride: Boolean(raw.manualAmountOverride),
     manuallyEdited: manuallyEditedFlag(
       raw.createdAt,
       raw.updatedAt ?? raw.createdAt,
-      Boolean(raw.manualTypeOverride),
+      Boolean(raw.manualTypeOverride) || Boolean(raw.manualAmountOverride),
     ),
     installmentCurrent: raw.installmentCurrent ?? null,
     installmentTotal: raw.installmentTotal ?? null,
@@ -8128,7 +8176,8 @@ function duplicateCandidateInputFromTransaction(
     payslipId: tx.payslipId ?? null,
     transferGroupId: tx.transferGroupId ?? null,
     manualTypeOverride: Boolean(tx.manualTypeOverride),
-    manuallyEdited: Boolean(tx.manualTypeOverride),
+    manualAmountOverride: Boolean(tx.manualAmountOverride),
+    manuallyEdited: Boolean(tx.manualTypeOverride) || Boolean(tx.manualAmountOverride),
     installmentCurrent: tx.installmentCurrent ?? null,
     installmentTotal: tx.installmentTotal ?? null,
     referenceMonth: null,
@@ -8155,6 +8204,7 @@ export function buildDuplicateCandidateFromInput(input: {
   payslipId?: string | null;
   transferGroupId?: string | null;
   manualTypeOverride?: boolean | null;
+  manualAmountOverride?: boolean | null;
   installmentCurrent?: number | null;
   installmentTotal?: number | null;
   createdAt?: string | Date | null;
@@ -8180,7 +8230,8 @@ export function buildDuplicateCandidateFromInput(input: {
     payslipId: input.payslipId ?? null,
     transferGroupId: input.transferGroupId ?? null,
     manualTypeOverride: Boolean(input.manualTypeOverride),
-    manuallyEdited: Boolean(input.manualTypeOverride),
+    manualAmountOverride: Boolean(input.manualAmountOverride),
+    manuallyEdited: Boolean(input.manualTypeOverride) || Boolean(input.manualAmountOverride),
     installmentCurrent: input.installmentCurrent ?? null,
     installmentTotal: input.installmentTotal ?? null,
     referenceMonth: null,
@@ -8235,6 +8286,16 @@ export function mergeDuplicateCandidateWithPatch(
       patch.type !== undefined && patch.type !== existing.type
         ? true
         : Boolean(existing.manualTypeOverride),
+    manualAmountOverride:
+      (existing.source ?? "MANUAL") === "MANUAL"
+        ? false
+        : patch.amount !== undefined &&
+            Math.round(Number(patch.amount) * 100) !==
+              Math.round(Number(existing.amount) * 100)
+          ? true
+          : patch.manualAmountOverride !== undefined
+            ? Boolean(patch.manualAmountOverride)
+            : Boolean(existing.manualAmountOverride),
     updatedAt: existing.updatedAt,
     createdAt: existing.createdAt,
   };
@@ -8366,6 +8427,7 @@ function duplicateItemToDto(item: DuplicateGroupItem): DuplicateTransactionDto {
     linkKinds: item.linkKinds,
     reimbursementStatus: (c.reimbursementStatus as ReimbursementStatus) ?? "NONE",
     manualTypeOverride: Boolean(c.manualTypeOverride),
+    manualAmountOverride: Boolean(c.manualAmountOverride),
     installmentCurrent: c.installmentCurrent ?? null,
     installmentTotal: c.installmentTotal ?? null,
     createdAt: duplicateIso(c.createdAt ?? c.occurredAt),

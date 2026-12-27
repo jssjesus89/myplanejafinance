@@ -1,6 +1,20 @@
 # Documentação Técnica — Consultor Financeiro
 
-> **Versão:** 1.11 · **Atualizado em:** 27/12/2026 · **Escopo desta revisão (v1.11):** correção P0 de
+> **Versão:** 1.12 · **Atualizado em:** 27/12/2026 · **Escopo desta revisão (v1.12):** correção manual
+> de valores de lançamentos importados com indicador persistente de origem manual. Inclui:
+> `Transaction.manualAmountOverride Boolean @default(false)` (migração idempotente
+> `20261227000000_transaction_manual_amount_override`), parâmetro `manualAmountOverride` e marcação
+> automática ao alterar `amount` de lançamento importado (`source !== "MANUAL"`) via
+> `PATCH /api/transactions/[id]` (não suprimível por `false`; limpeza explícita só sem mudança de valor;
+> lançamentos `MANUAL` nunca recebem o indicador), alerta dinâmico no modal e selo
+> “Valor ajustado manualmente” em `/transacoes`, dashboard, drill-down, revisão de duplicidades e diff
+> (`preservesManualAmount`), preservação/limpeza coerente na substituição assistida do diff, prioridade
+> manual em duplicidades, auditoria `transaction.update` apenas com flags (`amountChanged`/
+> `manualAmountOverride`), reconstrução de `MonthlySnapshot` em edição de valor/data (incluindo zerar o
+> fluxo do mês de origem ao mover o lançamento para outro mês) e paridade pt-BR/en-US. Mantém a revisão
+> v1.11 descrita a seguir.
+>
+> **Revisão v1.11 (preservada):** correção P0 de
 > integridade contábil (extrato CAIXA `5,38 D` importado como `R$ 538,00`), com parsing monetário
 > centralizado em `src/lib/money.ts` (centavos via `BigInt`, rejeição de espaços internos e formatos
 > malformados), conferência de saldo corrente linha a linha no adaptador CAIXA (reparo somente quando
@@ -311,7 +325,10 @@ scripts/
   O campo `manualTypeOverride Boolean @default(false)` (migração idempotente
   `20261224010000_transaction_manual_type_override`) registra que o usuário alterou o tipo
   manualmente; reconciliações automáticas e a substituição assistida do diff não revertem o tipo
-  enquanto o override estiver ativo.
+  enquanto o override estiver ativo. O campo `manualAmountOverride Boolean @default(false)` (migração
+  idempotente `20261227000000_transaction_manual_amount_override`) registra que o valor de um
+  lançamento importado foi corrigido manualmente e não corresponde ao valor originalmente importado do
+  documento; lançamentos de origem `MANUAL` nunca recebem o indicador.
   `paymentMethod` é o enum `PIX | CREDIT_CARD | DEBIT_CARD | AUTO_DEBIT | BOLETO | TED_DOC | PAYROLL | CASH | OTHER`;
   `statementId` e `city` vinculam compras de cartão ao ciclo da fatura; `payslipId` vincula rubricas
   de holerite. O escopo explícito é `scope TransactionScope @default(PERSONAL)` (`PERSONAL | PROFESSIONAL`,
@@ -1753,6 +1770,26 @@ a ação explícita `POST /api/transactions/reconcile` passa `{ respectManualOve
 reconverter, limpando o override ao converter. O selo “Tipo ajustado manualmente” aparece em
 `/transacoes` e na tabela do `/dashboard`.
 
+**Override manual de valor (`manualAmountOverride`).** O `PATCH /api/transactions/[id]` aceita
+`manualAmountOverride?: boolean` (Zod `.strict()`) e grava `manualAmountOverride: true` automaticamente
+sempre que `amount` muda em relação ao persistido em lançamento importado (`source !== "MANUAL"`),
+mesmo que o cliente envie `manualAmountOverride: false`. Sem mudança de valor, o parâmetro explícito
+marca/desmarca (`false` limpa o indicador apenas quando o valor não mudou); outras edições preservam o
+indicador existente e lançamentos `source: "MANUAL"` nunca o recebem. A comparação é feita em centavos
+inteiros (`Math.round(valor * 100)`). Em `replaceImportedTransaction` (substituição assistida do diff),
+o indicador é limpo quando o valor do documento muda (o valor passa a ser o importado) e preservado
+quando o valor não muda; o preview expõe `preservesManualAmount` e o painel do diff exibe o selo “Valor
+ajustado manualmente”. Duplicidades tratam `manualAmountOverride: true` como prioridade manual (o DTO
+expõe o campo e o drawer de revisão exibe o selo), sem armazenar valores adicionais. No `/transacoes`,
+o modal de edição mostra alerta âmbar dinâmico ao alterar o valor de um lançamento importado (“Ao
+salvar, o novo valor será marcado como valor ajustado manualmente e não como valor importado do
+documento”), badge no topo e alerta informativo quando o valor já está ajustado; o selo “Valor ajustado
+manualmente” aparece na lista de lançamentos, na tabela do dashboard, no drill-down e na revisão de
+duplicidades. `cleanFingerprint` é recalculado com o novo valor; edições de valor/data reconstroem
+`MonthlySnapshot` (a reconstrução também inclui meses que já possuem snapshot, zerando/recalculando o
+fluxo do mês de origem quando um lançamento é movido para outro mês); `transaction.update` audita
+apenas `amountChanged` e `manualAmountOverride` booleanos, sem descrição, PII ou valores individuais.
+
 **Correção do caminho Prisma.** `updateTransactionAtomic` montava `data` mas só executava
 `tx.transaction.updateMany` dentro do ramo de transição de `RefundPocket` ou quando
 `transitionCount === 0`; edições comuns (`transitionCount === null`) retornavam `200` sem gravar no
@@ -1761,11 +1798,11 @@ PostgreSQL (o modo demo dos testes não reproduzia). A condição passou a aplic
 (`tests/transaction-type-prisma.test.ts`) cobrindo tipo, campos comuns e desvinculação com ponta
 oposta.
 
-**Recálculo, auditoria e UI.** Após alteração de tipo (ou transição de cofre), o PATCH executa
-`rebuildMonthlySnapshots(userId)` e `revalidateFinancialPaths()`; o `AuditLog transaction.update`
-segue apenas com IDs/flags/contadores (`appliedType`, `typeChanged`, `categoryAutoMapped`,
-`manualTypeOverride`, `unlinkedKinds`, `unlinkedOppositeTransactionId`, flags de cofre — nunca
-descrição, valores ou PII). Em `/transacoes`, o seletor “Tipo de lançamento” (`Entrada`, `Saída`,
+**Recálculo, auditoria e UI.** Após alteração de tipo, valor, data (ou transição de cofre), o PATCH
+executa `rebuildMonthlySnapshots(userId)` e `revalidateFinancialPaths()`; o `AuditLog
+transaction.update` segue apenas com IDs/flags/contadores (`appliedType`, `typeChanged`,
+`amountChanged`, `categoryAutoMapped`, `manualTypeOverride`, `manualAmountOverride`, `unlinkedKinds`,
+`unlinkedOppositeTransactionId`, flags de cofre — nunca descrição, valores ou PII). Em `/transacoes`, o seletor “Tipo de lançamento” (`Entrada`, `Saída`,
 `Estorno`, `Transferência`) fica habilitado também para importados, mostra a categoria fallback
 pré-selecionada com aviso imediato, exibe o aviso de vínculo e o modal “Desvincular e alterar tipo”,
 bloqueia o envio quando o cofre exige confirmação e traduz erros (`400`/`409`/rede) em pt-BR/en-US;
@@ -2008,6 +2045,38 @@ Ignoradas/Modo Discreto e en-US + mobile 390 px.
   `transaction.create`, `transaction.update`, `transaction.bulk_category`, `transaction.bulk_scope`) com
   metadados não sensíveis (sem descrição, estabelecimento ou PII) e chamam `revalidateFinancialPaths()`.
 
+### Correção manual de valor e indicador de origem (v1.12)
+
+- **Modelo e migração:** `Transaction.manualAmountOverride Boolean @default(false)` (migração
+  idempotente `20261227000000_transaction_manual_amount_override`). O campo indica que o valor de um
+  lançamento importado foi ajustado manualmente pelo usuário e não corresponde ao valor originalmente
+  importado do documento; lançamentos `source: "MANUAL"` nunca recebem o indicador.
+- **API (`PATCH /api/transactions/[id]`):** `manualAmountOverride?: boolean` em Zod `.strict()`. Alterar
+  `amount` de lançamento importado marca `manualAmountOverride: true` automaticamente, mesmo com
+  `manualAmountOverride: false` explícito. Sem mudança de valor, o parâmetro explícito marca/desmarca
+  (`false` só limpa quando o valor não mudou). A resposta devolve `amountChanged` e
+  `manualAmountOverride`; `cleanFingerprint` é recalculado; edição de valor/data reconstrói
+  `MonthlySnapshot` (inclusive meses com snapshot cujo último lançamento saiu, via união dos meses
+  existentes na reconstrução). `AuditLog transaction.update` registra apenas os booleanos
+  `amountChanged`/`manualAmountOverride`, sem valores, descrição ou PII.
+- **Substituição assistida:** `replaceImportedTransaction` zera `manualAmountOverride` quando o valor
+  do documento muda e preserva o indicador quando o valor não muda; o diff expõe
+  `preservesManualAmount` (e `manualAmountOverride` nos candidatos existentes) com selo “Valor ajustado
+  manualmente” no painel de revisão.
+- **Duplicidades:** `manualAmountOverride: true` conta como prioridade manual na recomendação de
+  candidato a manter; o DTO (`DuplicateTransactionDto`) expõe o campo e o drawer de revisão exibe o
+  selo.
+- **UI e i18n:** modal de edição com alerta âmbar dinâmico ao digitar um valor diferente do importado,
+  badge no topo e alerta informativo quando o valor já está ajustado; selo “Valor ajustado manualmente”
+  na lista de `/transacoes`, tabela do `/dashboard`, drill-down (incluindo neutros) e revisão de
+  duplicidades. Textos em pt-BR e en-US; o Modo Discreto continua mascarando os valores.
+- **Correção de dados em produção:** registro corrompido pelo incidente CAIXA (lançamento importado de
+  28/08/2026 com `R$ 538,00` em vez de `R$ 5,38`) corrigido por procedimento guardado que exige
+  `id` + valor atual + data + `source !== "MANUAL"`, grava `amount = 5.38`,
+  `manualAmountOverride = true`, recalcula `cleanFingerprint`, atualiza `updatedAt` e executa
+  `rebuildMonthlySnapshots(userId)` na mesma transação; validação antes/depois apenas com agregados
+  (contagem, saldo da conta e totais do snapshot), sem PII/descrições em logs.
+
 ### Correção P0 de integridade monetária e endurecimento (v1.11)
 
 - **Causa raiz comprovada:** o parser antigo removia espaços internos antes de interpretar o valor;
@@ -2036,8 +2105,9 @@ Ignoradas/Modo Discreto e en-US + mobile 390 px.
 - **AppSec/LGPD:** ver seções 5, 6, 7, 12 e 14; destaques: `IP_HASH_SALT` obrigatório, placeholders
   rejeitados, 2FA `start` recusa conta já ativa, rate limits em reautenticação/exclusão/2FA/lotes/cofre,
   `AuditLog` sem valores individuais, sanitização de rubricas/CNPJ alfanumérico/smart-parse e Modo
-  Discreto nos painéis financeiros. Migração de dados de produção (registro corrompido) permanece
-  condicionada a dry-run e aprovação explícita do responsável.
+  Discreto nos painéis financeiros. A migração de dados de produção do registro corrompido foi
+  autorizada após dry-run e aprovação explícita do responsável e é aplicada de forma guardada (ver
+  seção v1.12), com validação antes/depois sem PII.
 
 ## 9. APIs
 
@@ -2056,7 +2126,7 @@ Ignoradas/Modo Discreto e en-US + mobile 390 px.
 | GET/DELETE | `/api/account` | Exportação LGPD (audita `privacy.account_exported`) e exclusão definitiva (limpa ambos os cookies de sessão). |
 | POST | `/api/account/reset-financial` | Zera os dados financeiros do usuário (senha + `ZERAR`/`RESET`) preservando conta, categorias e segurança; rate limit 5/h com `Retry-After`. |
 | GET/POST | `/api/transactions` | Lista e cria lançamentos (`accountId?` validado por `userId`/`isActive`, `scope?`, `isReimbursable?`, `memorizeScopeRule?`, `confirmReversePocket?`, `allowDuplicate?`, `dismissDuplicatePairs?`; Zod `.strict()`). Antes de gravar executa a checagem de duplicidade por data + valor + tipo + instituição (`accountId`): mesma conta/sem conta (legado `MEDIUM`) retorna `409 DUPLICATE_DETECTED` com `{ matches, confidence }` sanitizados/anonimizados sem `allowDuplicate: true`; com `allowDuplicate: true` grava, audita `transaction.duplicate_override` (`duplicateOverride: true`) e, se `dismissDuplicatePairs: true`, cria `DuplicateDismissal` entre o novo lançamento e cada match (`transaction.duplicate_dismissed`). Contas diferentes preenchidas não bloqueiam. |
-| PATCH | `/api/transactions/[id]` | Atualiza qualquer lançamento do usuário (manual ou importado; Zod `.strict()`): aceita `type` (`INCOME`/`EXPENSE`/`REFUND`/`TRANSFER`) com isolamento `Category.kind` (fallback automático `outras-receitas`/`outros`; categoria explícita incompatível → `422 CATEGORY_KIND_MISMATCH`), `scope?`, `isReimbursable?`, `categoryId`, `accountId?`, `memorizeRule?`, `memorizeScopeRule?`, `confirmUnlink?`, `confirmReversePocket?`, `allowDuplicate?` e `dismissDuplicatePairs?`. Ao alterar `occurredAt`/`amount`/`accountId`/`type` reavalia duplicidades ignorando o próprio `id` e pares dispensados (`409 DUPLICATE_DETECTED` sem `allowDuplicate: true`; confirmação grava `transaction.duplicate_override` e dispensa opcional). Mudar o tipo de lançamento vinculado (`transferGroupId`/`statementId`/`payslipId`/nota salarial) sem `confirmUnlink: true` → `409 CONFIRM_UNLINK_REQUIRED` com `unlinkContext`; com confirmação, desvincula atomicamente (inclusive a ponta oposta do par `transferGroupId`, restaurada com o tipo oposto coerente) e grava `manualTypeOverride: true`. Crédito/estorno do `RefundPocket` é atômico (lock + update condicional `count === 1`); `EXPENSE` `PROFESSIONAL` `RECEIVED` → outro tipo/escopo exige `confirmReversePocket: true` (`409 CONFIRM_REVERSE_POCKET_REQUIRED`, `GREATEST(0, balance - amount)`). Recalcula `MonthlySnapshot`, revalida paths e audita `transaction.update` só com flags/contadores. Retorna `transaction`, `appliedCategory`, `appliedCategoryId`, `categoryAutoMapped`, `typeChanged`, `manualTypeOverride`, `unlinkedKinds`, `unlinkedOppositeTransactionId`, `pocketReversed`, `pocketCredited`, `pocketBalance`. |
+| PATCH | `/api/transactions/[id]` | Atualiza qualquer lançamento do usuário (manual ou importado; Zod `.strict()`): aceita `type` (`INCOME`/`EXPENSE`/`REFUND`/`TRANSFER`) com isolamento `Category.kind` (fallback automático `outras-receitas`/`outros`; categoria explícita incompatível → `422 CATEGORY_KIND_MISMATCH`), `scope?`, `isReimbursable?`, `categoryId`, `accountId?`, `memorizeRule?`, `memorizeScopeRule?`, `confirmUnlink?`, `confirmReversePocket?`, `manualAmountOverride?` (`boolean`; alterar `amount` de lançamento importado marca automaticamente `manualAmountOverride: true`, não suprimível por `false`; sem mudança de valor o parâmetro marca/desmarca e `source: "MANUAL"` nunca recebe o indicador), `allowDuplicate?` e `dismissDuplicatePairs?`. Ao alterar `occurredAt`/`amount`/`accountId`/`type` reavalia duplicidades ignorando o próprio `id` e pares dispensados (`409 DUPLICATE_DETECTED` sem `allowDuplicate: true`; confirmação grava `transaction.duplicate_override` e dispensa opcional). Mudar o tipo de lançamento vinculado (`transferGroupId`/`statementId`/`payslipId`/nota salarial) sem `confirmUnlink: true` → `409 CONFIRM_UNLINK_REQUIRED` com `unlinkContext`; com confirmação, desvincula atomicamente (inclusive a ponta oposta do par `transferGroupId`, restaurada com o tipo oposto coerente) e grava `manualTypeOverride: true`. Crédito/estorno do `RefundPocket` é atômico (lock + update condicional `count === 1`); `EXPENSE` `PROFESSIONAL` `RECEIVED` → outro tipo/escopo exige `confirmReversePocket: true` (`409 CONFIRM_REVERSE_POCKET_REQUIRED`, `GREATEST(0, balance - amount)`). Recalcula `MonthlySnapshot` (tipo, valor, data ou transição de cofre; mês de origem esvaziado também é atualizado), revalida paths e audita `transaction.update` só com flags/contadores (`amountChanged`/`manualAmountOverride` booleanos, sem valores/descrição). Retorna `transaction`, `appliedCategory`, `appliedCategoryId`, `categoryAutoMapped`, `typeChanged`, `amountChanged`, `manualTypeOverride`, `manualAmountOverride`, `unlinkedKinds`, `unlinkedOppositeTransactionId`, `pocketReversed`, `pocketCredited`, `pocketBalance`. |
 | DELETE | `/api/transactions/[id]` | Exclui lançamento. Para `EXPENSE` `PROFESSIONAL` `RECEIVED` exige `confirmReversePocket=true` (query string e/ou body JSON `{ confirmReversePocket: boolean }` validado por Zod `.strict()`): sem confirmação → `409 CONFIRM_REVERSE_POCKET_REQUIRED`; com confirmação estorna `max(0, saldo - valor)` atomicamente, audita `transaction.delete` (`id`, `pocketReversed: boolean` — sem valor individual), retorna `reversedPocketAmount`/`pocketBalance` na resposta HTTP e chama `revalidateFinancialPaths()`. |
 | PATCH | `/api/transactions/bulk-category` | Reclassifica vários lançamentos de uma vez (`transactionIds` min 1 / **max 500**, `categoryId`, `memorizeRules?`) com escopo por `userId`. |
 | PATCH | `/api/transactions/bulk-scope` | Atualiza escopo Pessoal/Profissional em lote (`transactionIds` min 1 / **max 500**, `scope`, `memorizeRules?`, `confirmReversePocket?`; Zod `.strict()`), ignora `TRANSFER`, valida todos os IDs por `userId` sem atualização parcial, estorna o cofre atomicamente apenas para transições efetivas (`RECEIVED → NONE`, sem double reversal), grava regras distintas e audita `transaction.bulk_scope`. |
@@ -2468,7 +2538,7 @@ Sem as chaves Turnstile, a proteção anti-bot degrada graciosamente (dev/test/E
    `DEMO_MODE=true`/`ALLOW_LOCAL_DEMO_MODE=true`/`E2E_DISABLE_RATE_LIMIT=true` em
    `VERCEL_ENV=production` derruba a inicialização.
 4. Build command: `npm run build`.
-5. **Antes do deploy do código v1.8**, aplique as migrações no banco de produção:
+5. **Antes do deploy do código (v1.8 em diante, incluindo v1.12)**, aplique as migrações no banco de produção:
    `npx prisma migrate deploy` (ou `npm run db:deploy`, com `DATABASE_URL` de produção), incluindo
    `20261221000000_transaction_scope`, `20261222000000_login_failure_lock`,
    `20261223000000_multi_account_anonymous` (idempotente: cria `Conta 01` para usuários sem conta,
@@ -2478,7 +2548,9 @@ Sem as chaves Turnstile, a proteção anti-bot degrada graciosamente (dev/test/E
    `(userId, documentType, contentHash)` usado pelo diff de reimportação) e
    `20261224010000_transaction_manual_type_override` (aditiva e idempotente: adiciona
    `Transaction.manualTypeOverride BOOLEAN NOT NULL DEFAULT false`, usado pelo override manual de
-   tipo).
+   tipo) e `20261227000000_transaction_manual_amount_override` (aditiva e idempotente: adiciona
+   `Transaction.manualAmountOverride BOOLEAN NOT NULL DEFAULT false`, usado pelo indicador de valor
+   corrigido manualmente).
 6. Opcionalmente (recomendado uma vez após o deploy), execute `npm run import:clean-metadata` com
    `DATABASE_URL` de produção para remover `bankCode`/`profileId`/`adapterId` de lotes legados de
    forma idempotente; a leitura (`getLatestImportSummary`) e `GET /api/account` já redigem esses
@@ -2555,7 +2627,7 @@ na porta 3100 com `DEMO_MODE=true` e `ALLOW_LOCAL_DEMO_MODE=true`, allowlist que
 - `npm run ocr:vendor` — copia/baixa e verifica SHA-256 dos assets OCR em `public/ocr/`.
 - `npm run docs:generate` — regenera `docs/REFERENCE.md` e o Apêndice A de `docs/TECHNICAL_DOCS.md`.
 - `npm run docs:pdf` — regenera `docs/Documentacao-Tecnica.pdf` e `docs/Manual-do-Usuario.pdf`
-  (Playwright `page.pdf()`, versão 1.11).
+  (Playwright `page.pdf()`, versão 1.12).
 - `npm run import:clean-metadata` — limpeza idempotente de `ImportBatch.metadata.bank` legado
   (remove `bankCode`/`profileId`/`adapterId`, preservando `balanceVerified`/`openingBalance`).
 
@@ -2565,7 +2637,7 @@ na porta 3100 com `DEMO_MODE=true` e `ALLOW_LOCAL_DEMO_MODE=true`, allowlist que
 npm test
 ```
 
-A suíte cobre **484 casos em 48 arquivos** em `tests/`, incluindo os novos **4 casos de
+A suíte cobre **493 casos em 49 arquivos** em `tests/`, incluindo os novos **4 casos de
 `money.test.ts`** (fonte única monetária em centavos, rejeição de espaços internos, formatos BRL/OFX/Excel
 com ponto decimal de 1–2 casas), **4 casos de `caixa-incident.test.ts`** (fixture CAIXA sintética:
 `5,38 D` literal e recuperação de `538 D`/`5 38 D`/`5, 38 D` pela cadeia de saldos, divergência não
@@ -2580,7 +2652,7 @@ holerite, smart-parse sanitizado antes da IA) e os **18 casos de `security-api.t
 `duplicates-engine.test.ts`** (motor puro de duplicidades em centavos/data civil UTC, níveis
 `HIGH`/`MEDIUM`/`LOW_SANITIZED_COLLISION`, contas diferentes sem bloqueio × revisão cross-account,
 legado sem conta, placeholders sanitizados, cartão/parcelas/faturas/holerite, recomendação
-determinística, agrupamento 3+, dispensa e intra-lote) e os **11 casos de `duplicates.test.ts`**
+determinística incluindo prioridade manual por valor ajustado, agrupamento 3+, dispensa e intra-lote) e os **11 casos de `duplicates.test.ts`**
 (POST/PATCH com `409 DUPLICATE_DETECTED`, `allowDuplicate`/`dismissDuplicatePairs`, auditoria sem
 PII, scan com filtros e DTO anonimizado sem banco/fingerprint, CSRF/401/Zod strict/rate limit 20/5
 min, resolução atômica com último registro/optimistic locking/anti-IDOR, caso real
@@ -2593,10 +2665,16 @@ contas distintas conciliam; helpers puros de tipo/categoria; transições `EXPEN
 CONFIRM_REVERSE_POCKET_REQUIRED` e clamp em zero; desvinculação `409 CONFIRM_UNLINK_REQUIRED` de
 fatura, holerite e par cross-account com restauração da ponta oposta; override manual preservado em
 `reconcile*` automático e no `replaceImportedTransaction`/`preservesManualType`; `403` CSRF, `401`,
-`404`, `422` categoria incompatível/extras), os **4 casos de `transaction-type-prisma.test.ts`**
+`404`, `422` categoria incompatível/extras), os **6 casos de `transaction-type-prisma.test.ts`**
 (regressão do caminho Prisma com cliente simulado: edição comum de tipo/descrição/categoria grava
 `updateMany` quando não há transição de cofre, desvinculação atômica com ponta oposta e bloqueio de
-`CONFIRM_UNLINK_REQUIRED` no repositório), os **17 casos de
+`CONFIRM_UNLINK_REQUIRED` no repositório, além de `manualAmountOverride` automático ao alterar valor
+importado, parâmetro explícito e isolamento de lançamento `MANUAL`), os **7 casos de
+`manual-amount-override.test.ts`** (marcação automática de valor importado com `false` explícito sem
+suprimir, parâmetro explícito/limpeza e preservação em edições comuns, `MANUAL` fora do indicador,
+reconstrução de snapshots por valor/data incluindo mês de origem esvaziado, Zod `.strict()`,
+`preservesManualAmount` no diff com preservação/limpeza no `replaceImportedTransaction`, merge de
+candidato de duplicidade e auditoria sem descrição/valores), os **17 casos de
 `import-diff.test.ts`** (hash SHA-256 local determinístico e normalização de texto; correlação pura
 1-para-1 de `BANK_STATEMENT`/`CREDIT_CARD`/`PAYSLIP`/`FINANCING_VEHICLE`/`OTHER_EXPENSE` sem colapsar
 duas ocorrências legítimas idênticas no mesmo dia; metadados ignorando nulo/ausente e status/counters;
@@ -2714,8 +2792,11 @@ npm run test:e2e
 
 A suíte sobe o app em modo demo na porta `3100` (`DEMO_MODE=true`, `ALLOW_LOCAL_DEMO_MODE=true`,
 `E2E_DISABLE_RATE_LIMIT=true`, `NEXT_PUBLIC_APP_URL=http://localhost:3100`). Em CI, o workflow instala o
-Chromium e publica o relatório em caso de falha. São **79 cenários E2E em 19 arquivos**, incluindo o cenário de `e2e/caixa-parsing.spec.ts` (CSV
-sintético CAIXA com `538 D` corrigido para `R$ 5,38`, saldo reconciliado e DOM sem PII), 9 de
+Chromium e publica o relatório em caso de falha. São **80 cenários E2E em 20 arquivos**, incluindo o cenário de `e2e/caixa-parsing.spec.ts` (CSV
+sintético CAIXA com `538 D` corrigido para `R$ 5,38`, saldo reconciliado e DOM sem PII), 1 de
+`e2e/manual-amount-override.spec.ts` (correção de valor de lançamento importado com alerta dinâmico,
+selo “Valor ajustado manualmente” persistente na lista/modal/dashboard e preservação após editar a
+descrição), 9 de
 `e2e/security-hardening.spec.ts`, 6 de `e2e/insights-studio.spec.ts`, 5 de `e2e/pwa.spec.ts`, 4 de
 `e2e/import-multibank.spec.ts`, 1 de `e2e/multi-account.spec.ts`, 2 de `e2e/import-diff.spec.ts`, 2 de
 `e2e/transaction-type.spec.ts`, 4 de `e2e/duplicates.spec.ts` e os demais cenários de autenticação,
@@ -2897,6 +2978,16 @@ retrocompatível (`resolutions`, `expectedUpdatedAt`, `overwriteManualFields`, `
 substituição atômica com optimistic locking e ajuste atômico do `RefundPocket` (`GREATEST(0, balance -
 delta)`), auditoria `import.confirmed` apenas com contadores, wizard com banner/contadores/painel lado
 a lado/ações em lote/Modo Discreto/i18n e testes Vitest/E2E dedicados.
+
+Concluída nesta revisão a **correção manual de valor com indicador de origem v1.12**:
+`Transaction.manualAmountOverride` (migração idempotente `20261227000000_transaction_manual_amount_override`),
+parâmetro `manualAmountOverride` no `PATCH /api/transactions/[id]` com marcação automática ao alterar
+`amount` de lançamento importado (não suprimível por `false`; limpeza só sem mudança de valor;
+lançamentos `MANUAL` nunca recebem o indicador), alerta dinâmico e selo “Valor ajustado manualmente” no
+modal/lista/dashboard/drill-down/duplicidades/diff (`preservesManualAmount`), preservação/limpeza
+coerente em `replaceImportedTransaction`, prioridade manual em duplicidades, auditoria apenas com flags,
+reconstrução de snapshots em edição de valor/data (com atualização do mês de origem esvaziado) e testes
+Vitest/E2E dedicados (PT/EN).
 
 Concluída nesta revisão a **edição bidirecional do tipo de lançamento v1.8**: correção do caminho
 Prisma de `updateTransactionAtomic` (edições comuns sem transição de cofre agora gravam o `UPDATE`),
@@ -3266,9 +3357,10 @@ Próximos passos planejados:
 | Reconciliação entre contas próprias | `reconcileCrossAccountTransfers(userId, options?)` pareia PIX/TED_DOC entre contas próprias **distintas** (`accountId` não vazio e diferente — mesma conta/extrato ou contas ausentes nunca casam) com valor exato (tolerância R$ 0,00) e data ±1 dia; correspondência única converte ambas as pontas em `TRANSFER` com o mesmo `transferGroupId`, badge "Transferência entre contas próprias" e reconstrói `MonthlySnapshot`; respeita `manualTypeOverride` nas execuções automáticas e pode reconverter no `POST /api/transactions/reconcile` explícito |
 | Edição do tipo de lançamento | `PATCH /api/transactions/[id]` aceita `INCOME`/`EXPENSE`/`REFUND`/`TRANSFER` (Zod `.strict()`, manual ou importado) com isolamento `Category.kind` (fallback automático `outras-receitas`/`outros`; categoria explícita incompatível → `422 CATEGORY_KIND_MISMATCH`), `TRANSFER` neutro, `INCOME` nunca `PENDING`, `EXPENSE` profissional `PENDING`; desvinculação de conciliações (`transferGroupId`/`statementId`/`payslipId`/nota salarial) exige `confirmUnlink: true` (`409 CONFIRM_UNLINK_REQUIRED` + `unlinkContext`) e restaura atomicamente a ponta oposta do par; `EXPENSE` `PROFESSIONAL` `RECEIVED` exige `confirmReversePocket: true` (`409 CONFIRM_REVERSE_POCKET_REQUIRED`) com estorno atômico `GREATEST(0, balance - amount)`; recalcula `MonthlySnapshot` e audita `transaction.update` só com flags/contadores |
 | Override manual do tipo | `Transaction.manualTypeOverride Boolean @default(false)` (migração idempotente `20261224010000_transaction_manual_type_override`) gravado quando o `PATCH` altera o tipo; reconciliações automáticas (`reconcileCrossAccountTransfers`, `reconcilePayslipBankTransactions`, `reconcileExistingUserDuplicates`) e a substituição assistida do diff (`preservesManualType`) respeitam o override e nunca revertem tipo/curadoria; somente `POST /api/transactions/reconcile` (`respectManualOverride: false`) reconverte explicitamente |
+| Override manual de valor | `Transaction.manualAmountOverride Boolean @default(false)` (migração idempotente `20261227000000_transaction_manual_amount_override`) gravado automaticamente quando o `PATCH /api/transactions/[id]` altera `amount` de lançamento importado (`source !== "MANUAL"`), sem possibilidade de supressão por `manualAmountOverride: false`; o parâmetro explícito `manualAmountOverride` marca/desmarca sem alterar o valor (limpeza só é aceita sem mudança de valor) e lançamentos `MANUAL` nunca recebem o indicador; alterações de valor/data recomputam `cleanFingerprint`, reconstroem `MonthlySnapshot` (incluindo o mês de origem esvaziado) e auditam `transaction.update` só com `amountChanged`/`manualAmountOverride` booleanos (sem valores/descrição); `replaceImportedTransaction` limpa o indicador quando o valor do documento muda e preserva quando o valor não muda; diff expõe `preservesManualAmount`, duplicidades priorizam o candidato com valor ajustado manualmente e o selo "Valor ajustado manualmente" + alerta no modal aparecem em `/transacoes`, dashboard, drill-down, revisão de duplicidades e diff (pt-BR/en-US) |
 | Metadados e legado de importação | `ImportBatch.metadata.bank` fechado por Zod `.strict()` com `{ accountId, balanceVerified, openingBalance, parserLayer: DEDICATED|PROFILE|GENERIC|SMART_PARSE|MANUAL }` e agregados numéricos (sem `adapterId`/`profileId`/`bankCode`); `npm run import:clean-metadata` remove identificadores legados de forma idempotente e DTOs de leitura/exportação redigem esses campos |
 | Detecção de documento já importado (diff) | `contentHash` SHA-256 hex (64 caracteres) calculado no navegador via WebCrypto sobre os bytes locais (ou texto normalizado NFC/LF), opcional em `ImportBatch` com índice `(userId, documentType, contentHash)` (migração idempotente `20261224000000_import_diff_detection`); lookup por `(userId, documentType, contentHash)` e, em `BANK_STATEMENT`, também por `accountId`; motor puro `src/lib/import/diff.ts` com pareamento determinístico 1-para-1 (`UNCHANGED`/`DIFF_FOUND`/`NEW`; `NEW_DOCUMENT`/`IDENTICAL_DOCUMENT`/`DOCUMENT_WITH_DIFFS`) para todos os `ImportDocumentType`; `POST /api/import/preview-diff` read-only com rate limit 30/5 min por usuário, 2 MB/5.000 linhas e zero PII/`userId`/`externalRef`/nome de banco; nunca envia arquivo bruto ou nome do arquivo |
-| Substituição assistida de lançamentos | `POST /api/import` retrocompatível com `contentHash`, `resolutions` (`KEEP_EXISTING` padrão, `REPLACE` ou `CREATE_NEW`), `expectedUpdatedAt` (optimistic locking → `409 IMPORT_CONFLICT`), `overwriteManualFields` e `confirmReversePocket` em Zod `.strict()`; `REPLACE` atômico (`SELECT ... FOR UPDATE`) preserva categoria/`MerchantRule`/escopo/status de reembolso/conciliação, exige confirmação e ajuste atômico `GREATEST(0, balance - delta)` do `RefundPocket` em despesa `PROFESSIONAL RECEIVED` (`409 CONFIRM_REVERSE_POCKET_REQUIRED`) e bloqueia provisório sobre definitivo (`409 PROVISIONAL_BLOCKED`); `replaceDocumentMetadata` controla o cabeçalho (campos nulos/ausentes nunca sobrescrevem; `overdraftLimit` preservado; retroatividade mantida); auditoria `import.confirmed` só com `{ documentAlreadyImported, skippedIdenticalCount, replacedCount, keptCount, createdCount, replacedMetadata }` |
+| Substituição assistida de lançamentos | `POST /api/import` retrocompatível com `contentHash`, `resolutions` (`KEEP_EXISTING` padrão, `REPLACE` ou `CREATE_NEW`), `expectedUpdatedAt` (optimistic locking → `409 IMPORT_CONFLICT`), `overwriteManualFields` e `confirmReversePocket` em Zod `.strict()`; `REPLACE` atômico (`SELECT ... FOR UPDATE`) preserva categoria/`MerchantRule`/escopo/status de reembolso/conciliação, exige confirmação e ajuste atômico `GREATEST(0, balance - delta)` do `RefundPocket` em despesa `PROFESSIONAL RECEIVED` (`409 CONFIRM_REVERSE_POCKET_REQUIRED`) e bloqueia provisório sobre definitivo (`409 PROVISIONAL_BLOCKED`); `replaceDocumentMetadata` controla o cabeçalho (campos nulos/ausentes nunca sobrescrevem; `overdraftLimit` preservado; retroatividade mantida); `manualAmountOverride` é limpo quando o valor do documento muda e preservado quando o valor não muda; auditoria `import.confirmed` só com `{ documentAlreadyImported, skippedIdenticalCount, replacedCount, keptCount, createdCount, replacedMetadata }` |
 | Dependências client-side | SheetJS 0.20.3 (tarball oficial), `pdfjs-dist` com `isEvalSupported: false`, OCR self-hosted em `/ocr/` |
 | Modo demonstração | Fail-closed: `DEMO_MODE=true` proibido em `VERCEL_ENV=production` |
 | Privacidade visual | Modo Discreto (Ctrl/Cmd+Shift+H + auto-blur por aba/foco/inatividade 3 min) com `privacy.formatMoney`/`formatCompactMoney` aplicado a todos os painéis, tabelas, gráficos, tooltips, relatórios e pré-visualizações (inclusive componentes antes server-side convertidos para client components mascarados); Modo Índice Base 100 normalizado no servidor |

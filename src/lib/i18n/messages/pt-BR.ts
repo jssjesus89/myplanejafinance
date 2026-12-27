@@ -2257,9 +2257,15 @@ export const ptBR = {
   "import.diff.field.boletos": "Boletos",
   "import.diff.field.receipts": "Recibos",
   "import.diff.badge.manualType": "Tipo ajustado manualmente",
+  "import.diff.badge.manualAmount": "Valor ajustado manualmente",
 
   // Alteração de tipo de lançamento, desvinculação de conciliação e override manual
   "transactions.manualTypeBadge": "Tipo ajustado manualmente",
+  "transactions.manualAmountBadge": "Valor ajustado manualmente",
+  "transactions.manualAmountChangeHint":
+    "Ao salvar, o novo valor será marcado como valor ajustado manualmente e não como valor importado do documento.",
+  "transactions.manualAmountRecordedHint":
+    "Este valor foi ajustado manualmente e não corresponde ao valor originalmente importado do documento.",
   "transactions.unlinkAndChange": "Desvincular e alterar tipo",
   "transactions.typeChange.saved": "Tipo alterado para {type}.",
   "transactions.typeChange.categoryApplied": "Categoria ajustada automaticamente para {category}.",
@@ -2479,6 +2485,7 @@ export const ptBR = {
   "duplicates.badge.received": "Reembolso recebido",
   "duplicates.badge.pending": "Reembolso pendente",
   "duplicates.badge.manualOverride": "Tipo ajustado manualmente",
+  "duplicates.badge.manualAmountOverride": "Valor ajustado manualmente",
   "duplicates.badge.intraBatch": "Duplicado no próprio arquivo",
   "duplicates.badge.crossAccount": "Contas diferentes",
   "duplicates.badge.legacy": "Sem conta / legado",

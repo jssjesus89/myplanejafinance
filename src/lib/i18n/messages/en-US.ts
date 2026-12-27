@@ -2236,9 +2236,15 @@ export const enUS = {
   "import.diff.field.boletos": "Bills",
   "import.diff.field.receipts": "Receipts",
   "import.diff.badge.manualType": "Manually adjusted type",
+  "import.diff.badge.manualAmount": "Manually adjusted amount",
 
   // Transaction type changes, reconciliation unlinking and manual override
   "transactions.manualTypeBadge": "Manually adjusted type",
+  "transactions.manualAmountBadge": "Manually adjusted amount",
+  "transactions.manualAmountChangeHint":
+    "On save, the new amount will be marked as manually adjusted rather than imported from the document.",
+  "transactions.manualAmountRecordedHint":
+    "This amount was manually adjusted and does not match the value originally imported from the document.",
   "transactions.unlinkAndChange": "Unlink and change type",
   "transactions.typeChange.saved": "Type changed to {type}.",
   "transactions.typeChange.categoryApplied": "Category automatically set to {category}.",
@@ -2458,6 +2464,7 @@ export const enUS = {
   "duplicates.badge.received": "Reimbursement received",
   "duplicates.badge.pending": "Reimbursement pending",
   "duplicates.badge.manualOverride": "Manually adjusted type",
+  "duplicates.badge.manualAmountOverride": "Manually adjusted amount",
   "duplicates.badge.intraBatch": "Duplicate within file",
   "duplicates.badge.crossAccount": "Different accounts",
   "duplicates.badge.legacy": "No account / legacy",

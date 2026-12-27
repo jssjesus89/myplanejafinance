@@ -231,6 +231,9 @@ model Transaction {
   /// Override manual do usuário para `type`: bloqueia reversões silenciosas
   /// por reconciliações automáticas e pela substituição assistida do diff.
   manualTypeOverride Boolean             @default(false)
+  /// Valor corrigido manualmente pelo usuário em lançamento importado
+  /// (indicador de origem manual, distinto do valor original do documento).
+  manualAmountOverride Boolean           @default(false)
   notesEncrypted     String? // AES-256-GCM
   createdAt          DateTime            @default(now())
   updatedAt          DateTime            @updatedAt

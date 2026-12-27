@@ -353,6 +353,15 @@ function NeutralTransactionsSection() {
                             {t("transactions.manualTypeBadge")}
                           </Badge>
                         ) : null}
+                        {row.manualAmountOverride ? (
+                          <Badge
+                            variant="warning"
+                            className="text-[9px]"
+                            data-testid={`drilldown-neutral-manual-amount-${index}`}
+                          >
+                            {t("transactions.manualAmountBadge")}
+                          </Badge>
+                        ) : null}
                       </span>
                     </td>
                     <td className="px-2.5 py-2">
@@ -815,6 +824,15 @@ export function TransactionsDrawer({ mode }: { mode: TxMode }) {
                             data-testid={`drilldown-${mode}-manual-${index}`}
                           >
                             {t("transactions.manualTypeBadge")}
+                          </Badge>
+                        ) : null}
+                        {row.manualAmountOverride ? (
+                          <Badge
+                            variant="warning"
+                            className="mt-1 ml-1 text-[9px]"
+                            data-testid={`drilldown-${mode}-manual-amount-${index}`}
+                          >
+                            {t("transactions.manualAmountBadge")}
                           </Badge>
                         ) : null}
                       </td>

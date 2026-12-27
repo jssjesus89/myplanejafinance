@@ -80,6 +80,7 @@ function baseRow(overrides: Record<string, unknown> = {}) {
     city: null,
     cleanFingerprint: null,
     manualTypeOverride: false,
+    manualAmountOverride: false,
     notesEncrypted: null,
     createdAt: new Date("2026-12-07T12:00:00.000Z"),
     updatedAt: new Date("2026-12-07T12:00:00.000Z"),
@@ -229,5 +230,54 @@ describe("updateTransactionAtomic — caminho Prisma (produção)", () => {
     ).rejects.toThrow("CONFIRM_UNLINK_REQUIRED");
     expect(h.state.updates).toHaveLength(0);
     expect(h.state.row.type).toBe("TRANSFER");
+  });
+
+  it("alterar valor de lançamento importado grava manualAmountOverride=true mesmo com false explícito", async () => {
+    h.state.row = baseRow({ source: "CSV", amount: 538, manualAmountOverride: false });
+
+    const outcome = await updateTransactionAtomic(USER_ID, "tx-prisma-1", {
+      amount: 5.38,
+      manualAmountOverride: false,
+    });
+
+    expect(outcome.transaction).toMatchObject({
+      amount: 5.38,
+      manualAmountOverride: true,
+    });
+    const mainWrites = h.state.updates.filter(
+      (update) => update.where?.id === "tx-prisma-1" && !update.where?.type,
+    );
+    expect(mainWrites).toHaveLength(1);
+    expect(mainWrites[0]!.data).toMatchObject({
+      amount: 5.38,
+      manualAmountOverride: true,
+    });
+    expect(h.state.row.manualAmountOverride).toBe(true);
+  });
+
+  it("parâmetro explícito marca/desmarca sem mudar o valor e lançamento MANUAL nunca recebe o indicador", async () => {
+    h.state.row = baseRow({ source: "PDF", amount: 100, manualAmountOverride: false });
+
+    const marked = await updateTransactionAtomic(USER_ID, "tx-prisma-1", {
+      manualAmountOverride: true,
+    });
+    expect(marked.transaction?.manualAmountOverride).toBe(true);
+    expect(h.state.row.manualAmountOverride).toBe(true);
+
+    const cleared = await updateTransactionAtomic(USER_ID, "tx-prisma-1", {
+      manualAmountOverride: false,
+    });
+    expect(cleared.transaction?.manualAmountOverride).toBe(false);
+    expect(h.state.row.manualAmountOverride).toBe(false);
+
+    h.state.updates = [];
+    h.state.row = baseRow({ source: "MANUAL", amount: 100, manualAmountOverride: false });
+    const manual = await updateTransactionAtomic(
+      USER_ID,
+      "tx-prisma-1",
+      { amount: 12.5, manualAmountOverride: true },
+    );
+    expect(manual.transaction).toMatchObject({ amount: 12.5, manualAmountOverride: false });
+    expect(h.state.row.manualAmountOverride).toBe(false);
   });
 });

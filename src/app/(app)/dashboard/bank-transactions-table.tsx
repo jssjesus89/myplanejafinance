@@ -237,6 +237,15 @@ export function BankTransactionsTable({
                           {t("transactions.manualTypeBadge")}
                         </Badge>
                       ) : null}
+                      {transaction.manualAmountOverride ? (
+                        <Badge
+                          variant="warning"
+                          className="text-[9px] font-medium"
+                          data-testid={`ledger-manual-amount-${transaction.id}`}
+                        >
+                          {t("transactions.manualAmountBadge")}
+                        </Badge>
+                      ) : null}
                       {badge ? (
                         <Badge
                           variant={badge.kind === "card" ? "default" : "secondary"}

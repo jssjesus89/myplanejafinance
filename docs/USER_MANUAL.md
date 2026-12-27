@@ -1,6 +1,6 @@
 # Manual do Usuário — Consultor Financeiro
 
-> Versão 1.11 · Atualizado em dezembro de 2026
+> Versão 1.12 · Atualizado em dezembro de 2026
 >
 > Este manual é a fonte oficial de uso do produto. A página **Manual do usuário** dentro da aplicação
 > renderiza exatamente este arquivo.
@@ -422,7 +422,8 @@ clicável com ícone discreto de expansão e a dica *“Clique para ver a compos
   debita o valor do cofre de forma atômica (`max(0, saldo - valor)`, nunca negativo), registrando a
   exclusão e o valor estornado na auditoria; ao cancelar, nada é alterado. A exclusão é condicional
   (protegida contra duplo estorno em chamadas simultâneas).
-- Lançamentos importados também podem ser corrigidos manualmente.
+- Lançamentos importados também podem ser corrigidos manualmente; quando o valor é alterado, o
+  lançamento passa a exibir o selo **“Valor ajustado manualmente”** (veja a seção 5.9).
 - Se você mudar uma despesa **Profissional** já **Recebida** para **Pessoal** (ou alterar o tipo), o app
   abre a confirmação **“Estornar do cofre de reembolsos?”** antes de salvar. Ao confirmar, o valor é
   estornado atomicamente do cofre blindado (`max(0, saldo - valor)`, nunca negativo) e o status de
@@ -593,6 +594,33 @@ qualquer lançamento — manual ou importado — entre **Entrada** (`INCOME`), *
   Evolução Mensal, e o **Modo Discreto** (`Ctrl/Cmd+Shift+H`) continua mascarando os montantes. Os
   rótulos e mensagens de erro (incluindo `400`, `409` e falhas de rede) são exibidos no idioma ativo
   (Português ou English).
+
+### 5.9 Corrigir manualmente o valor de um lançamento importado
+
+Se um lançamento importado tiver sido gravado com um valor incorreto (por exemplo, um erro de
+leitura do arquivo), abra a edição em **Lançamentos** (`/transacoes`) e digite o valor correto. O app
+diferencia claramente o valor original do documento do valor corrigido por você:
+
+- **Alerta antes de salvar:** ao alterar o campo **Valor** de um lançamento importado, o modal exibe
+  um alerta âmbar informando que, ao salvar, o novo valor será marcado como **valor ajustado
+  manualmente** e não como valor importado do documento.
+- **Indicador persistente:** depois de salvar, o lançamento recebe o selo **“Valor ajustado
+  manualmente”** na lista de Lançamentos, na tabela do Dashboard, no drill-down e na revisão de
+  duplicidades. Ao reabrir a edição, o selo aparece no topo do modal junto com um alerta lembrando que
+  aquele valor não corresponde ao valor originalmente importado do documento.
+- **Recálculo automático:** o Dashboard, a Evolução Mensal e os snapshots do mês são recalculados
+  imediatamente com o valor corrigido; se você também mudar a data para outro mês, o mês de origem
+  deixa de contabilizar o lançamento.
+- **Proteções:** editar outros campos (como descrição ou categoria) não remove o selo. O indicador só
+  é limpo quando você o desmarca explicitamente pela API sem alterar o valor, ou quando uma
+  reimportação/substituição assistida traz um valor **diferente** do documento (nesse caso o valor do
+  documento passa a valer). Se o documento reimportado tiver exatamente o mesmo valor já salvo, o selo
+  é preservado. Lançamentos **manuais** (criados por você, não importados) nunca recebem esse selo.
+- **API:** o parâmetro `manualAmountOverride` (`true`/`false`) pode ser enviado no
+  `PATCH /api/transactions/[id]`; alterar `amount` de um lançamento importado já marca o indicador
+  automaticamente e um `manualAmountOverride: false` enviado junto não consegue suprimir essa marcação.
+- **Privacidade:** a auditoria registra apenas sinalizadores (`amountChanged` e
+  `manualAmountOverride`), nunca o valor ou a descrição do lançamento.
 
 ---
 
@@ -993,12 +1021,14 @@ cartão de conferência:
 - **Painel “Revisar diferenças encontradas”** — para cada lançamento com diferença, o painel mostra
   lado a lado **Atual no sistema × Novo no arquivo** (data, valor, descrição limpa, parcelas, forma de
   pagamento ou campos do contrato de financiamento), a variação (delta) e selos quando há **curadoria
-  manual preservada**, **conciliação vinculada preservada**, **impacto no cofre blindado** ou
-  **provisório bloqueado**. Escolha por linha:
+  manual preservada**, **conciliação vinculada preservada**, **valor ajustado manualmente**,
+  **impacto no cofre blindado** ou **provisório bloqueado**. Escolha por linha:
   - **Manter atual** (padrão seguro) — preserva o lançamento que já está no sistema;
   - **Substituir** — atualiza data, valor, descrição, parcelas e forma de pagamento, mantendo
     categoria, regra de comerciante, escopo, status de reembolso e vínculos de conciliação que você
-    já tinha ajustado;
+    já tinha ajustado. Se o valor do documento for diferente do valor atual, o selo “Valor ajustado
+    manualmente” é removido e o valor do documento passa a valer; se o valor não mudar, o selo é
+    preservado;
   - **Importar como novo** — adiciona o lançamento do arquivo sem alterar o existente.
   Use **Manter todos os atuais** ou **Substituir todos** para aplicar a mesma decisão ao lote.
 - **Alerta de metadados do cabeçalho** — quando saldos, limite de cheque especial, totais/encargos do

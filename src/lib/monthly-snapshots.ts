@@ -89,6 +89,10 @@ export async function rebuildMonthlySnapshots(userId: string, now = new Date()) 
 
   const existingByMonth = new Map(existing.map((snapshot) => [snapshot.month, snapshot]));
   const months = new Set<string>([monthKey(now)]);
+  // Meses que já possuem snapshot também entram na reconstrução: ao mover um
+  // lançamento para outro mês (edição de data), o mês de origem precisa ter o
+  // fluxo de caixa zerado/recalculado em vez de manter valores obsoletos.
+  for (const snapshot of existing) months.add(snapshot.month);
   for (const transaction of transactions) {
     if (isFutureTransaction(transaction.occurredAt, now)) continue;
     months.add(monthKey(transaction.occurredAt));

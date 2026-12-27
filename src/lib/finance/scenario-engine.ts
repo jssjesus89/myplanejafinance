@@ -477,8 +477,9 @@ export function simulateLeakCuts(input: {
   monthlySaved = normalizeZero(round2(monthlySaved));
   const annualCompounded = annualCompoundedSavings(monthlySaved, input.monthlyReturnRate ?? 0, 12);
   const dailyBurn = Math.max(0, toFiniteNumber(input.dailyBurn, 0));
+  // `dailyBurn` já é o consumo diário (a UI passa totalMonthly / 30).
   const daysLessInDebt =
-    dailyBurn > EPSILON ? normalizeZero(round2(annualCompounded / (dailyBurn / 30))) : 0;
+    dailyBurn > EPSILON ? normalizeZero(round2(annualCompounded / dailyBurn)) : 0;
   return {
     monthlySaved,
     annualSavings: normalizeZero(round2(monthlySaved * 12)),

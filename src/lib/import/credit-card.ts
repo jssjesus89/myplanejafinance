@@ -1,4 +1,5 @@
 import { categorize } from "@/lib/categorizer";
+import { deriveCycleOpeningDate } from "@/lib/date";
 import {
   extractConsolidated,
   extractInstallment,
@@ -13,15 +14,7 @@ const PAYMENT_HINTS = ["pagamento", "pgto", "pagto", "pagamento de fatura", "liq
 const REVERSAL_HINTS = ["estorno", "devolucao", "cancelamento", "credito de compra"];
 
 function deriveOpeningDate(closingDate: string): string | null {
-  const date = new Date(`${closingDate}T12:00:00`);
-  if (Number.isNaN(date.getTime())) return null;
-  const day = date.getDate();
-  date.setMonth(date.getMonth() - 1);
-  date.setDate(day + 1);
-  const year = date.getFullYear();
-  const month = String(date.getMonth() + 1).padStart(2, "0");
-  const dayOfMonth = String(date.getDate()).padStart(2, "0");
-  return `${year}-${month}-${dayOfMonth}`;
+  return deriveCycleOpeningDate(closingDate);
 }
 
 /** Extrai CET mensal/anual de linhas como "CET: 16,12% am - 515,92% aa". */
@@ -53,16 +46,51 @@ function extractCet(text: string) {
   };
 }
 
+const REVERSAL_STOP_WORDS =
+  /\b(estornos?|devolucoes?|devolucao|cancelamentos?|credito de compra|credito|compra|cancelad[ao]s?|reembolsos?|referente|de|do|da|dos|das|a|o)\b/g;
+
+function normalizeReversalCore(text: string): string {
+  return normalizeImportText(text)
+    .replace(/[^a-z0-9\s]/g, " ")
+    .replace(REVERSAL_STOP_WORDS, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function reversalMatchesCharge(reversalDescription: string, chargeDescription: string): boolean {
+  const reversalCore = normalizeReversalCore(reversalDescription);
+  if (!reversalCore) return false;
+  const chargeNormalized = normalizeImportText(chargeDescription)
+    .replace(/[^a-z0-9\s]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  const chargeCore = normalizeReversalCore(chargeDescription);
+  if (chargeCore && (chargeCore === reversalCore || chargeCore.includes(reversalCore) || reversalCore.includes(chargeCore))) {
+    return true;
+  }
+  const reversalTokens = reversalCore.split(" ").filter((token) => token.length >= 3);
+  if (!reversalTokens.length) return false;
+  const chargeTokens = new Set(chargeNormalized.split(" "));
+  return reversalTokens.every((token) => chargeTokens.has(token));
+}
+
+type CardChargeEntry = {
+  row: RawRow;
+  remaining: number;
+  isReimbursable: boolean;
+  installmentCurrent: number | null;
+  installmentTotal: number | null;
+};
+
+function round2(value: number) {
+  return Number(value.toFixed(2));
+}
+
 export function parseCreditCard(context: ParserContext): ParserOutput {
   const warnings: string[] = [];
-  const rows: RawRow[] = [];
-
-  let invoiceTotal = 0;
-  let installmentTotal = 0;
-  let futureCommitted = 0;
+  const chargeEntries: CardChargeEntry[] = [];
+  const reversals: Array<{ description: string; amount: number }> = [];
   let reversed = 0;
-  let reimbursableTotal = 0;
-  let installmentCount = 0;
 
   for (const row of context.rows) {
     const description = normalizeImportText(row.description);
@@ -74,31 +102,79 @@ export function parseCreditCard(context: ParserContext): ParserOutput {
 
     if (REVERSAL_HINTS.some((hint) => description.includes(hint))) {
       reversed += row.amount;
+      reversals.push({ description: row.description, amount: row.amount });
       continue;
     }
 
     const installment = extractInstallment(row.description);
     const categorization = categorize({ description: row.description, amount: row.amount });
-    const isReimbursable = categorization.isReimbursable;
-    if (isReimbursable) reimbursableTotal += row.amount;
-
-    invoiceTotal += row.amount;
-
-    if (installment.total) {
-      installmentTotal += row.amount;
-      installmentCount += 1;
-      const remaining = Math.max(0, installment.total - (installment.current ?? 1));
-      futureCommitted += row.amount * remaining;
-    }
-
-    rows.push({
-      ...row,
-      direction: "debit",
-      kind: installment.total ? "INSTALLMENT" : "CHARGE",
+    chargeEntries.push({
+      row: {
+        ...row,
+        direction: "debit",
+        kind: installment.total ? "INSTALLMENT" : "CHARGE",
+      },
+      remaining: round2(row.amount),
+      isReimbursable: categorization.isReimbursable,
+      installmentCurrent: installment.current,
+      installmentTotal: installment.total,
     });
   }
 
-  const purchasesTotal = Number(invoiceTotal.toFixed(2));
+  // Abate cada estorno da compra correspondente (prioriza descrição; se o
+  // estorno não nomeia a compra, aceita valor idêntico quando existe um único
+  // candidato). O que sobrar reduz o total líquido de compras da fatura.
+  let unmatchedReversed = 0;
+  for (const reversal of reversals) {
+    const amount = Math.max(0, round2(reversal.amount));
+    if (amount <= 0.005) continue;
+    let remaining = amount;
+    const candidates = chargeEntries.filter((entry) => entry.remaining > 0.005);
+    const byDescription = candidates.filter((entry) =>
+      reversalMatchesCharge(reversal.description, entry.row.description),
+    );
+    let match: CardChargeEntry | undefined;
+    if (byDescription.length) {
+      match =
+        byDescription.find((entry) => Math.abs(entry.remaining - amount) <= 0.01) ??
+        byDescription[byDescription.length - 1];
+    } else {
+      const sameAmount = candidates.filter((entry) => Math.abs(entry.remaining - amount) <= 0.01);
+      if (sameAmount.length === 1) match = sameAmount[0];
+    }
+    if (match) {
+      const applied = Math.min(match.remaining, remaining);
+      match.remaining = round2(match.remaining - applied);
+      remaining = round2(remaining - applied);
+    }
+    if (remaining > 0.005) unmatchedReversed = round2(unmatchedReversed + remaining);
+  }
+
+  const rows: RawRow[] = [];
+  let purchasesSum = 0;
+  let installmentTotal = 0;
+  let futureCommitted = 0;
+  let reimbursableTotal = 0;
+  let installmentCount = 0;
+  for (const entry of chargeEntries) {
+    if (entry.remaining <= 0.005) continue;
+    const amount = round2(entry.remaining);
+    rows.push({ ...entry.row, amount });
+    purchasesSum = round2(purchasesSum + amount);
+    if (entry.isReimbursable) reimbursableTotal += amount;
+    if (entry.installmentTotal) {
+      installmentTotal += amount;
+      installmentCount += 1;
+      const remainingInstallments = Math.max(
+        0,
+        entry.installmentTotal - (entry.installmentCurrent ?? 1),
+      );
+      futureCommitted += amount * remainingInstallments;
+    }
+  }
+
+  const purchasesTotal = round2(Math.max(0, purchasesSum - unmatchedReversed));
+  let invoiceTotal = purchasesTotal;
   const declaredInvoice = extractLabeledMoney(context.text, [
     /total desta fatura/,
     /total da fatura atual/,
@@ -140,8 +216,12 @@ export function parseCreditCard(context: ParserContext): ParserOutput {
     extractLabeledMoney(context.text, [/total de encargos/, /encargos \(financiamento/]) ??
     Math.max(0, Number((invoiceTotal - purchasesTotal).toFixed(2)));
 
-  if (rows.length === 0) warnings.push("Nenhum lançamento de compra encontrado na fatura.");
-  if (reversed > 0) warnings.push("Estornos compensados foram ignorados e não geram despesa.");
+  if (chargeEntries.length === 0 && reversals.length === 0) {
+    warnings.push("Nenhum lançamento de compra encontrado na fatura.");
+  }
+  if (reversed > 0) {
+    warnings.push("Estornos abatidos das compras correspondentes e do total da fatura.");
+  }
   if (context.futureRows?.length) {
     warnings.push(
       `${context.futureRows.length} lançamento(s) futuro(s)/agendado(s) separado(s) das compras efetivadas.`,
@@ -151,13 +231,13 @@ export function parseCreditCard(context: ParserContext): ParserOutput {
   const metadata: DocumentMetadata = {
     documentType: "CREDIT_CARD",
     creditCard: {
-      invoiceTotal: Number(invoiceTotal.toFixed(2)),
+      invoiceTotal: round2(invoiceTotal),
       totalPurchasesAmount: purchasesTotal,
-      chargesAmount: Number(chargesAmount.toFixed(2)),
-      installmentTotal: Number(installmentTotal.toFixed(2)),
-      futureCommitted: Number(futureCommitted.toFixed(2)),
-      reversed: Number(reversed.toFixed(2)),
-      reimbursableTotal: Number(reimbursableTotal.toFixed(2)),
+      chargesAmount: round2(chargesAmount),
+      installmentTotal: round2(installmentTotal),
+      futureCommitted: round2(futureCommitted),
+      reversed: round2(reversed),
+      reimbursableTotal: round2(reimbursableTotal),
       installmentCount,
       openingDate,
       closingDate,
@@ -169,14 +249,14 @@ export function parseCreditCard(context: ParserContext): ParserOutput {
       creditLimitAvailable,
       cetMonthly: cet.monthly ?? consolidated.cetMonthly,
       cetAnnual: cet.annual ?? consolidated.cetAnnual,
-      futureInstallmentsTotal: Number(futureInstallmentsTotal.toFixed(2)),
+      futureInstallmentsTotal: round2(futureInstallmentsTotal),
     },
     totals: {
-      total: Number(invoiceTotal.toFixed(2)),
+      total: round2(invoiceTotal),
       income: 0,
-      expenses: Number(invoiceTotal.toFixed(2)),
-      reimbursable: Number(reimbursableTotal.toFixed(2)),
-      installments: Number(futureCommitted.toFixed(2)),
+      expenses: round2(invoiceTotal),
+      reimbursable: round2(reimbursableTotal),
+      installments: round2(futureCommitted),
     },
   };
 

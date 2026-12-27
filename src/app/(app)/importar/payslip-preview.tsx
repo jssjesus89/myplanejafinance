@@ -15,10 +15,12 @@ import { AmountValue, MoneyColorLegend } from "@/components/ui/amount-value";
 import { getLaborLawForRubric } from "@/lib/finance/labor-law";
 import { payslipClosureCheck, summarizePayslipItems } from "@/lib/finance/payslip";
 import { useI18n } from "@/lib/i18n/provider";
+import { usePrivacy } from "@/components/privacy/privacy-provider";
 import type { PayslipMetadata, PayslipRubricItem } from "@/lib/import/types";
 
 export function PayslipPreview({ payslip }: { payslip: PayslipMetadata }) {
-  const { t, locale, formatCurrency, formatDate } = useI18n();
+  const { t, locale, formatDate } = useI18n();
+  const { formatMoney: formatCurrency } = usePrivacy();
   const items = payslip.items ?? [];
   if (items.length === 0) return null;
 

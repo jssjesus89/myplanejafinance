@@ -1,4 +1,11 @@
 import Papa from "papaparse";
+import { isValidCivilDateParts, isValidCivilDateString } from "@/lib/date";
+import {
+  BRL_NUMBER_SOURCE,
+  parseAmount,
+  parseSignedAmount,
+  tryParseMoney,
+} from "@/lib/money";
 import {
   inferReferenceDate,
   isBalanceOnlyLine,
@@ -14,6 +21,7 @@ import {
 import type { ParsedFile, RawDirection, RawRow } from "@/lib/import/types";
 
 export type { ParsedFile, RawRow };
+export { parseAmount, parseSignedAmount, tryParseMoney };
 
 const MAX_ROWS = 2000;
 
@@ -57,67 +65,18 @@ export function normalizeImportText(value: string) {
   return normalize(value);
 }
 
-/** Converte "R$ 1.234,56", "1.234,56-" e "(1.234,56)" em 1234.56. */
-export function parseAmount(raw: string): number {
-  return Math.abs(parseSignedAmount(raw));
-}
-
-/**
- * Interpreta valores com sinal. Débitos aparecem como "-10,00", "10,00 D"
- * ou "(10,00)" nos formatos bancários mais comuns.
- */
-export function parseSignedAmount(raw: string): number {
-  if (raw === null || raw === undefined) return 0;
-  let value = String(raw).trim();
-  if (!value) return 0;
-
-  const parenthesized = /^\(.*\)$/.test(value);
-  const trailingD = /\s*d$/i.test(value);
-  const trailingC = /\s*c$/i.test(value);
-  // Bancos brasileiros usam "100,00-" e também "(100,00)" para débitos.
-  const trailingMinus = /-(?:\s*[DC])?$/i.test(value);
-  const signBeforeDigits = /^[^\d]*-/.test(value) || /\s-\s*\d/.test(value);
-  const negative =
-    /^-/.test(value) || parenthesized || trailingD || trailingMinus || signBeforeDigits;
-
-  value = value
-    .replace(/R\$/gi, "")
-    .replace(/[DC]$/i, "")
-    .replace(/[()]/g, "")
-    .replace(/\s/g, "")
-    .replace(/[^\d.,-]/g, "")
-    .replace(/-/g, "")
-    .trim();
-
-  if (!value) return 0;
-
-  if (value.includes(",")) {
-    value = value.replace(/\./g, "").replace(",", ".");
-  } else {
-    const dots = (value.match(/\./g) ?? []).length;
-    if (dots > 1) {
-      const parts = value.split(".");
-      const decimals = parts.pop() ?? "00";
-      value = `${parts.join("")}.${decimals}`;
-    }
-  }
-
-  const parsed = Number.parseFloat(value);
-  if (!Number.isFinite(parsed)) return 0;
-  const signed = Number(parsed.toFixed(2));
-  if (negative || trailingD) return -signed;
-  if (parenthesized) return -signed;
-  if (trailingC) return signed;
-  return signed;
-}
-
-/** Lê percentuais como "1,71% a.m.", "17,10%" ou "0,95". */
+/** Lê percentuais como "1,71% a.m.", "17,10%" (vírgula decimal) ou "1.71%". */
 export function parseRate(raw: string): number | null {
   if (!raw) return null;
   const hasPercent = raw.includes("%");
-  const match = raw.replace(/\./g, "").match(/-?\d+(?:,\d+)?/);
+  const match = raw.match(/-?\d+(?:[.,]\d+)*/);
   if (!match) return null;
-  const value = Number.parseFloat(match[0].replace(",", "."));
+  let token = match[0];
+  if (token.includes(",")) {
+    // Formato BRL: ponto é milhar e vírgula é decimal.
+    token = token.replace(/\./g, "").replace(",", ".");
+  }
+  const value = Number.parseFloat(token);
   if (!Number.isFinite(value)) return null;
   if (hasPercent) return Number((value / 100).toFixed(6));
   return value > 1 ? Number((value / 100).toFixed(6)) : Number(value.toFixed(6));
@@ -156,26 +115,27 @@ export function parseDate(raw: string, fallbackYear = new Date().getFullYear()):
   if (serial) return serial;
 
   const iso = value.match(/(\d{4})-(\d{2})-(\d{2})/);
-  if (iso) return `${iso[1]}-${iso[2]}-${iso[3]}`;
+  if (iso) {
+    const candidate = `${iso[1]}-${iso[2]}-${iso[3]}`;
+    return isValidCivilDateString(candidate) ? candidate : null;
+  }
 
   // OFX usa o formato compacto AAAAMMDD.
   const compact = value.match(/^(\d{4})(\d{2})(\d{2})$/);
   if (compact) {
-    const month = Number(compact[2]);
-    const day = Number(compact[3]);
-    if (month >= 1 && month <= 12 && day >= 1 && day <= 31) {
-      return `${compact[1]}-${compact[2]}-${compact[3]}`;
-    }
+    const candidate = `${compact[1]}-${compact[2]}-${compact[3]}`;
+    return isValidCivilDateString(candidate) ? candidate : null;
   }
 
   const br = value.match(/(\d{1,2})[/.-](\d{1,2})(?:[/.-](\d{2,4}))?/);
   if (br) {
-    const day = br[1].padStart(2, "0");
-    const month = br[2].padStart(2, "0");
+    const day = Number(br[1]);
+    const month = Number(br[2]);
     let year = br[3] ?? String(fallbackYear);
     if (year.length === 2) year = `20${year}`;
-    if (Number(month) > 12 || Number(day) > 31) return null;
-    return `${year}-${month}-${day}`;
+    const numericYear = Number(year);
+    if (!isValidCivilDateParts(numericYear, month, day)) return null;
+    return `${String(numericYear).padStart(4, "0")}-${br[2].padStart(2, "0")}-${br[1].padStart(2, "0")}`;
   }
 
   return null;
@@ -213,8 +173,12 @@ function isIgnored(description: string) {
 function detectDirection(raw: string): RawDirection | undefined {
   const value = String(raw).trim();
   if (!value) return undefined;
-  if (/^-|^\(.*\)$|\s*d$/i.test(value) || /-\s*$/.test(value)) return "debit";
-  if (/\s*c$/i.test(value) || /^\+/.test(value)) return "credit";
+  const parsed = tryParseMoney(value);
+  if (parsed.ok) {
+    if (parsed.explicitDirection) return parsed.explicitDirection;
+    if (parsed.negative) return "debit";
+  }
+  if (/^\+/.test(value)) return "credit";
   return undefined;
 }
 
@@ -228,14 +192,73 @@ function directionFromLabel(raw: string): RawDirection | undefined {
   return undefined;
 }
 
+const MONEY_SCAN_RE = new RegExp(
+  String.raw`(?<![\d.,/:])-?(?:R\$\s*)?${BRL_NUMBER_SOURCE}-?(?:\s*[DC])?(?![\d,]|\.\d|[/:])`,
+  "gi",
+);
+
+type ScannedMoneyToken = {
+  raw: string;
+  index: number;
+  end: number;
+  parsed: ReturnType<typeof tryParseMoney>;
+  strong: boolean;
+  yearLike: boolean;
+};
+
+const NON_MONEY_FRAGMENT_PATTERNS = [
+  /\b\d{4}-\d{2}-\d{2}\b/g,
+  /\b\d{1,2}[/.-]\d{1,2}[/.-]\d{2,4}\b/g,
+  /\b\d{1,2}-\d{1,2}\b/g,
+  /\b\d{1,2}:\d{2}(?::\d{2})?\b/g,
+];
+
+/**
+ * Substitui datas/horas por espaços de mesmo comprimento antes de procurar
+ * tokens monetários, evitando que dia/mês/ano/hora virem "valores".
+ */
+function maskNonMoneyFragments(line: string): string {
+  let masked = line;
+  for (const pattern of NON_MONEY_FRAGMENT_PATTERNS) {
+    masked = masked.replace(pattern, (match) => " ".repeat(match.length));
+  }
+  return masked;
+}
+
+function scanMoneyTokens(line: string): ScannedMoneyToken[] {
+  const masked = maskNonMoneyFragments(line);
+  const tokens: ScannedMoneyToken[] = [];
+  for (const match of masked.matchAll(MONEY_SCAN_RE)) {
+    const raw = match[0];
+    const parsed = tryParseMoney(raw);
+    if (!parsed.ok) continue;
+    const index = match.index ?? 0;
+    const strong =
+      parsed.format !== "integer" ||
+      parsed.explicitDirection !== null ||
+      parsed.negative ||
+      /R\$|^[+(]|-\s*$/.test(raw) ||
+      /^\+/.test(raw);
+    const yearLike =
+      parsed.format === "integer" &&
+      parsed.explicitDirection === null &&
+      !/R\$/i.test(raw) &&
+      /^(?:19|20)\d{2}$/.test(raw.replace(/^[+-]/, ""));
+    tokens.push({ raw, index, end: index + raw.length, parsed, strong, yearLike });
+  }
+  return tokens;
+}
+
 function splitMoneyTokens(line: string): string[] {
-  return line.match(/-?(?:R\$\s*)?\d{1,3}(?:\.\d{3})*,\d{2}-?(?:\s*[DC])?/gi) ?? [];
+  return scanMoneyTokens(line).map((token) => token.raw);
 }
 
 function lineValue(line: string): number | null {
-  const tokens = splitMoneyTokens(line);
+  const tokens = scanMoneyTokens(line).filter((token) => !token.yearLike);
   if (!tokens.length) return null;
-  return parseSignedAmount(tokens[tokens.length - 1]);
+  const strong = tokens.filter((token) => token.strong);
+  const chosen = strong.length ? strong[strong.length - 1] : tokens[tokens.length - 1];
+  return chosen.parsed.signedAmount;
 }
 
 // ---------------------------------------------------------------------------
@@ -625,22 +648,34 @@ function extractRowsFromLines(lines: string[], referenceDate: string): RawRow[] 
       line.match(/\b(\d{4})-(\d{2})-(\d{2})\b/);
     const shortDate = line.match(/^(\d{1,2})[/.-](\d{1,2})(?=\s)/);
     const dateToken = fullDate?.[0] ?? shortDate?.[0];
-
-    const moneyTokens = splitMoneyTokens(line);
-    const amountRaw = moneyTokens[moneyTokens.length - 1];
-    if (!dateToken || !amountRaw) continue;
+    if (!dateToken) continue;
 
     const date = parseDateWithReference(dateToken, referenceDate);
-    const description = cleanDescription(
-      line
-        .replace(dateToken, " ")
-        .replace(amountRaw, " ")
-        .replace(/\s*[DC]\s*$/i, " ")
-        .replace(/\s{2,}/g, " "),
-    );
-    const amount = parseAmount(amountRaw);
+    if (!date) continue;
 
-    if (!date || !description || amount <= 0) continue;
+    const scanned = scanMoneyTokens(line).filter((token) => !token.yearLike);
+    if (!scanned.length) continue;
+    const strong = scanned.filter((token) => token.strong);
+    // Em linhas de extrato com Valor e Saldo, o primeiro token forte é o
+    // valor do lançamento; o último costuma ser o saldo. Sem token forte
+    // (ex.: valor inteiro sem centavos), mantém o último número da linha.
+    const amountToken = strong.length ? strong[0] : scanned[scanned.length - 1];
+
+    const masked = maskNonMoneyFragments(line).split("");
+    const blank = (start: number, end: number) => {
+      for (let index = start; index < end && index < masked.length; index += 1) {
+        masked[index] = " ";
+      }
+    };
+    const dateIndex = line.indexOf(dateToken);
+    if (dateIndex >= 0) blank(dateIndex, dateIndex + dateToken.length);
+    for (const token of strong.length ? strong : [amountToken]) {
+      blank(token.index, token.end);
+    }
+    const description = cleanDescription(masked.join(""));
+    const amount = amountToken.parsed.amount;
+
+    if (!description || amount <= 0) continue;
     if (description.length < 3) continue;
     // Linhas de resumo (apenas valores/datas) e boletos longos não são
     // lançamentos.
@@ -648,7 +683,7 @@ function extractRowsFromLines(lines: string[], referenceDate: string): RawRow[] 
     if (/\d{20,}/.test(description)) continue;
     if (isIgnored(description) || isNoiseLine(description)) continue;
 
-    rows.push({ date, description, amount, direction: detectDirection(amountRaw) });
+    rows.push({ date, description, amount, direction: detectDirection(amountToken.raw) });
   }
 
   return rows;

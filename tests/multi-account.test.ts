@@ -110,8 +110,9 @@ describe("multi-conta anonimizada — HMAC e alias", () => {
     const prod: EnvLike = {
       NODE_ENV: "production",
       VERCEL_ENV: "production",
-      AUTH_SECRET: "a".repeat(40),
+      AUTH_SECRET: "aB3dE5fG7hI9jK1lM2nO4pQ6rS8tU0vW2xY4zA6c",
       ENCRYPTION_KEY: Buffer.alloc(32, 7).toString("base64"),
+      IP_HASH_SALT: "k9Lm2Np4Qr6St8Uv0Wx2Yz4Ac6Bd8Ef0Gh2Ij4",
       DATABASE_URL: "postgresql://user:pass@db.example.com:5432/neondb?sslmode=require",
       UPSTASH_REDIS_REST_URL: "https://upstash.example.com",
       UPSTASH_REDIS_REST_TOKEN: "token",
@@ -127,7 +128,10 @@ describe("multi-conta anonimizada — HMAC e alias", () => {
       getAccountHashPepper({ ...prod, ACCOUNT_HASH_PEPPER: "short" }),
     ).toThrow(AccountPepperUnavailableError);
     expect(() =>
-      assertProductionSecrets({ ...prod, ACCOUNT_HASH_PEPPER: "k".repeat(32) }),
+      assertProductionSecrets({
+        ...prod,
+        ACCOUNT_HASH_PEPPER: "pQ7rS9tU1vW3xY5zA7bC9dE1fG3hI5jK7lM9",
+      }),
     ).not.toThrow();
     // Dev/demo local: chave efêmera determinística documentada.
     expect(getAccountHashPepper({ NODE_ENV: "development" }).length).toBeGreaterThanOrEqual(32);

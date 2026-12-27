@@ -26,6 +26,7 @@ import { Label } from "@/components/ui/label";
 import { AmountValue, MoneyColorLegend } from "@/components/ui/amount-value";
 import { ApiError, patchJson } from "@/lib/client";
 import { useI18n } from "@/lib/i18n/provider";
+import { usePrivacy } from "@/components/privacy/privacy-provider";
 import type { ReimbursementStatus, Transaction } from "@/lib/types";
 
 export function RefundsPanel({
@@ -40,7 +41,8 @@ export function RefundsPanel({
   monthlyIncome: number;
 }) {
   const router = useRouter();
-  const { t, formatDate, formatCurrency, categoryName } = useI18n();
+  const { t, formatDate, categoryName } = useI18n();
+  const { formatMoney: formatCurrency } = usePrivacy();
   const [pocket, setPocket] = React.useState(initialPocket);
   const [transactions, setTransactions] = React.useState(initialTransactions);
   const [balanceInput, setBalanceInput] = React.useState(String(initialPocket).replace(".", ","));

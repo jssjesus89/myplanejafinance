@@ -1,6 +1,6 @@
 # Manual do Usuário — Consultor Financeiro
 
-> Versão 1.10 · Atualizado em dezembro de 2026
+> Versão 1.11 · Atualizado em dezembro de 2026
 >
 > Este manual é a fonte oficial de uso do produto. A página **Manual do usuário** dentro da aplicação
 > renderiza exatamente este arquivo.
@@ -163,7 +163,7 @@ Reiniciar o servidor restaura os dados de exemplo; nenhuma informação é persi
 | Criptografia | Campos sensíveis usam AES-256-GCM com chave dedicada. |
 | Privacidade local | Parsers, OCR e sanitização rodam no navegador; os arquivos de OCR são servidos pelo próprio site (`/ocr/`), sem CDNs de terceiros. |
 | Alertas | Banner no Dashboard e cartão **Atividade recente de segurança** em Configurações registram logins, falhas, senhas, 2FA e exportações. |
-| Privacidade visual | **Barra de Privacidade** global com Modo Discreto (`Ctrl+Shift+H` + auto-proteção por aba/foco/inatividade), Modo Índice Base 100, Raio-X de Privacidade e exportações sanitizadas (CWE-1236/SVG). |
+| Privacidade visual | **Barra de Privacidade** global com Modo Discreto (`Ctrl+Shift+H` + auto-proteção por aba/foco/inatividade), mascarando valores em todos os painéis, tabelas, gráficos, tooltips, pré-visualizações e relatórios; Modo Índice Base 100, Raio-X de Privacidade e exportações sanitizadas (CWE-1236/SVG). |
 | Sessão compartilhada | Cache SWR em memória é limpo no logout, logout-all, exclusão de conta e reset financeiro. |
 
 ### 3.2 LGPD
@@ -607,7 +607,7 @@ parser e os metadados extraídos mudam conforme o tipo.
 | --- | --- |
 | Extrato bancário | Saldos, limite e uso do cheque especial (quando informado), entradas recorrentes e extras, Pix, débitos automáticos, seguros, assinaturas, juros de limite e IOF. Reconhece automaticamente Itaú Uniclass, CAIXA “Extrato por período” e extratos dos principais bancos brasileiros. |
 | Folha de pagamento / holerite | Vencimentos e descontos detalhados com base legal, INSS/IRRF, adiantamento (transferência), PLR, férias/1/3/abono, FGTS informativo, bases, consignados, competência x data de pagamento e a **Renda Líquida Real**. |
-| Fatura de cartão de crédito | Compras à vista, parcelas `XX/YY`, saldo futuro comprometido, estornos compensados, limite/CET e compras parceladas das próximas faturas. |
+| Fatura de cartão de crédito | Compras à vista, parcelas `XX/YY`, saldo futuro comprometido, estornos abatidos da compra correspondente, limite/CET e compras parceladas das próximas faturas. |
 | Financiamento de veículo | Sistema PRICE/SAC, parcela, CET mensal e anual, parcelas pagas/restantes, saldo presente, saldo a prazo e economia na quitação. |
 | Financiamento imobiliário | Os mesmos campos do financiamento de veículo, com foco em saldo presente vs. a prazo. |
 | Outras despesas e boletos | Contas de consumo, boletos e recibos categorizados automaticamente. |
@@ -652,13 +652,19 @@ linhas). Uploads acima dos limites recebem `PAYLOAD_TOO_LARGE`; excesso de requi
   cor de banco aparece no DOM, nos avisos, nos erros ou no payload; o nome do arquivo também não é
   exibido (apenas “Arquivo local selecionado · N KB”).
 - **Selo de saldo:** o app valida localmente `Saldo Inicial + Entradas − Saídas = Saldo Final`
-  (tolerância de R$ 0,02) e exibe **Saldo reconciliado**, **Divergência de saldo** (apenas aviso não
-  bloqueante) ou **Saldo não verificável** quando o documento não traz dados suficientes.
+  (tolerância de R$ 0,02) e exibe **Saldo reconciliado**, **Divergência de saldo** (aviso) ou
+  **Saldo não verificável** quando o documento não traz dados suficientes. Nos extratos CAIXA, cada
+  lançamento também é conferido contra o saldo corrente impresso linha a linha; se um valor sem
+  vírgula (ex.: `538 D`) coincidir exatamente com os centavos da movimentação (`R$ 5,38`), ele é
+  corrigido e o extrato fica **Saldo reconciliado**; qualquer divergência que não possa ser reparada
+  com segurança deixa o selo como **Divergência de saldo** e gera aviso.
 - **CAIXA “Extrato por período”:** suporta cabeçalho Cliente/Conta/Data/Mês/Período, seções
   “Lançamentos do dia”/“Lançamentos”, ordem reversa normalizada, “SALDO DIA”, `#PESSOAL`, 7 colunas,
   timestamps com espaçamento variável, sufixos C/D com ou sem `R$`, multipágina/rodapés e OCR ou PDF
   textual/CSV. `DEBITO PRESTACAO HAB` é tratado como débito automático; transferências para o próprio
-  titular (inclusive Favorecido truncado) viram Transferência neutra marcada **A revisar**.
+  titular (inclusive Favorecido truncado) viram Transferência neutra marcada **A revisar**. Valores
+  são interpretados em centavos por uma fonte única, que rejeita espaços internos e formatos
+  malformados; o `SALDO ANTERIOR` pode aparecer em linha separada (`#PESSOAL` / `R$ 87,51 C`).
 - **Seletor obrigatório de conta anonimizada:** todo extrato (`BANK_STATEMENT`) exige a escolha da
   conta de destino antes de confirmar. Quando o token efêmero (perfil + 4 últimos dígitos) casa via
   HMAC com uma conta ativa, o wizard pré-seleciona a conta correspondente (ex.: `Conta 01`) e permite

@@ -1,6 +1,6 @@
 # User Manual — Consultor Financeiro
 
-> Version 1.10 - Updated December 2026
+> Version 1.11 - Updated December 2026
 >
 > This manual is the official product usage source in English. The **User manual** page inside the
 > application (when the interface language is **English (US)**) renders exactly this file. In
@@ -160,7 +160,8 @@ marks the mode. In production (`VERCEL_ENV=production`) the app **refuses to sta
 - **Alerts:** a Dashboard banner and the **Recent security activity** card under Settings record
   sign-ins, failed attempts, password changes, 2FA changes and LGPD exports.
 - **Visual privacy:** global **Privacy Bar** with Stealth Mode (`Ctrl+Shift+H` + auto-protection on
-  tab/focus/inactivity), Base 100 Index Mode, Privacy X-Ray and sanitized exports (CWE-1236/SVG).
+  tab/focus/inactivity), masking amounts across every panel, table, chart, tooltip, preview and
+  report; Base 100 Index Mode, Privacy X-Ray and sanitized exports (CWE-1236/SVG).
 - **Shared session:** in-memory SWR cache is cleared on sign-out, sign-out all, account deletion and
   financial reset.
 
@@ -502,7 +503,7 @@ the original file is never sent or stored.
 - **Payroll / payslip** — earnings and deductions with legal basis, INSS/IRRF, advance, payroll
   loans, informative FGTS, period vs. payment date, real net income.
 - **Credit card invoice** — one-time purchases, installments XX/YY, committed future balance and
-  refunds.
+  refunds offset against the matching purchase.
 - **Vehicle financing** and **Real estate financing** — PRICE/SAC, installment, CET, paid
   installments, cash vs. on-time balance and payoff savings.
 - **Other expenses and bills** — utility bills, bank slips and receipts automatically categorized.
@@ -527,11 +528,16 @@ PDF/OCR, CSV/TSV, Excel/ODS and OFX) and sanitized smart-parse + assisted manual
 section 6.12. The preview shows only neutral per-layer labels — **Statement recognized (dedicated
 standard)**, **Statement recognized (profile)**, **Bank statement (generic)** or **Manual mapping** —
 plus confidence (%), layer (1–4) and the **balance seal** (`Opening balance + Credits − Debits =
-Closing balance`, tolerance R$ 0.02: reconciled, mismatch as a non-blocking warning, or not
-verifiable). The **Statement layout (local detection)** selector lets you force **Automatic (by
-confidence)**, **Bank statement (generic)** or **Manual mapping**. No bank name, acronym, COMPE/ISPB
-code, logo or brand color appears in the DOM, warnings, errors or payload; the original file name is
-not displayed either (only “Local file selected · N KB”).
+Closing balance`, tolerance R$ 0.02: reconciled, mismatch warning, or not verifiable). For CAIXA
+statements, each entry is also checked against the printed running balance line by line: a value
+without a decimal comma (e.g. `538 D`) is corrected only when its digits match the exact implied
+movement in cents (`R$ 5.38`); any mismatch that cannot be safely repaired leaves the seal as a
+mismatch and shows a warning. The **Statement layout (local detection)** selector lets you force
+**Automatic (by confidence)**, **Bank statement (generic)** or **Manual mapping**. No bank name,
+acronym, COMPE/ISPB code, logo or brand color appears in the DOM, warnings, errors or payload; the
+original file name is not displayed either (only “Local file selected · N KB”). Values are parsed
+in integer cents by a single source that rejects internal whitespace and malformed formats; `SALDO
+ANTERIOR` may appear on a separate line (`#PESSOAL` / `R$ 87.51 C`).
 
 Scanned PDFs are rendered at high resolution (scale 5, white background) before local OCR to preserve
 decimal punctuation, `C/D` suffixes and columns of small-font statements; the CAIXA parser also

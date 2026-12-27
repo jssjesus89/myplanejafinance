@@ -8,6 +8,7 @@
  * descarte de saldo diário e de blocos legais, e separação de lançamentos
  * futuros/agendados.
  */
+import { isValidCivilDateParts, isValidCivilDateString } from "@/lib/date";
 
 export type PdfTextItem = {
   str: string;
@@ -331,7 +332,7 @@ function statementHeaderKey(value: string): StatementColumnKey | null {
   if (!text) return null;
   if (/^data\b|^dt\b/.test(text)) return "date";
   if (/^nr\.?\b|^n[ºo°]?\b|^doc(?:umento)?\b/.test(text)) return "doc";
-  if (/historico|descricao|lancamento|complemento/.test(text)) return "history";
+  if (/^historico\b|^descricao\b|^complemento\b|^lancamento(?!s)\b/.test(text)) return "history";
   if (/favorecido|beneficiario|contraparte|pagador/.test(text)) return "counterparty";
   if (/cpf|cnpj/.test(text)) return "cpf";
   if (/^valor\b/.test(text)) return "value";
@@ -398,7 +399,7 @@ export function reconstructStatementTable(
   if (headerRowIndex < 0) return null;
 
   const assignKey = (item: PdfTextItem): StatementColumnKey => {
-    const center = item.x + (item.width ?? 0) / 7;
+    const center = item.x + (item.width ?? 0) / 2;
     let bestKey: StatementColumnKey = "history";
     let bestDistance = Number.POSITIVE_INFINITY;
     for (const key of STATEMENT_COLUMN_KEYS) {
@@ -587,8 +588,8 @@ const HEADER_DATE_LABELS =
   /(?:emiss[aã]o|fechamento|vencimento|data\s+de\s+corte|melhor\s+dia\s+de\s+compra|per[ií]odo)/i;
 
 function toIso(year: number, month: number, day: number) {
-  if (month < 1 || month > 12 || day < 1 || day > 31) return null;
-  return `${year}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
+  if (!isValidCivilDateParts(year, month, day)) return null;
+  return `${String(year).padStart(4, "0")}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
 }
 
 /** Extrai a data de referência (emissão/fechamento/vencimento) do cabeçalho. */
@@ -627,7 +628,10 @@ export function parseDateWithReference(raw: string, referenceIso: string): strin
   if (!value) return null;
 
   const iso = value.match(/\b(\d{4})-(\d{2})-(\d{2})\b/);
-  if (iso) return `${iso[1]}-${iso[2]}-${iso[3]}`;
+  if (iso) {
+    const candidate = `${iso[1]}-${iso[2]}-${iso[3]}`;
+    return isValidCivilDateString(candidate) ? candidate : null;
+  }
 
   const compact = value.match(/^(\d{4})(\d{2})(\d{2})$/);
   if (compact) return toIso(Number(compact[1]), Number(compact[2]), Number(compact[3]));

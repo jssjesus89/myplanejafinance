@@ -138,10 +138,30 @@ function buildLeaks(input: {
     });
   }
 
+  const normalizeName = (value: string) =>
+    value
+      .normalize("NFD")
+      .replace(/[\u0300-\u036f]/g, "")
+      .toLowerCase()
+      .trim();
+  const syncedSubscriptions = input.recurring
+    .filter(
+      (item) =>
+        item.isActive &&
+        normalizeName(item.name) === "assinaturas e servicos",
+    )
+    .reduce((acc, item) => acc + item.amount, 0);
+  // `syncEntitiesFromImport` já cria/atualiza "Assinaturas e serviços" com
+  // `bank.subscriptions`. Só complementa com o que o extrato informa além
+  // desse valor para não contar a mesma assinatura duas vezes.
+  const bankSubscriptionsExtra = Math.max(
+    0,
+    (bank?.subscriptions ?? 0) - syncedSubscriptions,
+  );
   const nonEssential =
     input.recurring
       .filter((item) => item.isActive && item.alertLevel !== "keep")
-      .reduce((acc, item) => acc + item.amount, 0) + (bank?.subscriptions ?? 0);
+      .reduce((acc, item) => acc + item.amount, 0) + bankSubscriptionsExtra;
   if (nonEssential > 0) {
     leaks.push({
       id: "recorrentes",
@@ -550,10 +570,28 @@ export function buildAdvisoryReport(input: AdvisoryInput): AdvisoryReport {
     locale,
   });
 
+  const activeAccounts = input.accounts.filter((account) => account.isActive !== false);
+  const positiveAccountBalance = activeAccounts.reduce(
+    (acc, account) => acc + Math.max(0, Number.isFinite(account.balance) ? account.balance : 0),
+    0,
+  );
+  const accountOverdraft = activeAccounts.reduce(
+    (acc, account) => acc + Math.max(0, -(Number.isFinite(account.balance) ? account.balance : 0)),
+    0,
+  );
+  // Sem contas no payload (chamadas legadas), usa o líquido de metrics; com
+  // contas, nunca abate saldo positivo de uma conta contra o cheque especial
+  // de outra nem reduz a reserva de emergência pelo saldo negativo alheio.
+  const hasAccountBalances = activeAccounts.length > 0;
   const overdraftUsed =
     importSummary?.metadata.bank?.overdraftUsed ??
-    Math.abs(Math.min(0, input.metrics.checkingBalance));
-  const emergencyFund = round(input.refundPocket + Math.max(0, input.metrics.checkingBalance));
+    (hasAccountBalances ? accountOverdraft : Math.abs(Math.min(0, input.metrics.checkingBalance)));
+  const emergencyFund = round(
+    input.refundPocket +
+      (hasAccountBalances
+        ? positiveAccountBalance
+        : Math.max(0, input.metrics.checkingBalance)),
+  );
   const leaks = buildLeaks({
     metrics: input.metrics,
     transactions: input.transactions,

@@ -1,4 +1,6 @@
-import { apiError, clientIpHash, guardRequest, json, readJson } from "@/lib/api";
+import { apiError, clientIpHash, guardRequest, json, rateLimitError, readJson } from "@/lib/api";
+import { rateLimit } from "@/lib/auth/rate-limit";
+import { formatRetryAfterPtBr } from "@/lib/retry-after";
 import { getAuthStatus, setSessionCookie, signSession } from "@/lib/auth/session";
 import { evaluatePassword, hashPassword, isPasswordReused, verifyPassword } from "@/lib/auth/password";
 import {
@@ -16,6 +18,15 @@ export async function POST(request: Request) {
   const auth = await getAuthStatus();
   if (auth.status === "unauthenticated") {
     return apiError("Não autenticado.", 401, "UNAUTHENTICATED");
+  }
+
+  const limit = await rateLimit(`change-password:${auth.user.id}`, 5, 15 * 60 * 1000);
+  if (!limit.success) {
+    return rateLimitError(
+      limit,
+      `Muitas tentativas de alteração de senha. Aguarde ${formatRetryAfterPtBr(limit.retryAfterSeconds)}.`,
+      "RATE_LIMITED",
+    );
   }
 
   const body = await readJson(request);

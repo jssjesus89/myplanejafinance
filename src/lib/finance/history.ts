@@ -5,6 +5,8 @@
  * MonthlySnapshots para montar o farol de saúde financeira, a variação MoM e
  * o saldo acumulado até o fim de um mês retroativo.
  */
+import { civilDateInBrazil } from "@/lib/date";
+import { isFutureTransaction } from "@/lib/finance";
 import { normalizePaymentMethod } from "@/lib/finance/payment-method";
 import { periodTransactions, resolveBankPeriod, summarizeTransactions } from "@/lib/finance/periods";
 import type {
@@ -109,7 +111,7 @@ export function buildMonthHistory(input: {
 
   for (const transaction of input.transactions) {
     const when = new Date(transaction.occurredAt);
-    if (Number.isNaN(when.getTime()) || when.getTime() > now.getTime()) continue;
+    if (Number.isNaN(when.getTime()) || isFutureTransaction(transaction.occurredAt, now)) continue;
     const month = monthKey(when);
     months.add(month);
     const flow = flowByMonth.get(month) ?? { income: 0, expenses: 0 };
@@ -221,11 +223,11 @@ export function accumulatedBalanceUntil(input: {
   now?: Date;
 }): number {
   const now = input.now ?? new Date();
-  const end = new Date(`${input.periodEnd}T23:59:59.999`).getTime();
+  const periodEnd = input.periodEnd.slice(0, 10);
   let netAfter = 0;
   for (const transaction of input.transactions) {
-    const when = new Date(transaction.occurredAt).getTime();
-    if (Number.isNaN(when) || when <= end || when > now.getTime()) continue;
+    const day = civilDateInBrazil(transaction.occurredAt);
+    if (!day || day <= periodEnd || isFutureTransaction(transaction.occurredAt, now)) continue;
     if (transaction.type === "INCOME") netAfter += transaction.amount;
     else if (transaction.type === "EXPENSE") netAfter -= transaction.amount;
   }

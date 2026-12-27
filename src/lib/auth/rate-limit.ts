@@ -1,4 +1,4 @@
-import { getUpstashConfig, isVercelProduction, type EnvLike } from "@/lib/env";
+import { getUpstashConfig, isLocalDemoAllowed, isVercelProduction, type EnvLike } from "@/lib/env";
 import { retryAfterSecondsFromMs } from "@/lib/retry-after";
 
 type Bucket = { count: number; resetAt: number };
@@ -157,7 +157,9 @@ export function isDistributedRateLimitRequired(source: EnvLike = process.env): b
 }
 
 export function isE2eRateLimitBypassAllowed(source: EnvLike = process.env): boolean {
-  return source.E2E_DISABLE_RATE_LIMIT === "true" && !isVercelProduction(source);
+  // Bypass restrito ao E2E local explicitamente allowlisted; nunca em deploy
+  // próprio com NODE_ENV=production nem em produção Vercel.
+  return source.E2E_DISABLE_RATE_LIMIT === "true" && isLocalDemoAllowed(source);
 }
 
 function failClosedResult(limit: number): RateLimitResult {

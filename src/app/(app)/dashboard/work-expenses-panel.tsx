@@ -31,6 +31,7 @@ import { ApiError, patchJson } from "@/lib/client";
 import { sanitizeDescription } from "@/lib/sanitizer";
 import { effectiveTransactionScope } from "@/lib/finance/scope";
 import { useI18n } from "@/lib/i18n/provider";
+import { usePrivacy } from "@/components/privacy/privacy-provider";
 import {
   buildReimbursementCsv,
   buildWorkExpensesSummary,
@@ -75,8 +76,9 @@ export function WorkExpensesPanel({
   categories: Category[];
 }) {
   const router = useRouter();
-  const { t, locale, formatDate, formatCurrency, formatPercent, categoryName, paymentMethodLabel } =
+  const { t, locale, formatDate, formatPercent, categoryName, paymentMethodLabel } =
     useI18n();
+  const { formatMoney: formatCurrency } = usePrivacy();
   const categoryEdit = useCategoryQuickEdit({ transactions: periodTransactions });
   const [overrides, setOverrides] = React.useState<Record<string, Override>>({});
   const [pocket, setPocket] = React.useState(refundPocket);

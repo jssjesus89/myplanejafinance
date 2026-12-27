@@ -168,11 +168,12 @@ describe("RefundPocket atômico — concorrência e estorno", () => {
         log.action === "transaction.update" &&
         (log.metadata as { id?: string } | null)?.id === tx.id,
     );
-    const creditedTotal = updateLogs.reduce(
-      (acc, log) => acc + Number((log.metadata as { creditedPocketAmount?: number } | null)?.creditedPocketAmount ?? 0),
-      0,
-    );
-    expect(creditedTotal).toBe(30);
+    expect(updateLogs.some((log) => (log.metadata as { pocketCredited?: boolean } | null)?.pocketCredited === true)).toBe(true);
+    for (const log of updateLogs) {
+      const metadata = (log.metadata ?? {}) as Record<string, unknown>;
+      expect(metadata).not.toHaveProperty("creditedPocketAmount");
+      expect(metadata).not.toHaveProperty("reversedPocketAmount");
+    }
   });
 
   it("duas reversões concorrentes RECEIVED→PERSONAL debitam o cofre exatamente uma vez", async () => {
@@ -213,11 +214,12 @@ describe("RefundPocket atômico — concorrência e estorno", () => {
         log.action === "transaction.update" &&
         (log.metadata as { id?: string } | null)?.id === tx.id,
     );
-    const reversedTotal = updateLogs.reduce(
-      (acc, log) => acc + Number((log.metadata as { reversedPocketAmount?: number } | null)?.reversedPocketAmount ?? 0),
-      0,
-    );
-    expect(reversedTotal).toBe(30);
+    expect(updateLogs.some((log) => (log.metadata as { pocketReversed?: boolean } | null)?.pocketReversed === true)).toBe(true);
+    for (const log of updateLogs) {
+      const metadata = (log.metadata ?? {}) as Record<string, unknown>;
+      expect(metadata).not.toHaveProperty("reversedPocketAmount");
+      expect(metadata).not.toHaveProperty("creditedPocketAmount");
+    }
   });
 
   it("PATCH individual + bulk-scope concorrentes não causam double reversal", async () => {
@@ -251,12 +253,24 @@ describe("RefundPocket atômico — concorrência e estorno", () => {
     expect(stored?.reimbursementStatus).toBe("NONE");
 
     const state = await getDemoState();
-    const reversedFromLogs = state.auditLogs.reduce((acc, log) => {
-      if (log.action !== "transaction.update" && log.action !== "transaction.bulk_scope") return acc;
-      const metadata = (log.metadata ?? {}) as { reversedPocketAmount?: number; reversedTotal?: number };
-      return acc + Number(metadata.reversedPocketAmount ?? metadata.reversedTotal ?? 0);
-    }, 0);
-    expect(reversedFromLogs).toBe(40);
+    const relevantLogs = state.auditLogs.filter(
+      (log) => log.action === "transaction.update" || log.action === "transaction.bulk_scope",
+    );
+    expect(relevantLogs.length).toBeGreaterThan(0);
+    for (const log of relevantLogs) {
+      const metadata = (log.metadata ?? {}) as Record<string, unknown>;
+      expect(metadata).not.toHaveProperty("reversedPocketAmount");
+      expect(metadata).not.toHaveProperty("reversedTotal");
+    }
+    expect(
+      relevantLogs.some((log) => {
+        const metadata = (log.metadata ?? {}) as {
+          pocketReversed?: boolean;
+          reversedCount?: number;
+        };
+        return metadata.pocketReversed === true || (metadata.reversedCount ?? 0) > 0;
+      }),
+    ).toBe(true);
   });
 
   it("DELETE de despesa PROFESSIONAL RECEIVED exige confirmação, estorna atomicamente e audita", async () => {
@@ -301,7 +315,8 @@ describe("RefundPocket atômico — concorrência e estorno", () => {
         item.action === "transaction.delete" &&
         (item.metadata as { id?: string } | null)?.id === tx.id,
     );
-    expect(log?.metadata).toMatchObject({ id: tx.id, reversedPocketAmount: 30 });
+    expect(log?.metadata).toMatchObject({ id: tx.id, pocketReversed: true });
+    expect(log?.metadata as Record<string, unknown>).not.toHaveProperty("reversedPocketAmount");
     expect(JSON.stringify(log?.metadata ?? {})).not.toContain("DESPESA ATOMICA CONFIDENCIAL");
     expect(JSON.stringify(log?.metadata ?? {})).not.toContain("Fornecedor Confidencial");
 
@@ -356,6 +371,7 @@ describe("RefundPocket atômico — concorrência e estorno", () => {
         (log.metadata as { id?: string } | null)?.id === tx.id,
     );
     expect(deleteLogs).toHaveLength(1);
-    expect((deleteLogs[0]?.metadata as { reversedPocketAmount?: number }).reversedPocketAmount).toBe(35);
+    expect((deleteLogs[0]?.metadata as { pocketReversed?: boolean }).pocketReversed).toBe(true);
+    expect(deleteLogs[0]?.metadata as Record<string, unknown>).not.toHaveProperty("reversedPocketAmount");
   });
 });

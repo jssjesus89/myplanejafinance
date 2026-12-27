@@ -295,12 +295,14 @@ export function validateStatementBalance(
   closingBalance: number | null | undefined,
   tolerance = STATEMENT_BALANCE_TOLERANCE,
 ): BalanceValidation {
-  const credits = rows
+  const creditsCents = rows
     .filter((row) => resolveStatementDirection(row) === "credit")
-    .reduce((acc, row) => acc + row.amount, 0);
-  const debits = rows
+    .reduce((acc, row) => acc + Math.round(row.amount * 100), 0);
+  const debitsCents = rows
     .filter((row) => resolveStatementDirection(row) === "debit")
-    .reduce((acc, row) => acc + row.amount, 0);
+    .reduce((acc, row) => acc + Math.round(row.amount * 100), 0);
+  const credits = creditsCents / 100;
+  const debits = debitsCents / 100;
   if (
     typeof openingBalance !== "number" ||
     !Number.isFinite(openingBalance) ||
@@ -309,12 +311,15 @@ export function validateStatementBalance(
   ) {
     return { verified: null, expectedClosing: null, delta: null, credits, debits };
   }
-  const expectedClosing = Number((openingBalance + credits - debits).toFixed(2));
-  const delta = Number(Math.abs(expectedClosing - closingBalance).toFixed(2));
+  const openingCents = Math.round(openingBalance * 100);
+  const closingCents = Math.round(closingBalance * 100);
+  const expectedClosingCents = openingCents + creditsCents - debitsCents;
+  const expectedClosing = expectedClosingCents / 100;
+  const delta = Math.abs(expectedClosingCents - closingCents) / 100;
   return {
     verified: delta <= tolerance + 1e-9,
     expectedClosing,
-    delta,
+    delta: Number(delta.toFixed(2)),
     credits: Number(credits.toFixed(2)),
     debits: Number(debits.toFixed(2)),
   };

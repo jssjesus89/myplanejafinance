@@ -359,9 +359,7 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
       unlinkedKinds,
       unlinkedOppositeTransactionId: outcome.unlinkedOppositeId ?? null,
       pocketReversed: outcome.pocketReversed,
-      reversedPocketAmount: outcome.reversedAmount,
       pocketCredited: outcome.pocketCredited,
-      creditedPocketAmount: outcome.creditedAmount,
       statementId: matchedStatementId,
       ...(duplicateOverrideUsed ? { duplicateOverride: true } : {}),
     },
@@ -392,6 +390,15 @@ export async function DELETE(request: Request, context: { params: Promise<{ id: 
   const auth = await requireApiUser();
   if (auth.response) return auth.response;
 
+  const limit = await rateLimit(`transaction-write:${auth.user.id}`, 240, 5 * 60 * 1000);
+  if (!limit.success) {
+    return rateLimitError(
+      limit,
+      `Limite de operações em lançamentos atingido. Aguarde ${formatRetryAfterPtBr(limit.retryAfterSeconds)}.`,
+      "RATE_LIMITED",
+    );
+  }
+
   const { id } = await context.params;
 
   // Confirmação aceita via query string (?confirmReversePocket=true) e/ou
@@ -399,10 +406,17 @@ export async function DELETE(request: Request, context: { params: Promise<{ id: 
   const url = new URL(request.url);
   let confirmReversePocket = url.searchParams.get("confirmReversePocket") === "true";
   let rawBody = "";
+  const declaredLength = Number(request.headers.get("content-length") ?? 0);
+  if (Number.isFinite(declaredLength) && declaredLength > 16_384) {
+    return apiError("Payload excede o limite permitido.", 413, "PAYLOAD_TOO_LARGE");
+  }
   try {
     rawBody = await request.text();
   } catch {
     rawBody = "";
+  }
+  if (new TextEncoder().encode(rawBody).length > 16_384) {
+    return apiError("Payload excede o limite permitido.", 413, "PAYLOAD_TOO_LARGE");
   }
   if (rawBody.trim().length > 0) {
     let parsedBody: unknown;
@@ -443,7 +457,7 @@ export async function DELETE(request: Request, context: { params: Promise<{ id: 
     userId: auth.user.id,
     action: "transaction.delete",
     ipHash: clientIpHash(request),
-    metadata: { id, reversedPocketAmount: result.reversedPocketAmount },
+    metadata: { id, pocketReversed: result.reversedPocketAmount > 0 },
   });
   revalidateFinancialPaths();
 

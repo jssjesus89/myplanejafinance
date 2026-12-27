@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { Prisma } from "@prisma/client";
 import { DEFAULT_CATEGORIES, MONTHLY_REFERENCE } from "@/lib/constants";
 import { decryptSensitive, encryptSensitive } from "@/lib/crypto";
+import { civilDateToNoonUtc, deriveCycleOpeningDate } from "@/lib/date";
 import {
   correlateImportItems,
   extractRubricCode,
@@ -2024,7 +2025,7 @@ export type TransactionInput = {
 };
 
 export async function createTransaction(userId: string, input: TransactionInput): Promise<Transaction> {
-  const occurredAt = input.occurredAt ? new Date(input.occurredAt) : new Date();
+  const occurredAt = input.occurredAt ? civilDateToNoonUtc(input.occurredAt) : new Date();
   const type = (input.type ?? "EXPENSE") as TransactionType;
   const resolved = resolveScopeFields({
     type,
@@ -2230,7 +2231,7 @@ export async function updateTransactionAtomic(
     if (input.description !== undefined) tx.description = input.description;
     if (input.merchant !== undefined) tx.merchant = input.merchant;
     if (input.amount !== undefined) tx.amount = Number(input.amount.toFixed(2));
-    if (input.occurredAt !== undefined) tx.occurredAt = new Date(input.occurredAt).toISOString();
+    if (input.occurredAt !== undefined) tx.occurredAt = civilDateToNoonUtc(input.occurredAt).toISOString();
     if (input.categoryId !== undefined) {
       tx.categoryId = input.categoryId;
       tx.category = state.categories.find((c) => c.id === input.categoryId) ?? null;
@@ -2344,7 +2345,7 @@ export async function updateTransactionAtomic(
     if (input.description !== undefined) data.description = input.description;
     if (input.merchant !== undefined) data.merchant = input.merchant;
     if (input.amount !== undefined) data.amount = input.amount;
-    if (input.occurredAt !== undefined) data.occurredAt = new Date(input.occurredAt);
+    if (input.occurredAt !== undefined) data.occurredAt = civilDateToNoonUtc(input.occurredAt);
     if (input.categoryId !== undefined) data.categoryId = input.categoryId;
     if (input.installmentCurrent !== undefined) data.installmentCurrent = input.installmentCurrent;
     if (input.installmentTotal !== undefined) data.installmentTotal = input.installmentTotal;
@@ -2374,7 +2375,9 @@ export async function updateTransactionAtomic(
     const nextDescription = input.description ?? existing.description;
     const nextAmount = input.amount !== undefined ? Number(input.amount.toFixed(2)) : existing.amount;
     const nextOccurredAt =
-      input.occurredAt !== undefined ? new Date(input.occurredAt) : new Date(existing.occurredAt);
+      input.occurredAt !== undefined
+        ? civilDateToNoonUtc(input.occurredAt)
+        : new Date(existing.occurredAt);
     data.cleanFingerprint = transactionCleanFingerprint({
       date: nextOccurredAt.toISOString().slice(0, 10),
       amount: nextAmount,
@@ -3228,7 +3231,7 @@ function payslipData(plan: PayslipPlan) {
   return {
     referenceLabel: plan.referenceLabel,
     isProvisional: plan.isProvisional,
-    payDate: new Date(`${plan.payDate}T12:00:00`),
+    payDate: civilDateToNoonUtc(plan.payDate),
     grossTotal: plan.grossTotal,
     deductionsTotal: plan.deductionsTotal,
     netTotal: plan.netTotal,
@@ -3244,8 +3247,11 @@ function payslipData(plan: PayslipPlan) {
   };
 }
 
-function consignadoEstimateValues(discountedAmount: number) {
-  const estimate = round2(discountedAmount * 12);
+function consignadoEstimateValues(discountedAmount: number, outstandingReported = 0) {
+  // Prioriza o "Valor devedor" informado no holerite; só estima 12 parcelas
+  // quando o documento traz 0,00/ausente (nunca zera o saldo por 0,00).
+  const reported = Number.isFinite(outstandingReported) ? round2(outstandingReported) : 0;
+  const estimate = reported > 0 ? reported : round2(discountedAmount * 12);
   return {
     outstandingBalance: estimate,
     payoffBalance: estimate,
@@ -3413,13 +3419,19 @@ export async function importPayslip(
         existingDebt.installmentAmount = loan.discountedAmount;
         existingDebt.externalRef = loan.contractRef;
         existingDebt.isActive = true;
+        if (Number.isFinite(loan.outstandingReported) && loan.outstandingReported > 0) {
+          const reported = round2(loan.outstandingReported);
+          existingDebt.outstandingBalance = reported;
+          existingDebt.payoffBalance = reported;
+          existingDebt.onTimeBalance = reported;
+        }
         loansUpdated += 1;
       } else {
         const debt: Debt = {
           id: `debt-${randomUUID()}`,
           name: `Empréstimo consignado (Banco ${loan.bank})`,
           kind: "PAYROLL_LOAN",
-          ...consignadoEstimateValues(loan.discountedAmount),
+          ...consignadoEstimateValues(loan.discountedAmount, loan.outstandingReported),
           installmentAmount: loan.discountedAmount,
           creditLimit: null,
           isActive: true,
@@ -3539,7 +3551,7 @@ export async function importPayslip(
           description: row.description,
           merchant: null,
           amount: row.amount,
-          occurredAt: new Date(`${plan.payDate}T12:00:00`),
+          occurredAt: civilDateToNoonUtc(plan.payDate),
           categoryId,
           scope: "PERSONAL" as any,
           isReimbursable: false,
@@ -3584,13 +3596,20 @@ export async function importPayslip(
       }
       if (existingDebt) {
         matched.add(existingDebt.id);
+        const updateData: Record<string, unknown> = {
+          installmentAmount: loan.discountedAmount,
+          externalRef: loan.contractRef,
+          isActive: true,
+        };
+        if (Number.isFinite(loan.outstandingReported) && loan.outstandingReported > 0) {
+          const reported = round2(loan.outstandingReported);
+          updateData.outstandingBalance = reported;
+          updateData.payoffBalance = reported;
+          updateData.onTimeBalance = reported;
+        }
         await tx.debt.update({
           where: { id: existingDebt.id },
-          data: {
-            installmentAmount: loan.discountedAmount,
-            externalRef: loan.contractRef,
-            isActive: true,
-          },
+          data: updateData,
         });
         loansUpdated += 1;
       } else {
@@ -3599,7 +3618,7 @@ export async function importPayslip(
             userId,
             name: `Empréstimo consignado (Banco ${loan.bank})`,
             kind: "PAYROLL_LOAN" as any,
-            ...consignadoEstimateValues(loan.discountedAmount),
+            ...consignadoEstimateValues(loan.discountedAmount, loan.outstandingReported),
             installmentAmount: loan.discountedAmount,
             externalRef: loan.contractRef,
             isActive: true,
@@ -4739,11 +4758,7 @@ type SyncPlan = {
 };
 
 function deriveOpeningFromClosing(closingDate: string): string {
-  const date = new Date(`${closingDate}T12:00:00`);
-  const day = date.getDate();
-  date.setMonth(date.getMonth() - 1);
-  date.setDate(day + 1);
-  return date.toISOString().slice(0, 10);
+  return deriveCycleOpeningDate(closingDate) ?? closingDate;
 }
 
 function buildCardStatementPlan(card: NonNullable<DocumentMetadata["creditCard"]>): CardStatementPlan | null {
@@ -5426,12 +5441,12 @@ async function applySyncPlanPrisma(client: any, userId: string, plan: SyncPlan):
   let creditCardStatementId: string | null = null;
   if (plan.cardStatement) {
     const statementData = {
-      openingDate: new Date(`${plan.cardStatement.openingDate}T12:00:00`),
-      closingDate: new Date(`${plan.cardStatement.closingDate}T12:00:00`),
+      openingDate: civilDateToNoonUtc(plan.cardStatement.openingDate),
+      closingDate: civilDateToNoonUtc(plan.cardStatement.closingDate),
       nextClosingDate: plan.cardStatement.nextClosingDate
-        ? new Date(`${plan.cardStatement.nextClosingDate}T12:00:00`)
+        ? civilDateToNoonUtc(plan.cardStatement.nextClosingDate)
         : null,
-      dueDate: new Date(`${plan.cardStatement.dueDate}T12:00:00`),
+      dueDate: civilDateToNoonUtc(plan.cardStatement.dueDate),
       totalInvoiceAmount: plan.cardStatement.totalInvoiceAmount,
       totalPurchasesAmount: plan.cardStatement.totalPurchasesAmount,
       chargesAmount: plan.cardStatement.chargesAmount,
@@ -5456,8 +5471,8 @@ async function applySyncPlanPrisma(client: any, userId: string, plan: SyncPlan):
     });
     creditCardStatementId = statement.id;
 
-    const start = new Date(`${plan.cardStatement.openingDate}T00:00:00`);
-    const end = new Date(`${plan.cardStatement.closingDate}T23:59:59`);
+    const start = new Date(`${plan.cardStatement.openingDate}T00:00:00.000Z`);
+    const end = new Date(`${plan.cardStatement.closingDate}T23:59:59.999Z`);
     await client.transaction.updateMany({
       where: {
         userId,
@@ -6435,7 +6450,7 @@ export async function buildImportDiffPreview(
     if (!sanitized.text) continue;
     const date = /^\d{4}-\d{2}-\d{2}$/.test(row.date) ? row.date : dateOnly(row.date);
     if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) continue;
-    const occurredAt = new Date(`${date}T12:00:00`).toISOString();
+    const occurredAt = civilDateToNoonUtc(date).toISOString();
     const paymentMethod: PaymentMethod | null =
       documentType === "PAYSLIP"
         ? "PAYROLL"
@@ -7066,7 +7081,7 @@ export async function replaceImportedTransaction(
   input: ReplaceImportedTransactionInput,
 ): Promise<ReplaceImportedTransactionResult> {
   const newAmount = roundDiffMoney(input.amount);
-  const nextOccurredAt = new Date(input.occurredAt);
+  const nextOccurredAt = civilDateToNoonUtc(input.occurredAt);
   const normalizedMethod = normalizePaymentMethod(input.paymentMethod);
 
   if (isDemoMode()) {
@@ -7482,7 +7497,6 @@ export async function getDashboardData(
       where: { userId },
       include: { category: true },
       orderBy: { occurredAt: "desc" },
-      take: 2000,
     }),
     client.category.findMany({ where: { userId }, orderBy: { name: "asc" } }),
     client.account.findMany({ where: { userId } }),

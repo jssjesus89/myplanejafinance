@@ -1,4 +1,15 @@
-import { apiError, clientIpHash, guardRequest, json, readJson, requireApiUser } from "@/lib/api";
+import { z } from "zod";
+import {
+  apiError,
+  clientIpHash,
+  guardRequest,
+  json,
+  rateLimitError,
+  readJsonLimited,
+  requireApiUser,
+} from "@/lib/api";
+import { rateLimit } from "@/lib/auth/rate-limit";
+import { formatRetryAfterPtBr } from "@/lib/retry-after";
 import { decryptSensitive, encryptSensitive } from "@/lib/crypto";
 import { generateTotpSecret, totpUri, verifyTotp } from "@/lib/auth/totp";
 import { verifyPassword } from "@/lib/auth/password";
@@ -8,12 +19,15 @@ import {
   findUserById,
   setTwoFactor,
 } from "@/lib/repository";
+import { firstError } from "@/lib/validators";
 
-type Body = {
-  action?: "start" | "enable" | "disable";
-  code?: string;
-  password?: string;
-};
+const twoFactorActionSchema = z
+  .object({
+    action: z.enum(["start", "enable", "disable"]),
+    code: z.string().trim().min(6).max(12).optional(),
+    password: z.string().min(1).max(128).optional(),
+  })
+  .strict();
 
 export async function GET() {
   const auth = await requireApiUser();
@@ -39,13 +53,36 @@ export async function POST(request: Request) {
   const auth = await requireApiUser();
   if (auth.response) return auth.response;
 
-  const body = await readJson<Body>(request);
-  if (!body?.action) return apiError("Ação obrigatória.", 400);
+  const limit = await rateLimit(`two-factor:${auth.user.id}`, 10, 15 * 60 * 1000);
+  if (!limit.success) {
+    return rateLimitError(
+      limit,
+      `Muitas tentativas de segurança. Aguarde ${formatRetryAfterPtBr(limit.retryAfterSeconds)}.`,
+      "RATE_LIMITED",
+    );
+  }
+
+  const bodyResult = await readJsonLimited<Record<string, unknown>>(request);
+  if (!bodyResult.ok) {
+    return apiError(bodyResult.message, bodyResult.status, bodyResult.code);
+  }
+  const parsed = twoFactorActionSchema.safeParse(bodyResult.data);
+  if (!parsed.success) {
+    return apiError(firstError(parsed.error), 422, "VALIDATION_ERROR");
+  }
+  const body = parsed.data;
 
   const user = await findUserById(auth.user.id);
   if (!user) return apiError("Conta não encontrada.", 404);
 
   if (body.action === "start") {
+    if (user.twoFactorEnabled) {
+      return apiError(
+        "Desative o 2FA com sua senha antes de iniciar uma nova configuração.",
+        409,
+        "TWO_FACTOR_ALREADY_ENABLED",
+      );
+    }
     const secret = generateTotpSecret();
     const encrypted = encryptSensitive(secret);
     await setTwoFactor(user.id, false, encrypted);

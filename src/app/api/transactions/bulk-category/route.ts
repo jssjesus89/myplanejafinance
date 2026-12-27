@@ -1,4 +1,14 @@
-import { apiError, clientIpHash, guardRequest, json, readJson, requireApiUser } from "@/lib/api";
+import {
+  apiError,
+  clientIpHash,
+  guardRequest,
+  json,
+  rateLimitError,
+  readJson,
+  requireApiUser,
+} from "@/lib/api";
+import { rateLimit } from "@/lib/auth/rate-limit";
+import { formatRetryAfterPtBr } from "@/lib/retry-after";
 import { normalizeMerchantKey } from "@/lib/categorizer";
 import {
   addAuditLog,
@@ -17,6 +27,15 @@ export async function PATCH(request: Request) {
 
   const auth = await requireApiUser();
   if (auth.response) return auth.response;
+
+  const limit = await rateLimit(`transaction-bulk:${auth.user.id}`, 60, 5 * 60 * 1000);
+  if (!limit.success) {
+    return rateLimitError(
+      limit,
+      `Limite de operações em lote atingido. Aguarde ${formatRetryAfterPtBr(limit.retryAfterSeconds)}.`,
+      "RATE_LIMITED",
+    );
+  }
 
   const body = await readJson(request);
   if (!body) return apiError("Corpo da requisição inválido.", 400);

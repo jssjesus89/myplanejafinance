@@ -30,6 +30,7 @@ import {
   paymentMethodForTransaction,
 } from "@/lib/finance/work-expenses";
 import { useI18n } from "@/lib/i18n/provider";
+import { usePrivacy } from "@/components/privacy/privacy-provider";
 import type { Category, ReimbursementStatus, Transaction } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
@@ -51,7 +52,8 @@ export function CategoryDrilldown({
   periodMonth?: string;
 }) {
   const router = useRouter();
-  const { t, locale, formatDate, categoryName, paymentMethodLabel, formatCurrency } = useI18n();
+  const { t, locale, formatDate, categoryName, paymentMethodLabel } = useI18n();
+  const { formatMoney: formatCurrency } = usePrivacy();
   const [open, setOpen] = React.useState(false);
   const [selected, setSelected] = React.useState<string>(ALL);
   const [memorize, setMemorize] = React.useState(false);

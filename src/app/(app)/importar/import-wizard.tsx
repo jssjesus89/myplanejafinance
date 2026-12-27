@@ -44,6 +44,7 @@ import {
   mergeFindings,
   redactDocumentText,
   sanitizeDescription,
+  sanitizePayslipDescription,
   type RedactionFinding,
 } from "@/lib/sanitizer";
 import { categorize, inferScopeWithReason, normalizeMerchantKey } from "@/lib/categorizer";
@@ -79,6 +80,7 @@ import type {
   StatementManualTableInfo,
 } from "@/lib/import/types";
 import { useI18n } from "@/lib/i18n/provider";
+import { usePrivacy } from "@/components/privacy/privacy-provider";
 import type { MessageKey } from "@/lib/i18n";
 import { AmountValue, MoneyColorLegend } from "@/components/ui/amount-value";
 import {
@@ -219,6 +221,18 @@ function metadataPayload(
     if (options?.parserLayer) safeBank.parserLayer = options.parserLayer;
     (rest as { bank?: Record<string, unknown> }).bank = safeBank;
   }
+  if (rest.payslip?.items?.length) {
+    rest.payslip = {
+      ...rest.payslip,
+      items: rest.payslip.items.map((item) => {
+        const sanitized = sanitizePayslipDescription(item.description);
+        return {
+          ...item,
+          description: sanitized.text || `Rubrica ${item.code}`.slice(0, 80),
+        };
+      }),
+    };
+  }
   return rest;
 }
 
@@ -289,7 +303,8 @@ export function ImportWizard({
 }) {
   const router = useRouter();
   const { mutate: mutateSWR } = useSWRConfig();
-  const { t, formatCurrency, formatPercent, categoryName } = useI18n();
+  const { t, formatPercent, categoryName } = useI18n();
+  const { formatMoney: formatCurrency } = usePrivacy();
   const docTypeLabel = (type: ImportDocumentType) => t(`import.docType.${type}` as MessageKey);
   const docTypeHint = (type: ImportDocumentType) => t(`import.docHint.${type}` as MessageKey);
   // Rótulo 100% neutro: nunca exibe nome/sigla/COMPE/ISPB do banco na UI/DOM.

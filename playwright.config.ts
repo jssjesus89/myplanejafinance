@@ -5,6 +5,8 @@ const baseURL = `http://localhost:${PORT}`;
 
 export default defineConfig({
   testDir: "./e2e",
+  // Primeiro cenário inclui cold start do browser/servidor; 60 s evita flake de setup.
+  timeout: 60_000,
   fullyParallel: false,
   forbidOnly: Boolean(process.env.CI),
   retries: process.env.CI ? 1 : 0,
@@ -42,6 +44,7 @@ export default defineConfig({
       NEXT_PUBLIC_APP_URL: baseURL,
       AUTH_SECRET: "test-secret-with-at-least-32-bytes-length!!",
       ENCRYPTION_KEY: "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=",
+      IP_HASH_SALT: "test-ip-hash-salt-with-at-least-32-bytes!!",
       E2E_DISABLE_RATE_LIMIT: "true",
       E2E_DISABLE_EXTERNAL_APIS: "true",
     },

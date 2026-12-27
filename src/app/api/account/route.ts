@@ -1,4 +1,14 @@
-import { apiError, clientIpHash, guardRequest, json, readJson, requireApiUser } from "@/lib/api";
+import {
+  apiError,
+  clientIpHash,
+  guardRequest,
+  json,
+  rateLimitError,
+  readJson,
+  requireApiUser,
+} from "@/lib/api";
+import { rateLimit } from "@/lib/auth/rate-limit";
+import { formatRetryAfterPtBr } from "@/lib/retry-after";
 import { verifyPassword } from "@/lib/auth/password";
 import { clearSessionCookie } from "@/lib/auth/session";
 import {
@@ -43,6 +53,15 @@ export async function DELETE(request: Request) {
 
   const auth = await requireApiUser();
   if (auth.response) return auth.response;
+
+  const limit = await rateLimit(`account-delete:${auth.user.id}`, 5, 15 * 60 * 1000);
+  if (!limit.success) {
+    return rateLimitError(
+      limit,
+      `Muitas tentativas de exclusão de conta. Aguarde ${formatRetryAfterPtBr(limit.retryAfterSeconds)}.`,
+      "RATE_LIMITED",
+    );
+  }
 
   const body = await readJson(request);
   if (!body) return apiError("Corpo da requisição inválido.", 400);

@@ -70,6 +70,13 @@ function cellToString(
       const iso = serialToIso(value, helpers.parseSerial);
       if (iso) return iso;
     }
+    // Células monetárias do Excel podem carregar ruído de ponto flutuante
+    // (ex.: 10.500000000000002). Normaliza apenas quando o valor já é, de fato,
+    // um valor de 2 casas decimais; valores com mais casas seguem intactos.
+    const rounded = Math.round(value * 100) / 100;
+    if (Number.isFinite(rounded) && Math.abs(value - rounded) < 1e-8) {
+      return String(rounded);
+    }
     return String(value);
   }
   if (typeof value === "boolean") return value ? "VERDADEIRO" : "FALSO";

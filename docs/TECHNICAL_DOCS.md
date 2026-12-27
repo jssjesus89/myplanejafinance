@@ -1,6 +1,22 @@
 # Documentação Técnica — Consultor Financeiro
 
-> **Versão:** 1.10 · **Atualizado em:** 22/12/2026 · **Escopo desta revisão (v1.10):** detecção ativa,
+> **Versão:** 1.11 · **Atualizado em:** 27/12/2026 · **Escopo desta revisão (v1.11):** correção P0 de
+> integridade contábil (extrato CAIXA `5,38 D` importado como `R$ 538,00`), com parsing monetário
+> centralizado em `src/lib/money.ts` (centavos via `BigInt`, rejeição de espaços internos e formatos
+> malformados), conferência de saldo corrente linha a linha no adaptador CAIXA (reparo somente quando
+> os dígitos coincidem com a movimentação implícita; `balanceVerified=false` + warnings caso contrário),
+> recuperação de `SALDO ANTERIOR` multilinha, rejeição de datas civis inexistentes, normalização de
+> datas civis ao meio-dia UTC, clamp de `addMonths`/ciclo de fatura, extração de valores sem confundir
+> saldo/ano com valor, e correção dos achados CRÍTICO/ALTO da auditoria numérica (Excel `25.5`, fuso,
+> estornos de fatura, vazamentos do parecer, `daysLessInDebt`, fator mensal de vazamentos, consignado
+> `outstandingReported`, leitura completa do dashboard Prisma). Inclui endurecimento AppSec/LGPD:
+> 2FA `start` não rebaixa 2FA ativo, rate limit em reautenticação/exclusão/2FA/lotes/cofre, exigência
+> de `IP_HASH_SALT` aleatório e rejeição de placeholders em produção, `hashIp` sem fallback fixo em
+> produção, bypass de rate limit restrito ao E2E allowlisted, `AuditLog` sem valores individuais,
+> sanitização de rubricas de holerite/CNPJ alfanumérico/linhas do smart-parse e cobertura integral
+> do Modo Discreto nos painéis financeiros. Mantém a revisão v1.10 descrita a seguir.
+>
+> **Revisão v1.10 (preservada):** detecção ativa,
 > revisão e eliminação segura de **duplicidades de lançamentos** por data + valor + instituição
 > (`accountId` anonimizado): motor puro em centavos inteiros e data civil UTC
 > (`src/lib/transactions/duplicates.ts`), modelo `DuplicateDismissal` (migração idempotente
@@ -556,7 +572,13 @@ zerado via `resetRateLimit` (`DEL` no Redis / remoção do bucket em memória). 
 - Segredo de 20 bytes em base32.
 - URI `otpauth://totp/...` compatível com aplicativos padrão.
 - Segredo armazenado cifrado com AES-256-GCM.
-- Ativação exige código válido; desativação exige senha.
+- Ativação exige código válido; desativação exige senha. `POST /api/auth/2fa` usa `Zod.strict()`,
+  `readJsonLimited` e rate limit 10/15 min por usuário; `action: "start"` é recusado com
+  `409 TWO_FACTOR_ALREADY_ENABLED` quando o 2FA já está ativo, sem alterar segredo/estado.
+- Reautenticações por senha têm rate limit fail-closed por usuário: `POST /api/auth/change-password`
+  (5/15 min), `DELETE /api/account` (5/15 min) e `PATCH /api/refunds` (60/5 min), além de
+  `PATCH /api/transactions/bulk-scope|bulk-category` (60/5 min) e `DELETE /api/transactions/[id]`
+  (240/5 min, payload de corpo limitado a 16 KB).
 - O código TOTP também pode redefinir a senha em `/recuperar-senha`, com anti-replay por
   `totpLastUsedCounter`.
 - Os **10 códigos de recuperação** são gerados no cadastro e são independentes do 2FA: ativar ou
@@ -651,11 +673,19 @@ ambiente:
 
 - Em `VERCEL_ENV === "production"` lança erro para: `DEMO_MODE=true`,
   `ALLOW_LOCAL_DEMO_MODE=true`, `E2E_DISABLE_RATE_LIMIT=true`, ausência de
-  `AUTH_SECRET`/`ENCRYPTION_KEY`/`DATABASE_URL`/`UPSTASH_REDIS_REST_URL`/`UPSTASH_REDIS_REST_TOKEN`,
-  URL pública (`APP_URL`/`NEXT_PUBLIC_APP_URL`) ausente, inválida ou não-HTTPS.
+  `AUTH_SECRET`/`ENCRYPTION_KEY`/`DATABASE_URL`/`IP_HASH_SALT`/`ACCOUNT_HASH_PEPPER`/
+  `UPSTASH_REDIS_REST_URL`/`UPSTASH_REDIS_REST_TOKEN`, URL pública
+  (`APP_URL`/`NEXT_PUBLIC_APP_URL`) ausente, inválida ou não-HTTPS.
+- `NODE_ENV === "production"` (inclusive deploy próprio sem Vercel) exige `AUTH_SECRET` e
+  `IP_HASH_SALT` aleatórios (`>= 32` bytes e diversidade mínima de caracteres), `ENCRYPTION_KEY`
+  em base64 de exatamente 32 bytes e rejeita placeholders conhecidos do `.env.example`
+  (`troque-por...`, `example`, `placeholder`, `dev-only`, etc.). `hashIp()` também falha fechado
+  em produção se `IP_HASH_SALT` estiver ausente; o fallback `dev-ip-salt` só existe em dev/test.
 - Em `NODE_ENV === "production"` local (build/E2E na porta 3100) exige
   `ALLOW_LOCAL_DEMO_MODE=true` para `DEMO_MODE=true` — allowlist **nunca** aceita com
-  `VERCEL_ENV=production`.
+  `VERCEL_ENV=production`. O bypass `E2E_DISABLE_RATE_LIMIT=true` só é aceito nesse E2E local
+  allowlisted; em produção própria (`NODE_ENV=production` sem allowlist) é rejeitado no boot e
+  ignorado pelo rate limiter.
 - Em `development`/`test` o modo demo continua permitido.
 
 ### Rate limit distribuído e Turnstile
@@ -752,8 +782,10 @@ senha, token ou IP bruto.
   `confirmReversePocket=true` (query string e/ou body JSON validado por `deleteTransactionSchema`
   `.strict()`): sem confirmação → `409 CONFIRM_REVERSE_POCKET_REQUIRED` sem excluir nem tocar no
   cofre; com confirmação, `deleteMany` condicional e estorno somente se `deleted.count === 1`.
-  `AuditLog` `transaction.delete` recebe `{ id, reversedPocketAmount }` (sem descrição/PII) e
-  `revalidateFinancialPaths()` é chamado.
+  `AuditLog` `transaction.delete` recebe `{ id, pocketReversed: boolean }` (sem descrição, PII ou
+  valor individual) e `revalidateFinancialPaths()` é chamado. O mesmo vale para `transaction.update`
+  (`pocketReversed`/`pocketCredited` booleanos), `transaction.bulk_scope` (`reversedCount`, sem
+  `reversedTotal`) e `refund_pocket.adjust` (`direction`/`changed`, sem `delta`).
 - UI de `/transacoes` usa modal acessível (`delete-tx-dialog`, `delete-tx-reverse-warning`,
   `delete-tx-cancel`, `delete-tx-confirm`) com aviso e confirmação explícita; os painéis de trabalho e
   reembolsos sincronizam o saldo retornado pelo `PATCH`, sem segundo ajuste via `/api/refunds`.
@@ -790,7 +822,10 @@ neutralização anti-fórmula, sem nome de banco/COMPE/ISPB/fingerprint.
 - **Modo Discreto (anti-shoulder surfing):** `<AmountValue />`, `PrivateMoney`, `PrivacyTemplate`,
   `PrivacyDeltaText`, tooltips (`ChartTooltip`), eixos, tabelas e resumos `aria-label` passam a exibir
   `R$ ••••,••`/`•••` (ou o texto localizado equivalente), sem valor monetário no DOM, `aria-label`,
-  `title` ou tooltip. O `PrivacyPreferencesProvider` limpa resíduos de medição do Recharts
+  `title` ou tooltip. Todos os painéis financeiros (dashboard, cartão, importação/pré-visualização de
+  holerite, reembolsos, parecer, evolução, investimentos, câmbio, simulador, transações e relatório
+  imprimível de despesas de trabalho) usam `usePrivacy().formatMoney`/`formatCompactMoney` (ou
+  `<AmountValue />`); o `PrivacyPreferencesProvider` limpa resíduos de medição do Recharts
   (`#recharts_measurement_span`) que poderiam reter um rótulo em R$ após a ativação.
 - **Auto-proteção:** opção em `/configuracoes` (`privacy-autoblur-toggle`) ativa o Modo Discreto em
   `document.visibilitychange` (`hidden`), `window.blur` e inatividade > 3 minutos.
@@ -871,7 +906,9 @@ neutralização anti-fórmula, sem nome de banco/COMPE/ISPB/fingerprint.
 
 ### Auditoria
 
-Eventos registrados em `AuditLog` (metadados não sensíveis; IP sempre em hash SHA-256 com sal):
+Eventos registrados em `AuditLog` (metadados não sensíveis; nunca descrições, nomes, PII, bancos ou
+valores individuais — apenas flags, contadores, enums e identificadores opacos; IP sempre em hash
+HMAC-SHA256 com `IP_HASH_SALT`):
 
 - Autenticação: `auth.register`, `auth.login_success`, `auth.login_password_expired`,
   `auth.login_failed`, `auth.logout_all`, `auth.password_changed`, `auth.password_reset`,
@@ -884,7 +921,9 @@ Eventos registrados em `AuditLog` (metadados não sensíveis; IP sempre em hash 
   `anonymizedIndex` — sem valores financeiros/descrições)
 - Financeiro: `transaction.create`, `transaction.update`, `transaction.delete`,
   `transaction.bulk_category`, `transaction.bulk_scope`, `import.confirmed`,
-  `refund_pocket.adjust`
+  `refund_pocket.adjust` (todos com flags/contadores; `transaction.update` e `transaction.delete`
+  usam `pocketReversed`/`pocketCredited` booleanos, `transaction.bulk_scope` usa `reversedCount` e
+  `refund_pocket.adjust` usa `direction`/`changed`, sem valores monetários)
 - Regras e categorias: `merchant_rule.create`, `merchant_rule.update`, `merchant_rule.delete`,
   `category.create`, `category.update`, `category.delete`, `account.locale_update`
 
@@ -1969,6 +2008,37 @@ Ignoradas/Modo Discreto e en-US + mobile 390 px.
   `transaction.create`, `transaction.update`, `transaction.bulk_category`, `transaction.bulk_scope`) com
   metadados não sensíveis (sem descrição, estabelecimento ou PII) e chamam `revalidateFinancialPaths()`.
 
+### Correção P0 de integridade monetária e endurecimento (v1.11)
+
+- **Causa raiz comprovada:** o parser antigo removia espaços internos antes de interpretar o valor;
+  `5 38 D` (vírgula decimal perdida) virava `538 D` → `R$ 538,00` em vez de `R$ 5,38`. O adaptador
+  CAIXA não tinha conferência de saldo corrente linha a linha e o checksum global era apenas aviso.
+- **Fonte única:** `src/lib/money.ts` (`tryParseMoney`, `parseAmount`, `parseSignedAmount`,
+  `parseMoneyDirection`) interpreta em centavos inteiros via `BigInt`, aceita formatos BRL/OFX/Excel
+  (`1.234,56`, `25.5`, `500,00C`), rejeita espaços internos, separadores malformados e overflow;
+  `parseAmount` de `finance.ts`/`utils.safeNumber` e o scanner de `parse.ts` delegam para ele.
+- **CAIXA linha a linha:** `caixa-bank-statement.ts` usa o parser central, recupera OCR explícito
+  (`5, 38 D`, `538 D`/`5 38 D`) apenas quando a cadeia `saldo anterior + crédito − débito = saldo
+  impresso` confirma os dígitos como centavos, e marca `balanceVerified=false` + warning quando a
+  divergência não é reparável. `SALDO ANTERIOR` multilinha (`SALDO ANTERIOR`/`#PESSOAL`/`R$ 87,51 C`)
+  é lido; layout 7 colunas usa centro `width/2` e o cabeçalho `Lançamentos` não rouba a coluna
+  `Histórico`.
+- **Datas e extração:** `parseDate`/`parseDateWithReference` rejeitam datas inexistentes
+  (`31/02`, `2026-13-01`); datas civis são normalizadas para meio-dia UTC; `isFutureTransaction`,
+  períodos e snapshots comparam dias em `America/Sao_Paulo`; `addMonths` e ciclo de fatura fazem clamp
+  de fim de mês; linhas de PDF priorizam o primeiro token monetário forte (valor) e ignoram datas/anos
+  em rótulos; sufixo C/D colado é centralizado no parser.
+- **Auditoria numérica:** Excel numérico `25.5` aceito; estornos de fatura abatem a compra
+  correspondente (linha e totais); Parecer separa saldo positivo/cheque especial por conta e não
+  duplica assinaturas sincronizadas; `daysLessInDebt` usa queima diária sem `/30` duplicado;
+  vazamentos normalizam períodos > 30 dias; consignado usa `outstandingReported` e preserva saldo
+  quando `0,00`; dashboard Prisma lê todas as transações (sem corte em 2.000).
+- **AppSec/LGPD:** ver seções 5, 6, 7, 12 e 14; destaques: `IP_HASH_SALT` obrigatório, placeholders
+  rejeitados, 2FA `start` recusa conta já ativa, rate limits em reautenticação/exclusão/2FA/lotes/cofre,
+  `AuditLog` sem valores individuais, sanitização de rubricas/CNPJ alfanumérico/smart-parse e Modo
+  Discreto nos painéis financeiros. Migração de dados de produção (registro corrompido) permanece
+  condicionada a dry-run e aprovação explícita do responsável.
+
 ## 9. APIs
 
 | Método | Rota | Descrição |
@@ -1987,7 +2057,7 @@ Ignoradas/Modo Discreto e en-US + mobile 390 px.
 | POST | `/api/account/reset-financial` | Zera os dados financeiros do usuário (senha + `ZERAR`/`RESET`) preservando conta, categorias e segurança; rate limit 5/h com `Retry-After`. |
 | GET/POST | `/api/transactions` | Lista e cria lançamentos (`accountId?` validado por `userId`/`isActive`, `scope?`, `isReimbursable?`, `memorizeScopeRule?`, `confirmReversePocket?`, `allowDuplicate?`, `dismissDuplicatePairs?`; Zod `.strict()`). Antes de gravar executa a checagem de duplicidade por data + valor + tipo + instituição (`accountId`): mesma conta/sem conta (legado `MEDIUM`) retorna `409 DUPLICATE_DETECTED` com `{ matches, confidence }` sanitizados/anonimizados sem `allowDuplicate: true`; com `allowDuplicate: true` grava, audita `transaction.duplicate_override` (`duplicateOverride: true`) e, se `dismissDuplicatePairs: true`, cria `DuplicateDismissal` entre o novo lançamento e cada match (`transaction.duplicate_dismissed`). Contas diferentes preenchidas não bloqueiam. |
 | PATCH | `/api/transactions/[id]` | Atualiza qualquer lançamento do usuário (manual ou importado; Zod `.strict()`): aceita `type` (`INCOME`/`EXPENSE`/`REFUND`/`TRANSFER`) com isolamento `Category.kind` (fallback automático `outras-receitas`/`outros`; categoria explícita incompatível → `422 CATEGORY_KIND_MISMATCH`), `scope?`, `isReimbursable?`, `categoryId`, `accountId?`, `memorizeRule?`, `memorizeScopeRule?`, `confirmUnlink?`, `confirmReversePocket?`, `allowDuplicate?` e `dismissDuplicatePairs?`. Ao alterar `occurredAt`/`amount`/`accountId`/`type` reavalia duplicidades ignorando o próprio `id` e pares dispensados (`409 DUPLICATE_DETECTED` sem `allowDuplicate: true`; confirmação grava `transaction.duplicate_override` e dispensa opcional). Mudar o tipo de lançamento vinculado (`transferGroupId`/`statementId`/`payslipId`/nota salarial) sem `confirmUnlink: true` → `409 CONFIRM_UNLINK_REQUIRED` com `unlinkContext`; com confirmação, desvincula atomicamente (inclusive a ponta oposta do par `transferGroupId`, restaurada com o tipo oposto coerente) e grava `manualTypeOverride: true`. Crédito/estorno do `RefundPocket` é atômico (lock + update condicional `count === 1`); `EXPENSE` `PROFESSIONAL` `RECEIVED` → outro tipo/escopo exige `confirmReversePocket: true` (`409 CONFIRM_REVERSE_POCKET_REQUIRED`, `GREATEST(0, balance - amount)`). Recalcula `MonthlySnapshot`, revalida paths e audita `transaction.update` só com flags/contadores. Retorna `transaction`, `appliedCategory`, `appliedCategoryId`, `categoryAutoMapped`, `typeChanged`, `manualTypeOverride`, `unlinkedKinds`, `unlinkedOppositeTransactionId`, `pocketReversed`, `pocketCredited`, `pocketBalance`. |
-| DELETE | `/api/transactions/[id]` | Exclui lançamento. Para `EXPENSE` `PROFESSIONAL` `RECEIVED` exige `confirmReversePocket=true` (query string e/ou body JSON `{ confirmReversePocket: boolean }` validado por Zod `.strict()`): sem confirmação → `409 CONFIRM_REVERSE_POCKET_REQUIRED`; com confirmação estorna `max(0, saldo - valor)` atomicamente, audita `transaction.delete` (`id`, `reversedPocketAmount`) e chama `revalidateFinancialPaths()`. |
+| DELETE | `/api/transactions/[id]` | Exclui lançamento. Para `EXPENSE` `PROFESSIONAL` `RECEIVED` exige `confirmReversePocket=true` (query string e/ou body JSON `{ confirmReversePocket: boolean }` validado por Zod `.strict()`): sem confirmação → `409 CONFIRM_REVERSE_POCKET_REQUIRED`; com confirmação estorna `max(0, saldo - valor)` atomicamente, audita `transaction.delete` (`id`, `pocketReversed: boolean` — sem valor individual), retorna `reversedPocketAmount`/`pocketBalance` na resposta HTTP e chama `revalidateFinancialPaths()`. |
 | PATCH | `/api/transactions/bulk-category` | Reclassifica vários lançamentos de uma vez (`transactionIds` min 1 / **max 500**, `categoryId`, `memorizeRules?`) com escopo por `userId`. |
 | PATCH | `/api/transactions/bulk-scope` | Atualiza escopo Pessoal/Profissional em lote (`transactionIds` min 1 / **max 500**, `scope`, `memorizeRules?`, `confirmReversePocket?`; Zod `.strict()`), ignora `TRANSFER`, valida todos os IDs por `userId` sem atualização parcial, estorna o cofre atomicamente apenas para transições efetivas (`RECEIVED → NONE`, sem double reversal), grava regras distintas e audita `transaction.bulk_scope`. |
 | POST | `/api/transactions/reconcile` | Saneamento retroativo idempotente e explícito (`reconcileExistingUserDuplicates` + `reconcileCrossAccountTransfers` com `{ respectManualOverride: false }`) com rate limit 10/15 min por usuário (`429 RATE_LIMITED` + `Retry-After`); converte pagamentos de fatura e PIX/TED_DOC únicos entre contas próprias **distintas** em `TRANSFER` (mesmo com `manualTypeOverride`, limpando o override), reconstrói snapshots e audita `transaction.reconcile` com `crossAccountPairs`. |
@@ -2341,9 +2411,10 @@ Chamadas usam `fetch` com `cache: "no-store"` e timeout. O campo `source` indica
 
 ```env
 DATABASE_URL=postgresql://...            # obrigatória em produção
-AUTH_SECRET=...                          # >= 32 bytes, obrigatória em produção
-ENCRYPTION_KEY=...                       # base64 de 32 bytes, obrigatória em produção
-ACCOUNT_HASH_PEPPER=...                  # >= 32 bytes, OBRIGATÓRIA em produção (HMAC das contas)
+AUTH_SECRET=...                          # >= 32 bytes aleatórios, obrigatória em produção (sem placeholder)
+ENCRYPTION_KEY=...                       # base64 de exatamente 32 bytes, obrigatória em produção
+ACCOUNT_HASH_PEPPER=...                  # >= 32 bytes aleatórios, OBRIGATÓRIA em produção (HMAC das contas)
+IP_HASH_SALT=...                         # >= 32 bytes aleatórios, OBRIGATÓRIA em produção (HMAC de IP)
 APP_URL=https://myplanejafinance.vercel.app          # unificada com NEXT_PUBLIC_APP_URL
 NEXT_PUBLIC_APP_URL=https://myplanejafinance.vercel.app  # HTTPS válida obrigatória em produção
 UPSTASH_REDIS_REST_URL=                  # OBRIGATÓRIA em produção (rate limit fail-closed)
@@ -2355,16 +2426,19 @@ DEMO_MODE=false                          # proibido true em VERCEL_ENV=productio
 ALLOW_LOCAL_DEMO_MODE=                   # apenas E2E local; proibido em produção
 E2E_DISABLE_RATE_LIMIT=                  # apenas E2E local; proibido em produção
 GEMINI_API_KEY=                          # opcional: classificação por Gemini 2.5 Flash
-IP_HASH_SALT=                            # sal do hash de IP na auditoria
 RESEND_API_KEY=                          # opcional/legado (sem uso no fluxo atual)
 EMAIL_FROM=                              # opcional/legado
 ```
 
 `assertProductionSecrets()` (fail-closed) impede o boot quando `VERCEL_ENV=production` sem
-`AUTH_SECRET`, `ENCRYPTION_KEY`, `DATABASE_URL`, `ACCOUNT_HASH_PEPPER` (>= 32 bytes),
+`AUTH_SECRET`, `ENCRYPTION_KEY` (base64 de 32 bytes), `DATABASE_URL`, `ACCOUNT_HASH_PEPPER`,
+`IP_HASH_SALT` (ambos >= 32 bytes aleatórios e sem placeholders conhecidos),
 `UPSTASH_REDIS_REST_URL`/`UPSTASH_REDIS_REST_TOKEN` ou URL pública HTTPS válida
 (`APP_URL`/`NEXT_PUBLIC_APP_URL`), e também rejeita `DEMO_MODE=true`, `ALLOW_LOCAL_DEMO_MODE=true` e
-`E2E_DISABLE_RATE_LIMIT=true` nesse ambiente. Sem `ACCOUNT_HASH_PEPPER` (ou com menos de 32 bytes) em
+`E2E_DISABLE_RATE_LIMIT=true` nesse ambiente. Em qualquer `NODE_ENV=production` (inclusive deploy
+próprio sem Vercel), `AUTH_SECRET`/`ENCRYPTION_KEY`/`IP_HASH_SALT` são validados e
+`E2E_DISABLE_RATE_LIMIT=true` só é aceito no E2E local com `ALLOW_LOCAL_DEMO_MODE=true`. Sem
+`ACCOUNT_HASH_PEPPER` (ou com menos de 32 bytes) em
 ambiente de produção, qualquer cálculo de HMAC de conta falha fechado com
 `AccountPepperUnavailableError` e as rotas de importação/resolução retornam
 `503 ACCOUNT_PEPPER_UNAVAILABLE` — nunca é gerado hash fraco com SHA-256 simples de `bankCode`. Em
@@ -2481,7 +2555,7 @@ na porta 3100 com `DEMO_MODE=true` e `ALLOW_LOCAL_DEMO_MODE=true`, allowlist que
 - `npm run ocr:vendor` — copia/baixa e verifica SHA-256 dos assets OCR em `public/ocr/`.
 - `npm run docs:generate` — regenera `docs/REFERENCE.md` e o Apêndice A de `docs/TECHNICAL_DOCS.md`.
 - `npm run docs:pdf` — regenera `docs/Documentacao-Tecnica.pdf` e `docs/Manual-do-Usuario.pdf`
-  (Playwright `page.pdf()`, versão 1.10).
+  (Playwright `page.pdf()`, versão 1.11).
 - `npm run import:clean-metadata` — limpeza idempotente de `ImportBatch.metadata.bank` legado
   (remove `bankCode`/`profileId`/`adapterId`, preservando `balanceVerified`/`openingBalance`).
 
@@ -2491,7 +2565,18 @@ na porta 3100 com `DEMO_MODE=true` e `ALLOW_LOCAL_DEMO_MODE=true`, allowlist que
 npm test
 ```
 
-A suíte cobre **457 casos em 44 arquivos** em `tests/`, incluindo os **10 casos de
+A suíte cobre **484 casos em 48 arquivos** em `tests/`, incluindo os novos **4 casos de
+`money.test.ts`** (fonte única monetária em centavos, rejeição de espaços internos, formatos BRL/OFX/Excel
+com ponto decimal de 1–2 casas), **4 casos de `caixa-incident.test.ts`** (fixture CAIXA sintética:
+`5,38 D` literal e recuperação de `538 D`/`5 38 D`/`5, 38 D` pela cadeia de saldos, divergência não
+reparável com `balanceVerified=false` e tabela/CSV), **13 casos de `audit-regressions.test.ts`**
+(Excel `25.5`, datas inexistentes, extração valor × saldo/ano, `parseRate` decimal, data manual
+`YYYY-MM-DD`, `addMonths`/ciclo de fatura, futuro no dia corrente, Parecer sem duplicar assinaturas,
+`daysLessInDebt`, fator mensal 90 dias, consignado `outstandingReported`, estornos de fatura, C/D
+colado e ausência de corte de 2.000 no dashboard Prisma), **5 casos de `security-hardening.test.ts`**
+(segredos/placeholders/IP_HASH_SALT, bypass E2E, sanitização de CNPJ alfanumérico/rubricas de
+holerite, smart-parse sanitizado antes da IA) e os **18 casos de `security-api.test.ts`** (inclui
+2FA `start` sem rebaixar 2FA ativo e rate limit), além dos **10 casos de
 `duplicates-engine.test.ts`** (motor puro de duplicidades em centavos/data civil UTC, níveis
 `HIGH`/`MEDIUM`/`LOW_SANITIZED_COLLISION`, contas diferentes sem bloqueio × revisão cross-account,
 legado sem conta, placeholders sanitizados, cartão/parcelas/faturas/holerite, recomendação
@@ -2537,7 +2622,7 @@ ruídos reais de OCR e renderização em alta resolução, catálogo de
 17 perfis + COMPE/ISPB/BANKID, Banco do Brasil/Santander/Inter/Nubank/Bradesco/Next/C6/Sicredi/Sicoob
 e demais bancos sintéticos, fallback genérico, baixa confiança acionável e mapeamento manual com
 inversão de sinal) e a regressão do incidente de login
-(`security-core.test.ts` (29) e `security-api.test.ts` (17)): 1 falha não bloqueia / bloqueia no limite /
+(`security-core.test.ts` (29) e `security-api.test.ts` (18)): 1 falha não bloqueia / bloqueia no limite /
 não estende durante o bloqueio / desbloqueia ao expirar e zera o contador; falha isolada antiga não
 soma após a janela; `Retry-After`/`retryAfterSeconds`/texto coerentes em 45 s, 15 min e 60 min;
 falha do Upstash retorna `503 SERVICE_UNAVAILABLE` (nunca `429`) com logs `auth.*` sem PII; `EVAL`
@@ -2557,7 +2642,7 @@ endpoints `/api/insights/charts` (401, anti-IDOR, `Zod.strict`, headers privados
 rate limit 60/min com `Retry-After`) e `/api/insights/export-audit` (CSRF `CSRF_BLOCKED`/
 `CSRF_REJECTED`, `AuditLog` `privacy.report_exported` sem PII), além de paridade i18n e SSR do
 `<AmountValue />`/`PrivacyShieldBar` em Modo Discreto — e os `security-core.test.ts`
-(29), `session-cookie.test.ts` (3), `security-api.test.ts` (17) e `refund-pocket-atomic.test.ts` (5) —
+(29), `session-cookie.test.ts` (3), `security-api.test.ts` (18) e `refund-pocket-atomic.test.ts` (5) —
 `DEMO_MODE` fail-closed, `__Host-cf_session`/fallback/limpeza, `Sec-Fetch-Site`/`CSRF_REJECTED` +
 auditoria, `getAllowedOrigins`, CSV Formula Injection (`CWE-1236`), limites de payload (`bulk-category`
 > 500 IDs, import > 2 MB/5000 linhas, smart-parse > 32 KB), anti-ReDoS (< 200 ms em 50 KB,
@@ -2629,10 +2714,12 @@ npm run test:e2e
 
 A suíte sobe o app em modo demo na porta `3100` (`DEMO_MODE=true`, `ALLOW_LOCAL_DEMO_MODE=true`,
 `E2E_DISABLE_RATE_LIMIT=true`, `NEXT_PUBLIC_APP_URL=http://localhost:3100`). Em CI, o workflow instala o
-Chromium e publica o relatório em caso de falha. São **78 cenários E2E em 17 arquivos** (42 existentes + 9 de
-`e2e/security-hardening.spec.ts` + 6 de `e2e/insights-studio.spec.ts` + 5 de `e2e/pwa.spec.ts` + 4 de
-`e2e/import-multibank.spec.ts` + 1 de `e2e/multi-account.spec.ts` + 2 de `e2e/import-diff.spec.ts` + 2 de
-`e2e/transaction-type.spec.ts` + 4 de `e2e/duplicates.spec.ts`). Os 4 cenários de `e2e/duplicates.spec.ts`
+Chromium e publica o relatório em caso de falha. São **79 cenários E2E em 19 arquivos**, incluindo o cenário de `e2e/caixa-parsing.spec.ts` (CSV
+sintético CAIXA com `538 D` corrigido para `R$ 5,38`, saldo reconciliado e DOM sem PII), 9 de
+`e2e/security-hardening.spec.ts`, 6 de `e2e/insights-studio.spec.ts`, 5 de `e2e/pwa.spec.ts`, 4 de
+`e2e/import-multibank.spec.ts`, 1 de `e2e/multi-account.spec.ts`, 2 de `e2e/import-diff.spec.ts`, 2 de
+`e2e/transaction-type.spec.ts`, 4 de `e2e/duplicates.spec.ts` e os demais cenários de autenticação,
+categorias, histórico, holerite, escopo, idioma e reset. Os 4 cenários de `e2e/duplicates.spec.ts`
 cobrem o alerta pré-lançamento manual (`Não lançar` mantém 1 registro × `Lançar mesmo assim` cria o 2º),
 o modal **Detalhamento de gastos por categoria** com coluna **Conta** anonimizada, destaque âmbar e
 exclusão no Drawer **Revisar duplicidades** com atualização imediata de totais/pílulas/linhas, o banner
@@ -3106,7 +3193,7 @@ Próximos passos planejados:
 
 <!-- BEGIN GENERATED -->
 
-<!-- Gerado automaticamente por scripts/generate-docs.ts em 2026-12-22. -->
+<!-- Gerado automaticamente por scripts/generate-docs.ts em 2026-12-27. -->
 
 ### Categorias padrão
 
@@ -3168,8 +3255,10 @@ Próximos passos planejados:
 | Cookie de sessão | `__Host-cf_session` (HttpOnly, Secure, SameSite=Strict, Path=/, sem Domain) em produção; fallback `cf_session` local |
 | CSRF | Origin obrigatório + `Sec-Fetch-Site` (`same-origin`/`none`); `APP_URL`/`NEXT_PUBLIC_APP_URL` unificados |
 | Limites de payload | Importação: 2 MB / 5.000 linhas; smart-parse: 32 KB / 500 linhas; bulk: 500 IDs |
-| Sanitização client-side | Teto de 500.000 caracteres; CPF/CNPJ mascarados, conta CAIXA/multibanco e titular truncado; anti-ReDoS (< 200 ms em 50 KB); CSV de reembolso imune a Formula Injection (CWE-1236) |
-| Extratos bancários (multi-banco) | Arquitetura em 4 camadas: adaptadores dedicados (Itaú Uniclass e CAIXA "Extrato por período"), catálogo declarativo de 17 perfis (COMPE/ISPB), fallback heurístico universal e smart-parse sanitizado + mapeamento manual; checksum local `Saldo Inicial + Entradas − Saídas ≈ Saldo Final` (tolerância R$ 0,02, warning não bloqueante); arquivo bruto nunca sai do navegador |
+| Sanitização client-side | Teto de 500.000 caracteres; CPF/CNPJ (inclusive CNPJ alfanumérico `12.ABC.345/01DE-35`) mascarados, conta CAIXA/multibanco e titular truncado; rubricas de holerite e linhas do smart-parse sanitizadas antes do envio/persistência; anti-ReDoS (< 200 ms em 50 KB); CSV de reembolso imune a Formula Injection (CWE-1236) |
+| Extratos bancários (multi-banco) | Arquitetura em 4 camadas: adaptadores dedicados (Itaú Uniclass e CAIXA "Extrato por período"), catálogo declarativo de 17 perfis (COMPE/ISPB), fallback heurístico universal e smart-parse sanitizado + mapeamento manual; parsing monetário central em `src/lib/money.ts` (BigInt/centavos, rejeita espaços internos e formatos malformados); CAIXA confere saldo corrente linha a linha e só repara valor sem vírgula quando os dígitos coincidem com a movimentação implícita (`538 D` + saldos → `5,38 D`), marcando `balanceVerified=false` + warnings quando não há reparo seguro; checksum global `Saldo Inicial + Entradas − Saídas ≈ Saldo Final` (tolerância R$ 0,02); arquivo bruto nunca sai do navegador |
+| Parsing monetário e datas civis | Fonte única `src/lib/money.ts` (wrappers `parseAmount`/`parseSignedAmount`/`parseRate`); aceita BRL (`1.234,56`), OFX/Excel com ponto decimal de 1–2 casas (`25.5` → 25,50), sufixos C/D colados; rejeita `5 38 D`, separadores malformados e datas inexistentes (`31/02`); datas civis persistidas ao meio-dia UTC (`T12:00:00.000Z`), comparações de futuro/período por dia em `America/Sao_Paulo` e `addMonths` com clamp de fim de mês |
+| Segredos, reautenticação e auditoria | `assertProductionSecrets` exige `AUTH_SECRET`/`ENCRYPTION_KEY` (base64 32 bytes)/`ACCOUNT_HASH_PEPPER`/`IP_HASH_SALT` (>= 32 bytes) sem placeholders conhecidos; `hashIp` sem fallback fixo em produção; 2FA `start` recusa conta já ativa (`409 TWO_FACTOR_ALREADY_ENABLED`); `change-password`, exclusão de conta, 2FA, cofre e lotes têm rate limit Upstash fail-closed; bypass E2E restrito a `ALLOW_LOCAL_DEMO_MODE=true` fora da Vercel; `AuditLog` grava apenas flags/contadores (nunca valores individuais, descrições ou PII) |
 | Multi-conta anonimizada | `Account` 1:N por usuário com `displayAlias` neutro (`Conta 01`, `Conta 02`...), `sortOrder`, `isActive`, `openingBalance`, `lastStatementDate`, `lastBalanceVerified`, `accountFingerprintHash` e `fingerprintKeyVersion`; `Transaction.accountId`/`transferGroupId` e `ImportBatch.accountId`; nenhum nome/COMPE/ISPB/logotipo/cor de instituição é persistido, exibido ou exportado |
 | Pseudonimização de conta (HMAC) | `HMAC-SHA256(ACCOUNT_HASH_PEPPER, userId + ':' + normalizedKey)` com pepper secreto de servidor `ACCOUNT_HASH_PEPPER` >= 32 bytes obrigatório em produção (fail-closed; nunca SHA-256 simples de código de banco); token efêmero de correspondência (perfil + 4 últimos dígitos) usado só em memória no servidor e nunca persistido/logado |
 | Persistência de extrato por conta | `balance`, `openingBalance`, `lastStatementDate` e `lastBalanceVerified` atualizados somente na conta alvo; importação retroativa (data de corte mais antiga) não sobrescreve saldo/data atuais; `Account.overdraftLimit` só é sobrescrito quando o extrato informa limite explícito positivo (ausente preserva o valor existente) |
@@ -3182,7 +3271,7 @@ Próximos passos planejados:
 | Substituição assistida de lançamentos | `POST /api/import` retrocompatível com `contentHash`, `resolutions` (`KEEP_EXISTING` padrão, `REPLACE` ou `CREATE_NEW`), `expectedUpdatedAt` (optimistic locking → `409 IMPORT_CONFLICT`), `overwriteManualFields` e `confirmReversePocket` em Zod `.strict()`; `REPLACE` atômico (`SELECT ... FOR UPDATE`) preserva categoria/`MerchantRule`/escopo/status de reembolso/conciliação, exige confirmação e ajuste atômico `GREATEST(0, balance - delta)` do `RefundPocket` em despesa `PROFESSIONAL RECEIVED` (`409 CONFIRM_REVERSE_POCKET_REQUIRED`) e bloqueia provisório sobre definitivo (`409 PROVISIONAL_BLOCKED`); `replaceDocumentMetadata` controla o cabeçalho (campos nulos/ausentes nunca sobrescrevem; `overdraftLimit` preservado; retroatividade mantida); auditoria `import.confirmed` só com `{ documentAlreadyImported, skippedIdenticalCount, replacedCount, keptCount, createdCount, replacedMetadata }` |
 | Dependências client-side | SheetJS 0.20.3 (tarball oficial), `pdfjs-dist` com `isEvalSupported: false`, OCR self-hosted em `/ocr/` |
 | Modo demonstração | Fail-closed: `DEMO_MODE=true` proibido em `VERCEL_ENV=production` |
-| Privacidade visual | Modo Discreto (Ctrl/Cmd+Shift+H + auto-blur por aba/foco/inatividade 3 min) e Modo Índice Base 100 normalizado no servidor |
+| Privacidade visual | Modo Discreto (Ctrl/Cmd+Shift+H + auto-blur por aba/foco/inatividade 3 min) com `privacy.formatMoney`/`formatCompactMoney` aplicado a todos os painéis, tabelas, gráficos, tooltips, relatórios e pré-visualizações (inclusive componentes antes server-side convertidos para client components mascarados); Modo Índice Base 100 normalizado no servidor |
 | DTOs de visualização | `chart-dtos.ts` com Zod `.strict()`, rótulos sanitizados, sem PII/userId/entidades Prisma no RSC |
 | Endpoints de insights | `GET /api/insights/charts` (60 req/min, `Cache-Control: private, no-store`, `Vary: Cookie`) e `POST /api/insights/export-audit` (`privacy.report_exported`) |
 | Exportações de gráficos | CSV anti Formula Injection (`CWE-1236`), SVG sem `<script>`/`<foreignObject>`/`on*`, PNG via SVG sanitizado, watermark Base 100 e selo de impressão |

@@ -10,6 +10,7 @@ import { rateLimit } from "@/lib/auth/rate-limit";
 import { formatRetryAfterPtBr } from "@/lib/retry-after";
 import { AccountPepperUnavailableError } from "@/lib/accounts/privacy";
 import { buildImportDiffPreview, resolvePreviewImportAccount } from "@/lib/repository";
+import { sanitizeLegacyImportMetadata } from "@/lib/import/metadata";
 import {
   MAX_IMPORT_BYTES,
   MAX_IMPORT_ROWS,
@@ -67,13 +68,18 @@ export async function POST(request: Request) {
 
   const parsed = importPreviewDiffSchema.safeParse(body);
   if (!parsed.success) return apiError(firstError(parsed.error), 422, "VALIDATION_ERROR");
+  const safeMetadata = parsed.data.metadata
+    ? (sanitizeLegacyImportMetadata(
+        parsed.data.metadata as Record<string, unknown>,
+      ) as DocumentMetadata)
+    : undefined;
 
   const documentType = parsed.data.documentType ?? null;
   let resolvedAccount = null;
   try {
     resolvedAccount = await resolvePreviewImportAccount(auth.user.id, {
       documentType,
-      metadata: (parsed.data.metadata as DocumentMetadata | undefined) ?? null,
+      metadata: safeMetadata ?? null,
       targetAccount: parsed.data.targetAccount ?? null,
       accountMatchKey: parsed.data.accountMatchKey ?? null,
     });
@@ -102,7 +108,7 @@ export async function POST(request: Request) {
 
   const preview = await buildImportDiffPreview(auth.user.id, {
     documentType,
-    metadata: (parsed.data.metadata as DocumentMetadata | undefined) ?? null,
+    metadata: safeMetadata ?? null,
     contracts: (parsed.data.contracts ?? []).map((contract) => ({
       mode: contract.mode,
       debtId: contract.debtId,

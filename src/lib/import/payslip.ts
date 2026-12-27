@@ -5,6 +5,7 @@ import {
   summarizePayslipItems,
 } from "@/lib/finance/payslip";
 import { repairMojibake } from "@/lib/import/layout";
+import { sanitizePayslipDescription } from "@/lib/sanitizer";
 import {
   extractFirstDate,
   extractLabeledMoney,
@@ -382,13 +383,16 @@ function parseStructuredPayslip(input: {
     item.kind = "DEDUCTION";
   }
 
-  const items: PayslipRubricItem[] = classified.map((item) => ({
-    code: item.code,
-    description: item.description,
-    amount: round2(item.amount),
-    quantity: item.quantity,
-    kind: item.kind as PayslipItemKind,
-  }));
+  const items: PayslipRubricItem[] = classified.map((item) => {
+    const sanitized = sanitizePayslipDescription(item.description);
+    return {
+      code: item.code,
+      description: sanitized.text || `Rubrica ${item.code}`,
+      amount: round2(item.amount),
+      quantity: item.quantity,
+      kind: item.kind as PayslipItemKind,
+    };
+  });
 
   const earnings = items.filter((item) => item.kind === "EARNING");
   const deductions = items.filter((item) => item.kind === "DEDUCTION");

@@ -602,7 +602,9 @@ function buildLeaks(
     periodExpenses += amount;
   }
   const daysInPeriod = Math.max(1, input.period.days ?? 30);
-  const monthlyFactor = Math.max(1, 30 / Math.min(30, daysInPeriod));
+  // Normaliza o total do período para base mensal (30 dias): períodos maiores
+  // que 30 dias reduzem proporcionalmente (90 dias => 1/3), menores aumentam.
+  const monthlyFactor = 30 / daysInPeriod;
 
   const recurringActive = input.recurring.filter((item) => item.isActive);
   const insuranceRecurring = recurringActive

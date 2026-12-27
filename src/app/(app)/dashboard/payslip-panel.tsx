@@ -1,3 +1,5 @@
+"use client";
+
 import Link from "next/link";
 import {
   ArrowLeftRight,
@@ -21,21 +23,16 @@ import {
   payslipClosureCheck,
   summarizePayslipItems,
 } from "@/lib/finance/payslip";
-import { getServerLocale } from "@/lib/i18n/server";
-import { getMessages } from "@/lib/i18n/messages";
-import {
-  formatCurrencyForLocale,
-  formatDateForLocale,
-  formatPercentForLocale,
-  translate,
-  type MessageKey,
-} from "@/lib/i18n";
+import { formatDateForLocale } from "@/lib/i18n";
+import { useI18n } from "@/lib/i18n/provider";
+import { usePrivacy } from "@/components/privacy/privacy-provider";
+import type { Locale } from "@/lib/i18n/config";
 import type { Payslip, PayslipItem } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
 const round2 = (value: number) => Number(value.toFixed(2));
 
-function formatIsoDate(value: string, locale: "pt-BR" | "en-US") {
+function formatIsoDate(value: string, locale: Locale) {
   const match = value.match(/^(\d{4})-(\d{2})-(\d{2})/);
   if (!match) return value;
   return formatDateForLocale(new Date(`${match[1]}-${match[2]}-${match[3]}T12:00:00`), locale, {
@@ -45,7 +42,7 @@ function formatIsoDate(value: string, locale: "pt-BR" | "en-US") {
   });
 }
 
-function sumByLaw(items: PayslipItem[], lawKey: string, locale: "pt-BR" | "en-US") {
+function sumByLaw(items: PayslipItem[], lawKey: string, locale: Locale) {
   return round2(
     items
       .filter((item) => getLaborLawForRubric(item, locale)?.key === lawKey)
@@ -53,19 +50,17 @@ function sumByLaw(items: PayslipItem[], lawKey: string, locale: "pt-BR" | "en-US
   );
 }
 
-export async function PayslipPanel({
+export function PayslipPanel({
   payslip,
   emptyMessage,
 }: {
   payslip: Payslip | null;
   emptyMessage?: string;
 }) {
-  const locale = await getServerLocale();
-  const messages = getMessages(locale);
-  const t = (key: MessageKey, vars?: Record<string, string | number>) =>
-    translate(messages, key, vars);
-  const money = (value: number) => formatCurrencyForLocale(value, locale);
-  const percent = (value: number, digits = 1) => formatPercentForLocale(value, locale, digits);
+  const { t, locale } = useI18n();
+  const privacy = usePrivacy();
+  const money = (value: number) => privacy.formatMoney(value);
+  const percent = (value: number, digits = 1) => privacy.formatShare(value * 100, digits);
 
   if (!payslip) {
     return (

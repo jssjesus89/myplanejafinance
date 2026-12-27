@@ -129,6 +129,19 @@ const RULES: Rule[] = [
     replacement: "$1",
   },
   {
+    type: "CNPJ alfanumérico",
+    // Novo CNPJ alfanumérico (12 posições [0-9A-Z] + 2 dígitos verificadores).
+    pattern: /\b[0-9A-Z]{2}\.[0-9A-Z]{3}\.[0-9A-Z]{3}\/[0-9A-Z]{4}-\d{2}\b/g,
+    replacement: "[CNPJ REMOVIDO]",
+  },
+  {
+    type: "CNPJ alfanumérico",
+    // Formato sem máscara (12 posições alfanuméricas + 2 dígitos), sem
+    // lookaheads/backtracking para manter custo linear em entradas adversariais.
+    pattern: /\b[0-9A-Z]{12}\d{2}\b/g,
+    replacement: "[CNPJ REMOVIDO]",
+  },
+  {
     type: "CNPJ",
     pattern: /\b\d{2}\.?\d{3}\.?\d{3}\/?\d{4}-?\d{2}\b/g,
     replacement: "[CNPJ REMOVIDO]",
@@ -522,6 +535,32 @@ export function sanitizeDescription(input: string, options?: SanitizeOptions): R
   const pass1 = redactPII(input, options);
   const pass2 = redactParticipantFields(pass1.text);
   return { ...pass1, text: pass2.replace(/\s{2,}/g, " ").trim().slice(0, 120) };
+}
+
+const PAYSLIP_NAME_AFTER_LABEL =
+  /\b(pens[aã]o\s+aliment[ií]cia|benefici[aá]ri[oa]|dependente|funcion[aá]ri[oa]|colaborador(?:a)?|titular|pensionista)\s+(?:(?:de|do|da)\s+)?[\p{L}][\p{L}'’.-]*(?:\s+(?:(?:de|da|do|dos|das)\s+)?[\p{L}][\p{L}'’.-]*){0,4}/giu;
+
+/**
+ * Sanitiza descrições de rubricas de holerite antes de exibir, enviar ou
+ * persistir: aplica as regras gerais de PII e remove nomes próprios que
+ * aparecem após rótulos típicos de folha (pensão alimentícia, beneficiário etc.).
+ */
+export function sanitizePayslipDescription(input: string): RedactionResult {
+  const base = sanitizeDescription(input, { transactionContext: false });
+  let text = base.text;
+  const findings = [...base.findings];
+  let hadPII = base.hadPII;
+  let redacted = 0;
+  text = text.replace(PAYSLIP_NAME_AFTER_LABEL, (_match, label: string) => {
+    redacted += 1;
+    return `${label} [NOME REMOVIDO]`;
+  });
+  if (redacted > 0) {
+    findings.push({ type: "Nome em rubrica", count: redacted });
+    hadPII = true;
+  }
+  text = text.replace(/\s{2,}/g, " ").trim().slice(0, 80);
+  return { ...base, text, findings, hadPII };
 }
 
 export function mergeFindings(results: RedactionResult[]): RedactionFinding[] {

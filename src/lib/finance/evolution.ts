@@ -17,6 +17,7 @@ import type {
   MonthlySnapshot,
   Transaction,
 } from "@/lib/types";
+import { isFutureTransaction } from "@/lib/finance";
 import { addMonths, monthKey } from "@/lib/utils";
 import type { Locale } from "@/lib/i18n/config";
 
@@ -388,7 +389,7 @@ export function buildMonthlySeries(input: EvolutionInput): EvolutionMonth[] {
     // para não duplicar pagamentos de fatura, parcelas reconciliadas ou estornos.
     if (transaction.type !== "INCOME" && transaction.type !== "EXPENSE") continue;
     // Lançamentos futuros/agendados não entram em snapshots históricos.
-    if (new Date(transaction.occurredAt).getTime() > now.getTime()) continue;
+    if (isFutureTransaction(transaction.occurredAt, now)) continue;
 
     const key = monthKey(transaction.occurredAt);
     dataByMonth.set(key, true);

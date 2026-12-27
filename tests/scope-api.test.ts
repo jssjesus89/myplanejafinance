@@ -683,8 +683,8 @@ describe("PATCH /api/transactions/bulk-scope — lote seguro", () => {
       scope: "PERSONAL",
       updated: 2,
       reversedCount: 2,
-      reversedTotal: 70,
     });
+    expect(log?.metadata as Record<string, unknown>).not.toHaveProperty("reversedTotal");
     expect(h.revalidate).toHaveBeenCalled();
 
     // Clamp em zero: nunca saldo negativo (100 - 40 - 30? novo cenário: cofre 10, despesa 40).

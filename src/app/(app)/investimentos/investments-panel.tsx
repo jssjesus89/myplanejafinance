@@ -28,6 +28,7 @@ import type { Indicators, Investment, InvestmentKind, InvestmentSuggestion } fro
 import { financialBestPracticesFor } from "@/lib/finance/evolution";
 import { deleteJson, getJson, patchJson, postJson } from "@/lib/client";
 import { useI18n } from "@/lib/i18n/provider";
+import { usePrivacy } from "@/components/privacy/privacy-provider";
 import type { MessageKey } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 
@@ -72,6 +73,7 @@ const fetcher = (url: string) => getJson<InvestmentsResponse>(url);
 
 export function InvestmentsPanel() {
   const { t, locale, formatDate, formatPercent } = useI18n();
+  const { formatMoney } = usePrivacy();
   const { data, error, isLoading, isValidating, mutate } = useSWR<InvestmentsResponse>(
     `/api/investments?locale=${locale}`,
     fetcher,
@@ -242,7 +244,7 @@ export function InvestmentsPanel() {
           </div>
           <AmountValue value={context.freeCashFlow} mode="signed" className="mt-1.5 text-lg" />
           <p className="text-[10px] text-muted-foreground">
-            {t("investments.incomeOf", { value: formatCurrencyValue(context.monthlyIncome, locale) })}
+            {t("investments.incomeOf", { value: formatMoney(context.monthlyIncome) })}
           </p>
         </Card>
         <Card className="p-4">
@@ -524,7 +526,7 @@ export function InvestmentsPanel() {
                     </span>
                   </p>
                   <p className="text-[10px] text-muted-foreground">
-                    {t("investments.basedOn", { value: formatCurrencyValue(baseContribution, locale) })}
+                    {t("investments.basedOn", { value: formatMoney(baseContribution) })}
                   </p>
                 </div>
               </CardContent>
@@ -678,8 +680,4 @@ export function InvestmentsPanel() {
       </div>
     </div>
   );
-}
-
-function formatCurrencyValue(value: number, locale: "pt-BR" | "en-US") {
-  return new Intl.NumberFormat(locale, { style: "currency", currency: "BRL" }).format(value);
 }

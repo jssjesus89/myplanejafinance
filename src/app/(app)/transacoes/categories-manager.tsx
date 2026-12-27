@@ -90,7 +90,7 @@ export function CategoriesManager({
     if (!editing) return;
     const trimmed = name.trim();
     if (!trimmed) {
-      setError("Informe o nome da categoria.");
+      setError(t("category.form.nameError"));
       return;
     }
     if (!/^#[0-9a-fA-F]{6}$/.test(color)) {

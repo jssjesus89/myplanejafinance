@@ -12,7 +12,15 @@ import type {
   RecurringExpense,
   Transaction,
 } from "@/lib/types";
-import { addMonths, daysBetween, monthKey, monthLabel, normalizeText, safeNumber } from "@/lib/utils";
+import {
+  addMonths,
+  daysBetween,
+  monthKey,
+  monthLabel,
+  normalizeText,
+} from "@/lib/utils";
+import { civilDateInBrazil } from "@/lib/date";
+import { parseAmount as parseMoneyAmount } from "@/lib/money";
 
 export function sum(values: number[]) {
   return values.reduce((acc, value) => acc + (Number.isFinite(value) ? value : 0), 0);
@@ -22,10 +30,16 @@ export function isCurrentMonth(date: Date, ref = new Date()) {
   return date.getMonth() === ref.getMonth() && date.getFullYear() === ref.getFullYear();
 }
 
-/** Lançamento agendado para depois de agora (não entra em métricas/snapshots). */
+/**
+ * Lançamento agendado para uma data civil posterior a hoje (não entra em
+ * métricas/snapshots). Compara por dia no fuso de São Paulo: lançamentos de
+ * hoje contam desde o início do dia, mesmo com occurredAt ao meio-dia UTC.
+ */
 export function isFutureTransaction(date: string | Date, now = new Date()) {
-  const value = typeof date === "string" ? new Date(date) : date;
-  return value.getTime() > now.getTime();
+  const day = civilDateInBrazil(date);
+  const today = civilDateInBrazil(now);
+  if (!day || !today) return false;
+  return day > today;
 }
 
 export function totalOutstanding(debts: Debt[]) {
@@ -464,7 +478,7 @@ export function passwordExpiresInDays(passwordUpdatedAt: string | Date, now = ne
 }
 
 export function parseAmount(value: string) {
-  return safeNumber(value);
+  return parseMoneyAmount(value);
 }
 
 export function normalizeMerchant(value: string) {

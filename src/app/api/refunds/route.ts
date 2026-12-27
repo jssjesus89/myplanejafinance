@@ -3,9 +3,12 @@ import {
   clientIpHash,
   guardRequest,
   json,
+  rateLimitError,
   readJson,
   requireApiUser,
 } from "@/lib/api";
+import { rateLimit } from "@/lib/auth/rate-limit";
+import { formatRetryAfterPtBr } from "@/lib/retry-after";
 import { addAuditLog, getRefundPocket, setRefundPocket } from "@/lib/repository";
 import { firstError, refundPocketSchema } from "@/lib/validators";
 
@@ -25,6 +28,15 @@ export async function PATCH(request: Request) {
   const auth = await requireApiUser();
   if (auth.response) return auth.response;
 
+  const limit = await rateLimit(`refund-pocket:${auth.user.id}`, 60, 5 * 60 * 1000);
+  if (!limit.success) {
+    return rateLimitError(
+      limit,
+      `Limite de ajustes no cofre atingido. Aguarde ${formatRetryAfterPtBr(limit.retryAfterSeconds)}.`,
+      "RATE_LIMITED",
+    );
+  }
+
   const body = await readJson(request);
   if (!body) return apiError("Corpo da requisição inválido.", 400);
 
@@ -40,7 +52,7 @@ export async function PATCH(request: Request) {
     ipHash: clientIpHash(request),
     metadata: {
       direction: delta > 0 ? "increase" : delta < 0 ? "decrease" : "same",
-      delta: Math.abs(delta),
+      changed: delta !== 0,
     },
   });
   return json({ ok: true, balance });

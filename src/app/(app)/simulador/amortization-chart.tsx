@@ -10,13 +10,15 @@ import {
   YAxis,
 } from "recharts";
 import { ChartTooltip } from "@/components/charts/chart-tooltip";
+import { usePrivacy } from "@/components/privacy/privacy-provider";
 import { useI18n } from "@/lib/i18n/provider";
 import { FINANCE_CHART_COLORS } from "@/lib/finance/amount-tone";
 
 type Point = { month: number; baseline: number | null; accelerated: number | null };
 
 export function AmortizationChart({ data }: { data: Point[] }) {
-  const { t, locale } = useI18n();
+  const { t } = useI18n();
+  const { formatCompactMoney } = usePrivacy();
   return (
     <div className="h-72 w-full">
       <ResponsiveContainer width="100%" height="100%">
@@ -34,14 +36,7 @@ export function AmortizationChart({ data }: { data: Point[] }) {
             tickLine={false}
             axisLine={false}
             tick={{ fontSize: 10, fill: "hsl(var(--muted-foreground))" }}
-            tickFormatter={(value) =>
-              new Intl.NumberFormat(locale, {
-                style: "currency",
-                currency: "BRL",
-                notation: "compact",
-                maximumFractionDigits: 1,
-              }).format(Number(value))
-            }
+            tickFormatter={(value) => formatCompactMoney(Number(value))}
             width={64}
           />
           <Tooltip

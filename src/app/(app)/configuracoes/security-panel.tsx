@@ -34,6 +34,7 @@ import { PrivacyAutoBlurPreference } from "@/components/privacy/privacy-preferen
 import { clearSwrCache } from "@/lib/swr-cache";
 import { clearPwaCaches } from "@/lib/pwa-cache";
 import { ApiError, deleteJson, postJson } from "@/lib/client";
+import { apiErrorMessage } from "@/lib/i18n";
 import { useI18n } from "@/lib/i18n/provider";
 import { evaluatePassword } from "@/lib/password-strength";
 import { cn, formatDate } from "@/lib/utils";
@@ -127,7 +128,15 @@ export function SecurityPanel({
       return;
     }
     if (!strength.ok) {
-      setPasswordError("Senha fraca. " + strength.issues.join(" "));
+      const details = [
+        !strength.checks.length ? t("auth.password.tooShort") : "",
+        !strength.checks.upper || !strength.checks.lower ? t("auth.password.needUpper") : "",
+        !strength.checks.number ? t("auth.password.needNumber") : "",
+        !strength.checks.symbol ? t("auth.password.needSymbol") : "",
+      ].filter(Boolean);
+      setPasswordError(
+        [t("errors.WEAK_PASSWORD"), ...details].join(" "),
+      );
       return;
     }
 
@@ -143,7 +152,7 @@ export function SecurityPanel({
       setConfirmPassword("");
       router.refresh();
     } catch (err) {
-      setPasswordError(err instanceof ApiError ? err.message : t("settings.passwordChangeError"));
+      setPasswordError(err instanceof ApiError ? apiErrorMessage(err.code, locale, err.message) : t("settings.passwordChangeError"));
     } finally {
       setChanging(false);
     }
@@ -158,7 +167,7 @@ export function SecurityPanel({
       setSetup(data);
       setTotpCode("");
     } catch (err) {
-      setTwoFactorError(err instanceof ApiError ? err.message : t("settings.twoFactorStartError"));
+      setTwoFactorError(err instanceof ApiError ? apiErrorMessage(err.code, locale, err.message) : t("settings.twoFactorStartError"));
     } finally {
       setTwoFactorBusy(null);
     }
@@ -180,7 +189,7 @@ export function SecurityPanel({
       setTwoFactorNotice(t("settings.twoFactorEnabledNotice"));
       router.refresh();
     } catch (err) {
-      setTwoFactorError(err instanceof ApiError ? err.message : t("settings.invalidCode"));
+      setTwoFactorError(err instanceof ApiError ? apiErrorMessage(err.code, locale, err.message) : t("settings.invalidCode"));
     } finally {
       setTwoFactorBusy(null);
     }
@@ -201,7 +210,7 @@ export function SecurityPanel({
       setTwoFactorNotice(t("settings.twoFactorDisabledNotice"));
       router.refresh();
     } catch (err) {
-      setTwoFactorError(err instanceof ApiError ? err.message : t("settings.twoFactorDisableError"));
+      setTwoFactorError(err instanceof ApiError ? apiErrorMessage(err.code, locale, err.message) : t("settings.twoFactorDisableError"));
     } finally {
       setTwoFactorBusy(null);
     }
@@ -267,7 +276,7 @@ export function SecurityPanel({
       setRecoveryNotice(t("settings.recoveryGeneratedNotice"));
       router.refresh();
     } catch (err) {
-      setRecoveryError(err instanceof ApiError ? err.message : t("settings.generateCodesError"));
+      setRecoveryError(err instanceof ApiError ? apiErrorMessage(err.code, locale, err.message) : t("settings.generateCodesError"));
     } finally {
       setRecoveryBusy(false);
     }
@@ -292,7 +301,7 @@ export function SecurityPanel({
       URL.revokeObjectURL(url);
       setPrivacyNotice(t("settings.exportSuccess"));
     } catch (err) {
-      setPrivacyError(err instanceof ApiError ? err.message : t("settings.exportError"));
+      setPrivacyError(err instanceof ApiError ? apiErrorMessage(err.code, locale, err.message) : t("settings.exportError"));
     } finally {
       setExporting(false);
     }
@@ -309,7 +318,7 @@ export function SecurityPanel({
       router.replace("/login");
       router.refresh();
     } catch (err) {
-      setPrivacyError(err instanceof ApiError ? err.message : t("settings.sessionsError"));
+      setPrivacyError(err instanceof ApiError ? apiErrorMessage(err.code, locale, err.message) : t("settings.sessionsError"));
     } finally {
       setLoggingOutAll(false);
     }
@@ -339,7 +348,7 @@ export function SecurityPanel({
       router.refresh();
     } catch (err) {
       setResetError(
-        err instanceof ApiError ? err.message : t("settings.privacy.resetError"),
+        err instanceof ApiError ? apiErrorMessage(err.code, locale, err.message) : t("settings.privacy.resetError"),
       );
     } finally {
       setResetting(false);
@@ -362,7 +371,7 @@ export function SecurityPanel({
       router.replace(data.redirect ?? "/");
       router.refresh();
     } catch (err) {
-      setPrivacyError(err instanceof ApiError ? err.message : t("settings.privacy.deleteError"));
+      setPrivacyError(err instanceof ApiError ? apiErrorMessage(err.code, locale, err.message) : t("settings.privacy.deleteError"));
     } finally {
       setDeleting(false);
     }

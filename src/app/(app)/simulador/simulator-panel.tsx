@@ -20,6 +20,7 @@ import { Label } from "@/components/ui/label";
 import { AmountValue } from "@/components/ui/amount-value";
 import { simulateDebt } from "@/lib/finance";
 import { useI18n } from "@/lib/i18n/provider";
+import { usePrivacy } from "@/components/privacy/privacy-provider";
 import type { Debt } from "@/lib/types";
 import { AmortizationChart } from "./amortization-chart";
 
@@ -40,7 +41,8 @@ function parseInputNumber(raw: string) {
 }
 
 export function SimulatorPanel({ debts }: { debts: Debt[] }) {
-  const { t, locale, formatCurrency, formatPercent } = useI18n();
+  const { t, locale, formatPercent } = useI18n();
+  const { formatMoney: formatCurrency } = usePrivacy();
   const vehicle = debts.find((d) => d.kind === "VEHICLE");
   const payroll = debts.find((d) => d.kind === "PAYROLL_LOAN");
 

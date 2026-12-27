@@ -2,6 +2,28 @@ export type EnvLike = Record<string, string | undefined>;
 
 const PLACEHOLDER_DATABASE_URL_PART = "usuario:senha@host";
 
+const PLACEHOLDER_SECRET_PATTERNS = [
+  /troque-por/i,
+  /trocar-por/i,
+  /change[-_ ]?me/i,
+  /dev[-_]only/i,
+  /placeholder/i,
+  /example/i,
+  /substitua/i,
+  /sua[-_ ]chave/i,
+  /seu[-_ ]segredo/i,
+];
+
+export function isPlaceholderSecret(value: string | undefined | null): boolean {
+  const trimmed = (value ?? "").trim();
+  if (!trimmed) return true;
+  return PLACEHOLDER_SECRET_PATTERNS.some((pattern) => pattern.test(trimmed));
+}
+
+function hasMinimumCharacterDiversity(value: string, minimum: number): boolean {
+  return new Set(value).size >= minimum;
+}
+
 export function isVercelProduction(source: EnvLike = process.env) {
   return source.VERCEL_ENV === "production";
 }
@@ -140,19 +162,51 @@ export function assertProductionSecrets(source: EnvLike = process.env) {
   }
 
   if (nodeProd) {
-    if (!source.AUTH_SECRET || source.AUTH_SECRET.length < 32) {
-      throw new Error("AUTH_SECRET ausente ou curto. Configure um segredo de >= 32 bytes.");
+    const authSecret = source.AUTH_SECRET?.trim() ?? "";
+    if (authSecret.length < 32 || isPlaceholderSecret(authSecret)) {
+      throw new Error(
+        "AUTH_SECRET ausente, curto ou placeholder. Configure um segredo aleatório de >= 32 bytes.",
+      );
     }
-    if (!source.ENCRYPTION_KEY) {
-      throw new Error("ENCRYPTION_KEY ausente. Configure uma chave AES-256-GCM em base64.");
+    if (!hasMinimumCharacterDiversity(authSecret, 8)) {
+      throw new Error("AUTH_SECRET com entropia insuficiente. Gere um segredo aleatório.");
     }
+    const encryptionKey = source.ENCRYPTION_KEY?.trim() ?? "";
+    if (isPlaceholderSecret(encryptionKey)) {
+      throw new Error("ENCRYPTION_KEY ausente ou placeholder. Configure uma chave AES-256-GCM em base64.");
+    }
+    let decodedKeyLength = 0;
+    try {
+      decodedKeyLength = Buffer.from(encryptionKey, "base64").length;
+    } catch {
+      decodedKeyLength = 0;
+    }
+    if (decodedKeyLength !== 32) {
+      throw new Error("ENCRYPTION_KEY inválida: esperada chave base64 de exatamente 32 bytes.");
+    }
+    const ipHashSalt = source.IP_HASH_SALT?.trim() ?? "";
+    if (
+      ipHashSalt.length < 32 ||
+      isPlaceholderSecret(ipHashSalt) ||
+      !hasMinimumCharacterDiversity(ipHashSalt, 8)
+    ) {
+      throw new Error(
+        "IP_HASH_SALT obrigatória em produção (>= 32 bytes aleatórios) para pseudonimização de IP.",
+      );
+    }
+  }
+
+  // Bypass de rate limit só é aceito no E2E local explicitamente allowlisted
+  // (nunca em produção Vercel nem em deploy próprio com NODE_ENV=production).
+  if (
+    source.E2E_DISABLE_RATE_LIMIT === "true" &&
+    !(localDemoAllowed && !vercelProd)
+  ) {
+    throw new Error("E2E_DISABLE_RATE_LIMIT é proibido em produção.");
   }
 
   if (!vercelProd) return;
 
-  if (source.E2E_DISABLE_RATE_LIMIT === "true") {
-    throw new Error("E2E_DISABLE_RATE_LIMIT é proibido em produção.");
-  }
   if (isDemoModeEnabled(source)) {
     throw new Error("Modo demonstração não é permitido em produção. Configure DATABASE_URL.");
   }
@@ -160,9 +214,13 @@ export function assertProductionSecrets(source: EnvLike = process.env) {
     throw new Error("DATABASE_URL é obrigatória em produção.");
   }
   const accountPepper = source.ACCOUNT_HASH_PEPPER?.trim() ?? "";
-  if (!accountPepper || Buffer.byteLength(accountPepper, "utf8") < 32) {
+  if (
+    Buffer.byteLength(accountPepper, "utf8") < 32 ||
+    isPlaceholderSecret(accountPepper) ||
+    !hasMinimumCharacterDiversity(accountPepper, 8)
+  ) {
     throw new Error(
-      "ACCOUNT_HASH_PEPPER obrigatória em produção (>= 32 bytes) para pseudonimização HMAC das contas.",
+      "ACCOUNT_HASH_PEPPER obrigatória em produção (>= 32 bytes aleatórios) para pseudonimização HMAC das contas.",
     );
   }
   const upstash = getUpstashConfig(source);

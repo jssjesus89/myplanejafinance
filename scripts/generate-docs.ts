@@ -104,11 +104,19 @@ function policiesTable() {
     ["Limites de payload", "Importação: 2 MB / 5.000 linhas; smart-parse: 32 KB / 500 linhas; bulk: 500 IDs"],
     [
       "Sanitização client-side",
-      "Teto de 500.000 caracteres; CPF/CNPJ mascarados, conta CAIXA/multibanco e titular truncado; anti-ReDoS (< 200 ms em 50 KB); CSV de reembolso imune a Formula Injection (CWE-1236)",
+      "Teto de 500.000 caracteres; CPF/CNPJ (inclusive CNPJ alfanumérico `12.ABC.345/01DE-35`) mascarados, conta CAIXA/multibanco e titular truncado; rubricas de holerite e linhas do smart-parse sanitizadas antes do envio/persistência; anti-ReDoS (< 200 ms em 50 KB); CSV de reembolso imune a Formula Injection (CWE-1236)",
     ],
     [
       "Extratos bancários (multi-banco)",
-      "Arquitetura em 4 camadas: adaptadores dedicados (Itaú Uniclass e CAIXA \"Extrato por período\"), catálogo declarativo de 17 perfis (COMPE/ISPB), fallback heurístico universal e smart-parse sanitizado + mapeamento manual; checksum local `Saldo Inicial + Entradas − Saídas ≈ Saldo Final` (tolerância R$ 0,02, warning não bloqueante); arquivo bruto nunca sai do navegador",
+      "Arquitetura em 4 camadas: adaptadores dedicados (Itaú Uniclass e CAIXA \"Extrato por período\"), catálogo declarativo de 17 perfis (COMPE/ISPB), fallback heurístico universal e smart-parse sanitizado + mapeamento manual; parsing monetário central em `src/lib/money.ts` (BigInt/centavos, rejeita espaços internos e formatos malformados); CAIXA confere saldo corrente linha a linha e só repara valor sem vírgula quando os dígitos coincidem com a movimentação implícita (`538 D` + saldos → `5,38 D`), marcando `balanceVerified=false` + warnings quando não há reparo seguro; checksum global `Saldo Inicial + Entradas − Saídas ≈ Saldo Final` (tolerância R$ 0,02); arquivo bruto nunca sai do navegador",
+    ],
+    [
+      "Parsing monetário e datas civis",
+      "Fonte única `src/lib/money.ts` (wrappers `parseAmount`/`parseSignedAmount`/`parseRate`); aceita BRL (`1.234,56`), OFX/Excel com ponto decimal de 1–2 casas (`25.5` → 25,50), sufixos C/D colados; rejeita `5 38 D`, separadores malformados e datas inexistentes (`31/02`); datas civis persistidas ao meio-dia UTC (`T12:00:00.000Z`), comparações de futuro/período por dia em `America/Sao_Paulo` e `addMonths` com clamp de fim de mês",
+    ],
+    [
+      "Segredos, reautenticação e auditoria",
+      "`assertProductionSecrets` exige `AUTH_SECRET`/`ENCRYPTION_KEY` (base64 32 bytes)/`ACCOUNT_HASH_PEPPER`/`IP_HASH_SALT` (>= 32 bytes) sem placeholders conhecidos; `hashIp` sem fallback fixo em produção; 2FA `start` recusa conta já ativa (`409 TWO_FACTOR_ALREADY_ENABLED`); `change-password`, exclusão de conta, 2FA, cofre e lotes têm rate limit Upstash fail-closed; bypass E2E restrito a `ALLOW_LOCAL_DEMO_MODE=true` fora da Vercel; `AuditLog` grava apenas flags/contadores (nunca valores individuais, descrições ou PII)",
     ],
     [
       "Multi-conta anonimizada",
@@ -154,7 +162,7 @@ function policiesTable() {
     ["Modo demonstração", "Fail-closed: `DEMO_MODE=true` proibido em `VERCEL_ENV=production`"],
     [
       "Privacidade visual",
-      "Modo Discreto (Ctrl/Cmd+Shift+H + auto-blur por aba/foco/inatividade 3 min) e Modo Índice Base 100 normalizado no servidor",
+      "Modo Discreto (Ctrl/Cmd+Shift+H + auto-blur por aba/foco/inatividade 3 min) com `privacy.formatMoney`/`formatCompactMoney` aplicado a todos os painéis, tabelas, gráficos, tooltips, relatórios e pré-visualizações (inclusive componentes antes server-side convertidos para client components mascarados); Modo Índice Base 100 normalizado no servidor",
     ],
     [
       "DTOs de visualização",

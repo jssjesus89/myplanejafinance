@@ -71,6 +71,7 @@ const originalEnv: EnvLike = {
   ALLOW_LOCAL_DEMO_MODE: process.env.ALLOW_LOCAL_DEMO_MODE,
   AUTH_SECRET: process.env.AUTH_SECRET,
   ENCRYPTION_KEY: process.env.ENCRYPTION_KEY,
+  IP_HASH_SALT: process.env.IP_HASH_SALT,
   DATABASE_URL: process.env.DATABASE_URL,
   UPSTASH_REDIS_REST_URL: process.env.UPSTASH_REDIS_REST_URL,
   UPSTASH_REDIS_REST_TOKEN: process.env.UPSTASH_REDIS_REST_TOKEN,
@@ -95,14 +96,15 @@ describe("DEMO_MODE fail-closed e segredos de produção", () => {
   const prodBase: EnvLike = {
     NODE_ENV: "production",
     VERCEL_ENV: "production",
-    AUTH_SECRET: "a".repeat(40),
+    AUTH_SECRET: "aB3dE5fG7hI9jK1lM2nO4pQ6rS8tU0vW2xY4zA6c",
     ENCRYPTION_KEY: Buffer.alloc(32, 7).toString("base64"),
+    IP_HASH_SALT: "k9Lm2Np4Qr6St8Uv0Wx2Yz4Ac6Bd8Ef0Gh2Ij4",
     DATABASE_URL: "postgresql://user:pass@db.example.com:5432/neondb?sslmode=require",
     UPSTASH_REDIS_REST_URL: "https://upstash.example.com",
     UPSTASH_REDIS_REST_TOKEN: "upstash-token",
     APP_URL: "https://myplanejafinance.vercel.app",
     NEXT_PUBLIC_APP_URL: "https://myplanejafinance.vercel.app",
-    ACCOUNT_HASH_PEPPER: "p".repeat(40),
+    ACCOUNT_HASH_PEPPER: "pQ7rS9tU1vW3xY5zA7bC9dE1fG3hI5jK7lM9",
   };
 
   it("falha em VERCEL_ENV=production com DEMO_MODE=true mesmo com allowlist local", () => {
@@ -152,8 +154,9 @@ describe("DEMO_MODE fail-closed e segredos de produção", () => {
     const localProd: EnvLike = {
       NODE_ENV: "production",
       DEMO_MODE: "true",
-      AUTH_SECRET: "b".repeat(40),
+      AUTH_SECRET: "bC4eF6gH8iJ0kL2mN4oP6qR8sT0uV2wX4yZ6aB8c",
       ENCRYPTION_KEY: Buffer.alloc(32, 3).toString("base64"),
+      IP_HASH_SALT: "m1Np3Qr5St7Uv9Wx1Yz3Ac5Bd7Ef9Gh1Ij3Kl5",
     };
     expect(() => assertProductionSecrets(localProd)).toThrow(/ALLOW_LOCAL_DEMO_MODE/);
     expect(() =>

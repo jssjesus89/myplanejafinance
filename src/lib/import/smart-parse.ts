@@ -191,20 +191,28 @@ export async function smartParse(input: SmartParseInput): Promise<SmartParseResu
   const sanitizedText = input.text
     ? redactDocumentText(input.text).text
     : "";
+  const safeRows = input.rows?.map((row) => {
+    const sanitized = sanitizeDescription(row.description, { transactionContext: true });
+    return {
+      ...row,
+      description: sanitized.text || "[DESCRICAO REMOVIDA]",
+    };
+  });
+  const safeInput: SmartParseInput = safeRows ? { ...input, rows: safeRows } : input;
 
   if (!env.geminiApiKey) {
-    return heuristicSmartParse(input);
+    return heuristicSmartParse(safeInput);
   }
 
   try {
-    return await runGemini(input, sanitizedText);
+    return await runGemini(safeInput, sanitizedText);
   } catch (error) {
     console.warn(
       "[smart-parse] IA indisponível, usando heurística:",
       error instanceof Error ? error.message : error,
     );
     return {
-      ...heuristicSmartParse(input),
+      ...heuristicSmartParse(safeInput),
       warnings: ["Classificação por IA indisponível; resultado heurístico aplicado."],
     };
   }

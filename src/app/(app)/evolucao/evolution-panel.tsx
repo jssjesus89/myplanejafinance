@@ -32,6 +32,7 @@ import {
 import { financialBestPracticesFor } from "@/lib/finance/evolution";
 import { getJson } from "@/lib/client";
 import { useI18n } from "@/lib/i18n/provider";
+import { usePrivacy } from "@/components/privacy/privacy-provider";
 import type { MessageKey } from "@/lib/i18n";
 import type { EvolutionDelta, EvolutionMonth, EvolutionReport, EvolutionStatus } from "@/lib/types";
 import { cn } from "@/lib/utils";
@@ -99,7 +100,8 @@ function DeltaBadge({
 }
 
 export function EvolutionPanel() {
-  const { t, locale, formatPercent, formatCurrency } = useI18n();
+  const { t, locale, formatPercent } = useI18n();
+  const { formatMoney: formatCurrency } = usePrivacy();
   const { data, error, isLoading, isValidating, mutate } = useSWR<EvolutionResponse>(
     `/api/evolution?months=12&locale=${locale}`,
     fetcher,

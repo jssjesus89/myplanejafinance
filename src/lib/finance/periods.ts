@@ -3,6 +3,8 @@
  * Funções puras, usadas no servidor e nos testes.
  */
 import type { Transaction } from "@/lib/types";
+import { civilDateInBrazil } from "@/lib/date";
+import { isFutureTransaction } from "@/lib/finance";
 import { addMonths, monthKey, monthLabel } from "@/lib/utils";
 
 export const DAY_WINDOWS = [15, 30, 45, 60, 75, 90, 105, 120, 135, 150, 165, 180] as const;
@@ -81,10 +83,11 @@ export function resolveBankPeriod(input?: BankPeriodInput, now = new Date()): Da
 }
 
 export function isWithinPeriod(date: string | Date, period: { start: string; end: string }) {
-  const value = typeof date === "string" ? new Date(date) : date;
-  const start = new Date(`${period.start}T00:00:00`);
-  const end = new Date(`${period.end}T23:59:59.999`);
-  return value >= start && value <= end;
+  const day = civilDateInBrazil(date);
+  if (!day) return false;
+  const start = period.start.slice(0, 10);
+  const end = period.end.slice(0, 10);
+  return day >= start && day <= end;
 }
 
 export function periodTransactions(
@@ -97,7 +100,7 @@ export function periodTransactions(
       (transaction) =>
         (transaction.type === "INCOME" || transaction.type === "EXPENSE") &&
         isWithinPeriod(transaction.occurredAt, period) &&
-        new Date(transaction.occurredAt).getTime() <= now.getTime(),
+        !isFutureTransaction(transaction.occurredAt, now),
     )
     .sort((a, b) => b.occurredAt.localeCompare(a.occurredAt));
 }
@@ -120,7 +123,7 @@ export function periodActivityTransactions(
           transaction.type === "TRANSFER" ||
           transaction.type === "REFUND") &&
         isWithinPeriod(transaction.occurredAt, period) &&
-        new Date(transaction.occurredAt).getTime() <= now.getTime(),
+        !isFutureTransaction(transaction.occurredAt, now),
     )
     .sort((a, b) => b.occurredAt.localeCompare(a.occurredAt));
 }

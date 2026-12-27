@@ -22,6 +22,7 @@ import { Label } from "@/components/ui/label";
 import type { Indicators, MarketRates } from "@/lib/types";
 import { getJson } from "@/lib/client";
 import { useI18n } from "@/lib/i18n/provider";
+import { usePrivacy } from "@/components/privacy/privacy-provider";
 import { cn } from "@/lib/utils";
 
 type RatesResponse = MarketRates & { ok: boolean };
@@ -61,9 +62,9 @@ function RateCard({
   quote: MarketRates["usd"];
   currency: "USD" | "EUR";
 }) {
-  const { t, locale, formatDate } = useI18n();
-  const money = (value: number) =>
-    new Intl.NumberFormat(locale, { style: "currency", currency: "BRL" }).format(value);
+  const { t, formatDate } = useI18n();
+  const { formatMoney } = usePrivacy();
+  const money = (value: number) => formatMoney(value);
   const positive = quote.pctChange >= 0;
   return (
     <Card className="relative overflow-hidden">
@@ -111,7 +112,8 @@ function RateCard({
 }
 
 export function ExchangePanel() {
-  const { t, locale, formatDate } = useI18n();
+  const { t, formatDate } = useI18n();
+  const { formatMoney: formatPrivacyMoney } = usePrivacy();
   const {
     data,
     error,
@@ -138,7 +140,7 @@ export function ExchangePanel() {
       : Number(rawAmount)) || 0;
   const converted = data && Number.isFinite(numeric) ? convert(numeric, from, to, data) : 0;
   const formatMoney = (value: number, currency: Currency) =>
-    new Intl.NumberFormat(locale, { style: "currency", currency }).format(value);
+    formatPrivacyMoney(value, { currency });
 
   const swap = () => {
     setFrom(to);

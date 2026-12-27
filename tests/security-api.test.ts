@@ -164,6 +164,7 @@ import {
   DELETE as deleteMerchantRuleRoute,
   POST as merchantRuleRoute,
 } from "@/app/api/merchant-rules/route";
+import { POST as twoFactorRoute } from "@/app/api/auth/2fa/route";
 import { POST as smartParseRoute } from "@/app/api/import/smart-parse/route";
 import { POST as reconcileRoute } from "@/app/api/transactions/reconcile/route";
 import { POST as importRoute } from "@/app/api/import/route";
@@ -174,10 +175,12 @@ import { resetDemoState, getDemoState } from "@/lib/demo-store";
 import {
   addAuditLog,
   createUser,
+  findUserById,
   getLoginPairFailure,
   issueRecoveryCodes,
   markLoginPairFailure,
   resetFinancialData,
+  setTwoFactor,
 } from "@/lib/repository";
 import {
   LOGIN_HARD_CAP_MS,
@@ -1095,5 +1098,35 @@ describe("regressão de bloqueio de login, falha de Redis e hard cap", () => {
     } finally {
       warnSpy.mockRestore();
     }
+  });
+});
+
+describe("2FA — não rebaixa 2FA ativo e aplica rate limit na reautenticação", () => {
+  it("rejeita start com 2FA ativo sem alterar o estado e limita tentativas por usuário", async () => {
+    const state = await getDemoState();
+    const userId = state.users[0]!.id;
+    await setTwoFactor(userId, true, "segredo-cifrado-existente");
+
+    const first = await twoFactorRoute(
+      jsonRequest("/api/auth/2fa", "POST", { action: "start" }),
+    );
+    expect(first.status).toBe(409);
+    expect(((await first.json()) as { code?: string }).code).toBe("TWO_FACTOR_ALREADY_ENABLED");
+    const user = await findUserById(userId);
+    expect(user?.twoFactorEnabled).toBe(true);
+    expect(user?.twoFactorSecret).toBe("segredo-cifrado-existente");
+
+    // A rota permite 10 tentativas/15min por usuário; a 11ª deve ser 429.
+    for (let attempt = 1; attempt < 10; attempt += 1) {
+      const response = await twoFactorRoute(
+        jsonRequest("/api/auth/2fa", "POST", { action: "start" }),
+      );
+      expect(response.status).toBe(409);
+    }
+    const limited = await twoFactorRoute(
+      jsonRequest("/api/auth/2fa", "POST", { action: "start" }),
+    );
+    expect(limited.status).toBe(429);
+    expect(((await limited.json()) as { code?: string }).code).toBe("RATE_LIMITED");
   });
 });

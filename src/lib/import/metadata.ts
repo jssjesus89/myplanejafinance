@@ -5,6 +5,7 @@
  * `ImportBatch.metadata.bank` (sem bankCode/profileId/adapterId). Registros
  * antigos são redigidos em leitura/exportação e por rotina idempotente.
  */
+import { sanitizePayslipDescription } from "@/lib/sanitizer";
 import type { StatementParserLayer } from "@/lib/types";
 
 export const LEGACY_BANK_IDENTIFIER_KEYS = ["bankCode", "profileId", "adapterId"] as const;
@@ -32,6 +33,24 @@ export function sanitizeLegacyImportMetadata(
     const bank = { ...(cloned.bank as Record<string, unknown>) };
     for (const key of LEGACY_BANK_IDENTIFIER_KEYS) delete bank[key];
     cloned.bank = bank;
+  }
+  if (isPlainObject(cloned.payslip)) {
+    const payslip = { ...(cloned.payslip as Record<string, unknown>) };
+    if (Array.isArray(payslip.items)) {
+      payslip.items = payslip.items.map((item) => {
+        if (!isPlainObject(item)) return item;
+        const code = typeof item.code === "string" ? item.code : "";
+        const sanitized = sanitizePayslipDescription(
+          typeof item.description === "string" ? item.description : "",
+        );
+        return {
+          ...item,
+          description:
+            sanitized.text || `Rubrica ${code}`.slice(0, 80),
+        };
+      });
+    }
+    cloned.payslip = payslip;
   }
   return cloned;
 }

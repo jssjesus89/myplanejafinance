@@ -24,7 +24,12 @@ function ChartSkeleton({ label }: { label: string }) {
   );
 }
 
-const loadingChart = () => <ChartSkeleton label="Carregando visualização…" />;
+function LoadingChart() {
+  const { t } = useI18n();
+  return <ChartSkeleton label={t("common.loading")} />;
+}
+
+const loadingChart = () => <LoadingChart />;
 
 const ScopeMorphHeader = dynamic(
   () => import("@/components/charts/studio/scope-morph-header").then((mod) => mod.ScopeMorphHeader),

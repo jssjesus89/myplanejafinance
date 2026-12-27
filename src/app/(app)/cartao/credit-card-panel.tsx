@@ -23,6 +23,7 @@ import {
   useCategoryQuickEdit,
 } from "@/components/category-picker";
 import { useI18n } from "@/lib/i18n/provider";
+import { usePrivacy } from "@/components/privacy/privacy-provider";
 import { monthFullLabelForLocale } from "@/lib/i18n";
 import type { Locale } from "@/lib/i18n/config";
 import type { Category, CreditCardStatement, Transaction } from "@/lib/types";
@@ -52,6 +53,7 @@ export function CreditCardPanel({
 }) {
   const router = useRouter();
   const { t, locale, formatDate, formatPercent, categoryName } = useI18n();
+  const { formatMoney } = usePrivacy();
   const quickEdit = useCategoryQuickEdit({ transactions });
   const mergedTransactions = quickEdit.merged;
 
@@ -195,7 +197,7 @@ export function CreditCardPanel({
           <AmountValue value={limitAvailable} mode="signed" className="mt-1.5 text-lg" />
           <p className="text-[10px] text-muted-foreground">
             {t("card.limitOf", {
-              value: new Intl.NumberFormat(locale, { style: "currency", currency: "BRL" }).format(limitTotal),
+              value: formatMoney(limitTotal),
             })}
           </p>
         </Card>
@@ -363,12 +365,8 @@ export function CreditCardPanel({
           </div>
           <p className="mt-2 text-[10px] text-muted-foreground">
             {t("card.totalChargesNote", {
-              charges: new Intl.NumberFormat(locale, { style: "currency", currency: "BRL" }).format(
-                selected.chargesAmount,
-              ),
-              total: new Intl.NumberFormat(locale, { style: "currency", currency: "BRL" }).format(
-                selected.totalInvoiceAmount,
-              ),
+              charges: formatMoney(selected.chargesAmount),
+              total: formatMoney(selected.totalInvoiceAmount),
             })}
           </p>
         </CardContent>

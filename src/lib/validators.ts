@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { ACCOUNT_ALIAS_MAX_LENGTH, ACCOUNT_ALIAS_MIN_LENGTH, collapseAccountAliasWhitespace, isSafeAccountAlias } from "@/lib/accounts/alias";
+import { isValidCivilDateString } from "@/lib/date";
 
 const name = z
   .string()
@@ -301,7 +302,16 @@ const transactionFields = {
   description: z.string().trim().min(1).max(120),
   merchant: z.string().trim().max(80).nullable().optional(),
   amount: z.coerce.number().positive().max(1_000_000),
-  occurredAt: z.string().datetime().or(z.string().regex(/^\d{4}-\d{2}-\d{2}$/)).optional(),
+  occurredAt: z
+    .string()
+    .datetime()
+    .or(
+      z
+        .string()
+        .regex(/^\d{4}-\d{2}-\d{2}$/)
+        .refine(isValidCivilDateString, { message: "Data inválida." }),
+    )
+    .optional(),
   categoryId: z.string().max(64).nullable().optional(),
   scope: transactionScopeSchema.optional(),
   isReimbursable: z.boolean().optional(),

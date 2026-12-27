@@ -27,7 +27,7 @@ import {
   type ImportResolutionAction,
 } from "@/lib/import/diff";
 import { defaultResolutionForDiffItem } from "@/lib/import/diff-resolution";
-import { buildStoredImportMetadata } from "@/lib/import/metadata";
+import { buildStoredImportMetadata, sanitizeLegacyImportMetadata } from "@/lib/import/metadata";
 import { getServerLocale } from "@/lib/i18n/server";
 import {
   addAuditLog,
@@ -135,6 +135,11 @@ export async function POST(request: Request) {
   // sejam rejeitados em vez de silenciosamente persistidos.
   const parsed = importBatchSchema.safeParse(body);
   if (!parsed.success) return apiError(firstError(parsed.error), 422, "VALIDATION_ERROR");
+  const safeMetadata = parsed.data.metadata
+    ? (sanitizeLegacyImportMetadata(
+        parsed.data.metadata as Record<string, unknown>,
+      ) as DocumentMetadata)
+    : undefined;
 
   // Resolução anônima da conta alvo (BANK_STATEMENT): o token efêmero
   // `accountMatchKey` é usado apenas para o HMAC-SHA256 com pepper e descartado.
@@ -142,7 +147,7 @@ export async function POST(request: Request) {
   try {
     resolvedAccount = await resolveImportAccount(auth.user.id, {
       documentType: parsed.data.documentType ?? null,
-      metadata: (parsed.data.metadata as DocumentMetadata | undefined) ?? null,
+      metadata: safeMetadata ?? null,
       targetAccount: parsed.data.targetAccount ?? null,
       accountMatchKey: parsed.data.accountMatchKey ?? null,
     });
@@ -178,7 +183,7 @@ export async function POST(request: Request) {
   // Snapshot de diff recalculado no servidor (nunca confia em preview do cliente).
   const preview = await buildImportDiffPreview(auth.user.id, {
     documentType,
-    metadata: (parsed.data.metadata as DocumentMetadata | undefined) ?? null,
+    metadata: safeMetadata ?? null,
     contracts: (parsed.data.contracts ?? []).map((contract) => ({
       mode: contract.mode,
       debtId: contract.debtId,
@@ -347,7 +352,7 @@ export async function POST(request: Request) {
   // Holerite estruturado: rubricas, bases, FGTS, consignados e competência x
   // data de caixa são persistidos em Payslip/PayslipItem/PayslipLoan. O diff
   // preserva a regra definitivo > provisório e respeita resoluções por rubrica.
-  const rawPayslip = parsed.data.metadata?.payslip;
+  const rawPayslip = safeMetadata?.payslip;
   const structuredPayslip = Boolean(
     documentType === "PAYSLIP" &&
       rawPayslip &&
@@ -717,7 +722,7 @@ export async function POST(request: Request) {
     }
     const chosenSlug = category?.slug ?? categorization.categorySlug;
 
-    const occurredAt = new Date(`${row.date}T12:00:00`).toISOString();
+    const occurredAt = new Date(`${row.date}T12:00:00.000Z`).toISOString();
     const cleanFingerprint = transactionCleanFingerprint({
       date: row.date,
       amount: row.amount,
@@ -924,7 +929,7 @@ export async function POST(request: Request) {
   // reconciliações são processados.
   const syncBase = await syncEntitiesFromImport(auth.user.id, {
     documentType,
-    metadata: (parsed.data.metadata as DocumentMetadata | undefined) ?? null,
+    metadata: safeMetadata ?? null,
     rows: structuredPayslip
       ? []
       : parsed.data.rows.map((row) => ({
@@ -1014,7 +1019,7 @@ export async function POST(request: Request) {
       // Metadados fechados: sem bankCode/profileId/adapterId; accountId é o
       // id opaco resolvido no servidor e scopeSummary é recalculado aqui.
       metadata: buildStoredImportMetadata({
-        metadata: (parsed.data.metadata as Record<string, unknown> | undefined) ?? null,
+        metadata: safeMetadata ?? null,
         scopeSummary,
         accountId: targetAccountId,
       }),

@@ -46,7 +46,14 @@ export function hashToken(token: string) {
 }
 
 export function hashIp(ip: string) {
-  return createHmac("sha256", process.env.IP_HASH_SALT ?? "dev-ip-salt").update(ip).digest("hex").slice(0, 32);
+  const salt = process.env.IP_HASH_SALT?.trim();
+  if (!salt) {
+    if (process.env.NODE_ENV === "production" || process.env.VERCEL_ENV === "production") {
+      throw new Error("IP_HASH_SALT obrigatória em produção (>= 32 bytes aleatórios).");
+    }
+    return createHmac("sha256", "dev-ip-salt").update(ip).digest("hex").slice(0, 32);
+  }
+  return createHmac("sha256", salt).update(ip).digest("hex").slice(0, 32);
 }
 
 export function randomToken(bytes = 32) {

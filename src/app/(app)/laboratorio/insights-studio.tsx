@@ -10,6 +10,8 @@ import { Badge } from "@/components/ui/badge";
 import { Card } from "@/components/ui/card";
 import { usePrivacy } from "@/components/privacy/privacy-provider";
 import { parseInsightsDataset, type InsightsDataset } from "@/lib/finance/chart-dtos";
+import { parseBiDataset, type BiDataset } from "@/lib/bi/dataset";
+import { BiStudio } from "@/components/bi/bi-studio";
 import { useI18n } from "@/lib/i18n/provider";
 import { cn } from "@/lib/utils";
 
@@ -95,25 +97,32 @@ type InitialQuery = {
   mode: "nominal" | "index";
 };
 
-async function fetchDataset(url: string): Promise<InsightsDataset> {
+type InsightsPayload = {
+  dataset: InsightsDataset;
+  bi: BiDataset | null;
+};
+
+async function fetchDataset(url: string): Promise<InsightsPayload> {
   const response = await fetch(url, {
     credentials: "same-origin",
     headers: { Accept: "application/json" },
     cache: "no-store",
   });
   if (!response.ok) throw new Error(`insights_${response.status}`);
-  const payload = (await response.json()) as { dataset?: unknown };
+  const payload = (await response.json()) as { dataset?: unknown; bi?: unknown };
   const parsed = parseInsightsDataset(payload.dataset);
   if (!parsed) throw new Error("insights_invalid_dto");
-  return parsed;
+  return { dataset: parsed, bi: parseBiDataset(payload.bi) };
 }
 
 export function InsightsStudio({
   initialDataset,
+  initialBiDataset = null,
   initialLoadError,
   initialQuery,
 }: {
   initialDataset: InsightsDataset | null;
+  initialBiDataset?: BiDataset | null;
   initialLoadError: boolean;
   initialQuery: InitialQuery;
 }) {
@@ -147,15 +156,18 @@ export function InsightsStudio({
   query.set("mode", mode);
   const key = `/api/insights/charts?${query.toString()}`;
 
-  const { data, error, isValidating } = useSWR<InsightsDataset>(key, fetchDataset, {
-    fallbackData: initialDataset ?? undefined,
+  const { data, error, isValidating } = useSWR<InsightsPayload>(key, fetchDataset, {
+    fallbackData: initialDataset
+      ? { dataset: initialDataset, bi: initialBiDataset ?? null }
+      : undefined,
     revalidateOnMount: false,
     revalidateOnFocus: false,
     shouldRetryOnError: false,
     keepPreviousData: true,
   });
 
-  const dataset = data ?? initialDataset;
+  const dataset = data?.dataset ?? initialDataset;
+  const biDataset = data?.bi ?? initialBiDataset ?? null;
   const loading = !dataset && !error && !initialLoadError;
 
   if (initialLoadError && !dataset) {
@@ -228,6 +240,13 @@ export function InsightsStudio({
           {t("insights.refreshError")}
         </Alert>
       ) : null}
+
+      {biDataset ? <BiStudio dataset={biDataset} /> : null}
+
+      <div className="flex items-center gap-2 pt-2">
+        <h2 className="text-base font-semibold tracking-tight">{t("bi.classicSection")}</h2>
+        <span className="h-px flex-1 bg-border/70" aria-hidden="true" />
+      </div>
 
       <div className="grid min-w-0 gap-5 xl:grid-cols-2">
         <div className="min-w-0 xl:col-span-2">

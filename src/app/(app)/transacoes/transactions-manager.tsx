@@ -47,6 +47,7 @@ import { Label } from "@/components/ui/label";
 import { AmountValue, MoneyColorLegend } from "@/components/ui/amount-value";
 import { DuplicateLaunchDialog } from "@/components/transactions/duplicate-launch-dialog";
 import { ApiError, deleteJson, patchJson, postJson } from "@/lib/client";
+import { civilDateInBrazil } from "@/lib/date";
 import type { DuplicateMatchDto } from "@/lib/repository";
 import type { DuplicateConfidence } from "@/lib/transactions/duplicates";
 import { useI18n } from "@/lib/i18n/provider";
@@ -89,12 +90,17 @@ type FormState = {
   notes: string;
 };
 
+/** Data civil atual no fuso do usuário (Brasil), nunca o dia UTC seguinte à noite. */
+function todayCivilDate(): string {
+  return civilDateInBrazil(new Date()) ?? new Date().toISOString().slice(0, 10);
+}
+
 const emptyForm = (): FormState => ({
   type: "EXPENSE",
   description: "",
   merchant: "",
   amount: "",
-  date: new Date().toISOString().slice(0, 10),
+  date: todayCivilDate(),
   categoryId: "",
   paymentMethod: "",
   scope: "PERSONAL",
@@ -1072,8 +1078,7 @@ export function TransactionsManager({
         type: duplicateDialog.type,
         description: String(duplicateDialog.payload.description ?? ""),
         amount: Number(duplicateDialog.payload.amount ?? 0),
-        date: String(duplicateDialog.payload.occurredAt ?? "")
-          .slice(0, 10) || new Date().toISOString().slice(0, 10),
+        date: String(duplicateDialog.payload.occurredAt ?? "").slice(0, 10) || todayCivilDate(),
         categoryId: (duplicateDialog.payload.categoryId as string | null) ?? null,
         paymentMethod: (duplicateDialog.payload.paymentMethod as PaymentMethod | null) ?? null,
         scope: (duplicateDialog.payload.scope as TransactionScope) ?? "PERSONAL",

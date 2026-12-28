@@ -157,7 +157,7 @@ test.describe("escopo unificado Pessoal x Profissional", () => {
       const response = await api.post("/api/transactions", {
         headers: { Origin: origin },
         data: {
-          occurredAt: new Date().toISOString().slice(0, 10),
+          occurredAt: new Intl.DateTimeFormat("en-CA", { timeZone: "America/Sao_Paulo" }).format(new Date()),
           paymentMethod: "PIX",
           ...body,
         },
@@ -508,7 +508,7 @@ test.describe("escopo unificado Pessoal x Profissional", () => {
         description: "EN SCOPE EXPENSE",
         merchant: "EN Merchant",
         amount: 120,
-        occurredAt: new Date().toISOString().slice(0, 10),
+        occurredAt: new Intl.DateTimeFormat("en-CA", { timeZone: "America/Sao_Paulo" }).format(new Date()),
         categoryId: alimentacao.id,
         paymentMethod: "PIX",
         scope: "PERSONAL",

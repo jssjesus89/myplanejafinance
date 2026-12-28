@@ -90,6 +90,10 @@ const config: Config = {
       boxShadow: {
         soft: "0 1px 2px 0 rgb(0 0 0 / 0.04), 0 8px 24px -12px rgb(0 0 0 / 0.12)",
         glow: "0 0 0 1px hsl(var(--primary) / 0.15), 0 20px 50px -20px hsl(var(--primary) / 0.35)",
+        bento:
+          "0 1px 2px 0 rgb(15 23 42 / 0.04), 0 18px 40px -24px rgb(15 23 42 / 0.22), inset 0 1px 0 0 rgb(255 255 255 / 0.5)",
+        "bento-dark":
+          "0 1px 2px 0 rgb(0 0 0 / 0.3), 0 22px 48px -26px rgb(0 0 0 / 0.65), inset 0 1px 0 0 rgb(255 255 255 / 0.06)",
       },
       keyframes: {
         "fade-in": {

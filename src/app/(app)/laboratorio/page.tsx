@@ -3,6 +3,8 @@ import { redirect } from "next/navigation";
 import { getAuthenticatedUser } from "@/lib/auth/session";
 import { knownQueryRecord, insightsQuerySchema } from "@/lib/finance/insights-query";
 import { getInsightsDatasetForUser } from "@/lib/insights-service";
+import { getBiDatasetForUser } from "@/lib/bi/service";
+import type { BiDataset } from "@/lib/bi/dataset";
 import { getServerLocale } from "@/lib/i18n/server";
 import { getMessages } from "@/lib/i18n/messages";
 import { InsightsStudio } from "./insights-studio";
@@ -29,6 +31,7 @@ export default async function InsightsLabPage({
     : { scopeView: "all" as const, mode: "nominal" as const };
 
   let initialDataset = null;
+  let initialBiDataset: BiDataset | null = null;
   let loadError = false;
   try {
     initialDataset = await getInsightsDatasetForUser(user.id, {
@@ -42,11 +45,17 @@ export default async function InsightsLabPage({
     console.error("[laboratorio]", error);
     loadError = true;
   }
+  try {
+    initialBiDataset = await getBiDatasetForUser(user.id, { mode: query.mode });
+  } catch (error) {
+    console.warn("[laboratorio:bi]", error instanceof Error ? error.message : "unavailable");
+  }
 
-  // Apenas o DTO estrito (sem entidades Prisma/PII) cruza a fronteira RSC.
+  // Apenas os DTOs estritos (sem entidades Prisma/PII) cruzam a fronteira RSC.
   return (
     <InsightsStudio
       initialDataset={initialDataset}
+      initialBiDataset={initialBiDataset}
       initialLoadError={loadError}
       initialQuery={{
         month: query.month ?? null,

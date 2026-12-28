@@ -103,6 +103,28 @@ export type DemoLoginFailureLock = {
   updatedAt: string;
 };
 
+export type DemoBiWorkspace = {
+  id: string;
+  userId: string;
+  name: string;
+  isDefault: boolean;
+  layoutJson: unknown;
+  visibleWidgets: string[];
+  createdAt: string;
+  updatedAt: string;
+};
+
+export type DemoBiBookmark = {
+  id: string;
+  userId: string;
+  workspaceId: string | null;
+  name: string;
+  filtersJson: unknown;
+  cameraPreset: string | null;
+  createdAt: string;
+  updatedAt: string;
+};
+
 export type DemoState = {
   initialized: boolean;
   users: DemoUserRecord[];
@@ -126,6 +148,8 @@ export type DemoState = {
   passwordHistory: DemoPasswordHistory[];
   recoveryCodes: DemoRecoveryCode[];
   loginFailureLocks: DemoLoginFailureLock[];
+  biWorkspaces: DemoBiWorkspace[];
+  biBookmarks: DemoBiBookmark[];
 };
 
 function iso(date: Date) {
@@ -496,6 +520,8 @@ export async function buildDemoSeed(): Promise<DemoState> {
     ],
     recoveryCodes: [],
     loginFailureLocks: [],
+    biWorkspaces: [],
+    biBookmarks: [],
   };
 }
 

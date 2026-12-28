@@ -290,6 +290,25 @@ export function tryParseMoney(input: unknown): MoneyParseResult {
   };
 }
 
+/** Converte um valor monetário (reais) para centavos inteiros em BigInt. */
+export function moneyToCentsBigInt(value: unknown): bigint {
+  if (typeof value === "bigint") return value;
+  const numeric = typeof value === "number" ? value : Number(value);
+  if (!Number.isFinite(numeric)) return 0n;
+  return BigInt(Math.round(numeric * 100));
+}
+
+/** Converte centavos inteiros em BigInt para número em reais (2 casas exatas). */
+export function centsBigIntToNumber(cents: bigint): number {
+  return Number(cents) / 100;
+}
+
+/** Interpreta um texto monetário e devolve centavos assinados em BigInt (ou null se inválido). */
+export function parseMoneyToCentsBigInt(value: unknown): bigint | null {
+  const parsed = tryParseMoney(value);
+  return parsed.ok ? BigInt(parsed.signedCents) : null;
+}
+
 /** Valor assinado em reais; 0 para vazio/inválido. */
 export function parseSignedAmount(raw: unknown): number {
   const parsed = tryParseMoney(raw);

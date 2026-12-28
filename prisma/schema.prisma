@@ -127,6 +127,8 @@ model User {
   payslips        Payslip[]
   auditLogs       AuditLog[]
   duplicateDismissals DuplicateDismissal[]
+  biWorkspaces    BiWorkspace[]
+  biBookmarks     BiBookmark[]
 
   @@index([email])
 }
@@ -534,4 +536,41 @@ model DuplicateDismissal {
   @@unique([userId, txIdA, txIdB])
   @@index([userId, txIdA])
   @@index([userId, txIdB])
+}
+
+/// Workspace do Estúdio BI: persiste apenas layout validado (x/y/w/h), lista
+/// de widgets visíveis e nome curto. Nunca armazena valores, filtros ou PII.
+model BiWorkspace {
+  id             String       @id @default(cuid())
+  userId         String
+  name           String
+  isDefault      Boolean      @default(false)
+  layoutJson     Json
+  visibleWidgets String[]     @default([])
+  createdAt      DateTime     @default(now())
+  updatedAt      DateTime     @updatedAt
+  user           User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  bookmarks      BiBookmark[]
+
+  @@index([userId])
+  @@index([userId, isDefault])
+}
+
+/// Bookmark de filtros do Estúdio BI: apenas chaves validadas (contas
+/// anonimizadas por id opaco, categorias, escopos, tipos, meses e flag manual)
+/// + preset de câmera. Nunca armazena busca livre, valores monetários ou PII.
+model BiBookmark {
+  id           String       @id @default(cuid())
+  userId       String
+  workspaceId  String?
+  name         String
+  filtersJson  Json
+  cameraPreset String?
+  createdAt    DateTime     @default(now())
+  updatedAt    DateTime     @updatedAt
+  user         User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  workspace    BiWorkspace? @relation(fields: [workspaceId], references: [id], onDelete: SetNull)
+
+  @@index([userId])
+  @@index([userId, workspaceId])
 }

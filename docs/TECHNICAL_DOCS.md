@@ -1,6 +1,25 @@
 # Documentação Técnica — Consultor Financeiro
 
-> **Versão:** 1.12 · **Atualizado em:** 27/12/2026 · **Escopo desta revisão (v1.12):** correção manual
+> **Versão:** 1.13 · **Atualizado em:** 27/12/2026 · **Escopo desta revisão (v1.13):** **Estúdio BI &
+> 3D** no Laboratório Visual (`/laboratorio#bi-studio`) e atalho discreto no `/dashboard`. Inclui grade
+> dinâmica (`react-grid-layout` 3.1.0: `useContainerWidth`, `GridLayout`, `validateLayoutInput`, edição
+> travada por padrão, arraste por alça explícita, redimensionamento por mouse/teclado, galeria e Modo de
+> Foco), `BiFilterProvider` com filtros cruzados (`Zod.strict()`, URL `bi_*` sem colidir com `?detalhe=`/
+> `?month=`/`?view=`/`?account=`) e motor puro em centavos `BigInt` (`src/lib/bi/engine.ts`), KPIs com
+> sparkline/MoM/YoY/bullet, Waterfall com prova de fechamento, Matriz dinâmica (`@tanstack/react-table`
+> 9.3.8) com drill-through, Árvore de Decomposição, Small Multiples, parâmetros What-If (reuso de
+> `simulateAvalanche`), Q&A local determinístico sem IA/LLM (`src/lib/bi/qa-parser.ts`), três gráficos 3D
+> WebGL (`three` 0.188.0 + `@react-three/fiber` 9.8.2 + `@react-three/drei` 10.7.9 via
+> `next/dynamic(ssr:false)`: Topografia de Gastos, Superfície de Amortização & Juros e Cubo Comparativo
+> de Fluxo) com `frameloop="demand"`, presets de câmera, fallback 2D sem WebGL/contextlost, toggle
+> 3D/2D/Tabela, `dispose` explícito e Modo Discreto substituindo a cena por painel mascarado; modelos
+> `BiWorkspace`/`BiBookmark` (migração idempotente `20261228000000_bi_workspaces_bookmarks`) e rotas
+> `/api/bi/workspaces` e `/api/bi/bookmarks` (CSRF, auth, rate limit, 64 KB, anti-IDOR e auditoria sem
+> nomes/filtros/valores); exportações CSV CWE-1236, PNG local em Canvas e impressão limpa auditadas;
+> tokens visuais “Bento Executive Glass”, `prefers-reduced-motion`, paridade pt-BR/en-US e testes
+> Vitest/Playwright dedicados. Mantém a revisão v1.12 descrita a seguir.
+>
+> **Revisão v1.12 (preservada):** correção manual
 > de valores de lançamentos importados com indicador persistente de origem manual. Inclui:
 > `Transaction.manualAmountOverride Boolean @default(false)` (migração idempotente
 > `20261227000000_transaction_manual_amount_override`), parâmetro `manualAmountOverride` e marcação
@@ -115,6 +134,7 @@ são processados no navegador e apenas um payload sanitizado chega ao backend.
 | Linguagem | TypeScript 5.7 estrito |
 | Estilo | Tailwind CSS 3.4 + componentes shadcn-style |
 | Gráficos | Recharts 2.15 + SVG/React puro (sem CDNs/telemetria; `dynamic()` com skeletons e `prefers-reduced-motion`) |
+| BI & 3D | `react-grid-layout` 3.1.0 (`useContainerWidth`/`GridLayout` + `validateLayoutInput`), `@tanstack/react-table` 9.3.8, `three` 0.188.0 + `@react-three/fiber` 9.8.2 + `@react-three/drei` 10.7.9 (`next/dynamic(ssr:false)`, WebGL procedural, fallback 2D; `echarts`/`plotly` não instalados; zero CDN) |
 | Privacidade visual | `PrivacyShieldBar`, Modo Discreto (máscara/auto-blur), Modo Índice Base 100 server-side, `ChartPrivacyBadge`, DTOs Zod `.strict()` |
 | PWA | `src/app/manifest.ts` nativo (`MetadataRoute.Manifest`), `public/sw.js` sem cache financeiro, ícones PNG opacos `any`/`maskable` + `apple-icon.png`, página `/offline` estática, instalação discreta Android/iOS |
 | Banco | PostgreSQL (Neon/Supabase) + Prisma 6.19 |
@@ -246,13 +266,17 @@ src/
     (app)/             dashboard, transações, importar, parecer, reembolsos,
                        câmbio, investimentos, simulador, configurações, manual,
                        laboratorio (Laboratório Visual)
-    api/               route handlers (inclui import/preview-diff, insights/charts e insights/export-audit)
+    api/               route handlers (inclui import/preview-diff, insights/charts, insights/export-audit,
+                       bi/workspaces e bi/bookmarks)
     manifest.ts        Web App Manifest nativo (/manifest.webmanifest)
     apple-icon.png     ícone iOS 180×180 (convenção App Router)
     offline/           página pública offline estática
   components/
     ui/                primitivos shadcn-style
     charts/            gráficos Recharts + charts/studio/ (10 visualizações e ChartCard)
+    bi/                Estúdio BI: provider de filtros, canvas (grid dinâmico), slicers, widget frame,
+                       primitivas, exportações e visuals/ (KPIs, Waterfall, Matriz, Decomposição,
+                       Small Multiples, What-If, Q&A) + three/ (cenas WebGL + wrapper com fallback 2D)
     privacy/           PrivacyPreferencesProvider, PrivacyShieldBar e textos mascarados
     pwa/               PwaRegister e InstallAppCard
   lib/
@@ -266,7 +290,11 @@ src/
                        reconciliação, content-hash (SHA-256 local), diff.ts (motor puro server-side
                        de correlação/diff) e diff-resolution.ts (helpers client-safe)
     insights-service.ts orquestração server-side do Laboratório Visual
-    swr-cache.ts       limpeza de cache SWR em logout/reset/troca de conta
+    bi/                filter-schema (Zod strict + URL + layouts), layout-validation
+                       (validateLayoutInput), dataset (DTO estrito + normalização Base-100),
+                       engine (agregações BigInt, Pivot, decomposição, What-If), qa-parser
+                       (Q&A local determinístico), persistence (BiWorkspace/BiBookmark), service
+    swr-cache.ts       limpeza de cache SWR + estado local BI em logout/reset/troca de conta
     pwa-cache.ts       limpeza do CacheStorage + CLEAR_ALL_CACHES no logout
     markdown.ts        sanitização de URLs para o manual
     repository.ts      camada de dados (Prisma + demo)
@@ -274,8 +302,10 @@ prisma/
   schema.prisma
   seed.ts
   migrations/          migrações idempotentes (inclui 20261222000000_login_failure_lock,
-                       20261224000000_import_diff_detection e
-                       20261224010000_transaction_manual_type_override)
+                       20261224000000_import_diff_detection,
+                       20261224010000_transaction_manual_type_override,
+                       20261227000000_transaction_manual_amount_override e
+                       20261228000000_bi_workspaces_bookmarks)
 public/
   sw.js                Service Worker mínimo (zero cache de dados financeiros)
   icons/               icon-192/512.png (any) + icon-192/512-maskable.png
@@ -415,6 +445,18 @@ scripts/
   automaticamente). Migração idempotente `20261225000000_duplicate_dismissal`; nenhuma descrição,
   valor ou PII é armazenada. Leituras (varredura/dry-run) usam `to_regclass` como fail-safe caso a
   migração ainda não tenha sido aplicada em produção, sem erro ruidoso nem indisponibilidade.
+- **BiWorkspace** — workspace do Estúdio BI (`id`, `userId`, `name` ≤ 40, `isDefault`, `layoutJson`
+  validado por Zod `.strict()` + `validateLayoutInput` do `react-grid-layout/core` em cada breakpoint
+  `lg`/`md`/`sm`/`xs`, `visibleWidgets String[]`, `createdAt`, `updatedAt`; `@@index([userId])` e
+  `@@index([userId, isDefault])`). Persiste somente `i/x/y/w/h` (widgets), nome curto e flag de padrão —
+  nunca valores monetários, filtros ou PII.
+- **BiBookmark** — bookmark de filtros (`id`, `userId`, `workspaceId?` com `onDelete: SetNull`, `name`
+  ≤ 40, `filtersJson` validado por `biPersistedFiltersSchema` estrito, `cameraPreset` em
+  `isometric|top|front|reset`, `createdAt`, `updatedAt`; `@@index([userId])` e
+  `@@index([userId, workspaceId])`). O JSON persistido contém apenas `accounts[]`, `categories[]`,
+  `scopes[]`, `types[]`, `months[]` e `manualOnly` — nunca busca livre, faixa monetária, What-If, nomes
+  de bancos ou PII. Migração idempotente `20261228000000_bi_workspaces_bookmarks`; o reset financeiro
+  limpa workspaces/bookmarks em paridade demo/Prisma e o logout limpa o cache SWR + estado local do BI.
 
 ### Importação multi-documentos
 
@@ -2045,6 +2087,93 @@ Ignoradas/Modo Discreto e en-US + mobile 390 px.
   `transaction.create`, `transaction.update`, `transaction.bulk_category`, `transaction.bulk_scope`) com
   metadados não sensíveis (sem descrição, estabelecimento ou PII) e chamam `revalidateFinancialPaths()`.
 
+### Estúdio BI & 3D (v1.13)
+
+- **Grade dinâmica e experiência executiva:** `/laboratorio#bi-studio` usa `Bento Executive Glass`
+  (superfícies translúcidas com contraste AA, `tabular-nums`, sombras em camadas e transições
+  desativadas em `prefers-reduced-motion` + `@media print` limpo). O canvas (`bi-canvas.tsx`) usa
+  `react-grid-layout` 3.1.0 com `useContainerWidth` + `GridLayout` (sem HOC legado), breakpoints
+  `lg` (12 col)/`md` (8 col) no desktop/tablet e pilha vertical em 1 coluna abaixo de 768px (sem
+  arrastar/redimensionar no toque). A edição é travada por padrão; o botão **Editar layout** habilita
+  alça de arraste explícita (`.bi-drag-handle`), redimensionamento por mouse e por teclado (inputs
+  `range` com papel de slider e rótulos acessíveis), salvamento explícito e debounced (1,2 s) no
+  `BiWorkspace`, **Restaurar padrão**, galeria para ocultar/exibir widgets sem perder posições e
+  **Modo de Foco** em overlay (fecha com `Esc` e devolve o foco ao acionador). O `/dashboard` recebe
+  apenas um link discreto **Painel Executivo BI** (`/laboratorio#bi-studio`), sem alterar a aba padrão.
+- **Estado global e filtros cruzados:** `BiFilterProvider` + `src/lib/bi/filter-schema.ts` (Zod
+  `.strict()`) mantêm `accounts[]`, `categories[]`, `scopes[]`, `types[]`, `months[]`,
+  `amountRangeCents`, `search`, `manualOnly`, `crossFilterSource` (dimensão + valores + multi) e
+  `whatIf`. A URL usa o prefixo `bi_*` (sem colidir com `?detalhe=`, `?month=`, `?view=`, `?account=`,
+  `?mode=`). `toggleCrossFilter(dimension, value, multiSelect)` substitui no clique simples, acumula
+  com Ctrl/Cmd/Shift+clique e limpa ao repetir o valor; a barra de chips `BiFilterChips` mostra filtros
+  ativos com remoção individual e **Limpar tudo**. Slicers laterais (rail desktop / drawer mobile):
+  contas anonimizadas, categorias, período, escopo, tipo, “Somente ajustados manualmente” e busca
+  sanitizada.
+- **Motor puro em centavos `BigInt`:** `src/lib/bi/engine.ts` consome um único `BiDataset` estrito
+  (`src/lib/bi/dataset.ts`, sem `userId`, merchant, notas, descrição crua, nomes de bancos ou
+  fingerprints) e gera todos os widgets de forma coerente: totais, KPIs (MoM/YoY/média 6m/tendência
+  12m), `Waterfall` (`Saldo Inicial + Entradas − Fixas − Variáveis − Encargos = Saldo Final`, com
+  `transfers` neutros e prova `balanced` em centavos), Pivot, decomposição, Small Multiples e What-If.
+  `TRANSFER` e `REFUND` são neutros (não inflam receitas/despesas); `manualAmountOverride` e
+  `manualTypeOverride` são preservados (slicer manual + selo de ajuste no drill-through e contador nos
+  widgets). Nenhuma soma monetária usa float: `money.ts` (`moneyToCentsBigInt`, `centsBigIntToNumber`,
+  `parseMoneyToCentsBigInt`) e `BigInt` são usados até a borda de formatação.
+- **Ferramentas analíticas:** KPIs executivos com `<AmountValue />`/`BiMoney`, sparkline SVG,
+  variação MoM/YoY e barra bullet; **Waterfall** com Recharts + tooltip rico e toggle de transferências;
+  **Matriz Dinâmica (Pivot)** com `@tanstack/react-table` 9.3.8 (`tableFeatures`, sorting multi-coluna
+  com Shift/Ctrl, primeira coluna fixa, data bars, escala de cor, subtotais/total geral e drill-through
+  em Drawer com lista filtrada de lançamentos); **Árvore de Decomposição** interativa (Escopo,
+  Categoria, Conta, Fixa vs. Variável, Reembolsável); **Small Multiples** sincronizados na mesma escala
+  Y (por categoria ou conta anonimizada, com cross-filter no título); **What-If** local (corte de
+  despesas variáveis, aporte extra em dívidas e variação de renda, reutilizando `simulateAvalanche` sem
+  alterar o banco, com aviso educativo CVM); **Q&A local determinístico** (`qa-parser.ts`) com tokens
+  (`tipo:saida`, `categoria:alimentacao`, `conta:Conta 01`, `valor:>500`, `periodo:ultimos-3-meses`,
+  `escopo:pessoal`, `manual:sim`, `texto:...`), autocomplete e sanitização contra XSS — zero IA/LLM/rede.
+- **Gráficos 3D WebGL:** três cenas analíticas (`CashflowLandscape3D` Categoria × Mês × Valor/Índice,
+  `DebtSurface3D` CET × Prazo × Juros por 100 unidades com pontos atuais e de cenário, `AccountFlow3D`
+  Conta anonimizada × Entradas/Saídas/Transferências × Montante/Índice) usando `three` 0.188.0,
+  `@react-three/fiber` 9.8.2 e `@react-three/drei` 10.7.9, sempre carregadas por
+  `next/dynamic(..., { ssr: false })` em componente `"use client"`. `frameloop="demand"`, `dpr={[1,2]}`,
+  invalidação explícita em hover/filtro/câmera, `OrbitControls` com damping e presets
+  `Isométrica/Topo/Frente/Resetar` (sem auto-rotação; animação desligada em `prefers-reduced-motion`),
+  iluminação procedural e materiais `meshStandardMaterial` (sem texturas/HDRIs/CDNs externos). A malha
+  da superfície tem `BufferGeometry`/`Material` descartados explicitamente no unmount; os demais
+  objetos são descartados pelo R3F. Toggle 1-clique **3D | 2D | Tabela** (leitura exata em
+  centavos/pontos e acessibilidade). Se WebGL não existir, o contexto for perdido
+  (`webglcontextlost`) ou o dispositivo for antigo, o widget cai automaticamente na versão 2D
+  equivalente (Recharts) com aviso discreto `bi-webgl-fallback`. No Modo Discreto a cena 3D é
+  substituída por um painel neutro mascarado (`privacy.maskedLabel`), sem geometria/rótulos/valores
+  monetários no Canvas, DOM ou `aria-label`.
+- **CSP, Base-100 e LGPD:** a CSP permanece com `nonce` + `'strict-dynamic'` + `'wasm-unsafe-eval'`
+  (nunca `'unsafe-eval'` em produção) e `connect-src 'self'`; o Service Worker continua sem cache de
+  `/api/*`/RSC. `GET /api/insights/charts?mode=index` inclui o dataset BI já normalizado no servidor
+  (Base 100 = renda do mês corrente; `value` em centésimos de ponto), portanto nenhum valor em reais
+  trafega na rede nesse modo; os widgets 2D/3D e tabelas exibem `pts`. Contas aparecem apenas por alias
+  neutro (`Conta 01`…) e categorias preservam `Category.color`. Exportações de cada widget (CSV via
+  `buildSafeCsv`/CWE-1236, PNG local em Canvas sem bibliotecas externas e impressão via
+  `window.print` + `@media print`) registram `privacy.report_exported` com IDs de auditoria
+  `biKpi/biWaterfall/biPivot/biDecomposition/biSmallMultiples/biWhatIf/biLandscape3D/biDebtSurface3D/
+  biAccountFlow3D`, formato e `anonymizedIndex` (sem valores/PII). `echarts` e `plotly.js` não foram
+  instalados; caso ECharts seja adotado no futuro, apenas `6.1.0` (correção CVE-2026-45249) com
+  `tooltip.formatter` retornando DOM seguro/sem `innerHTML` cru, e nunca `echarts-gl`.
+- **Persistência segura e APIs:** `GET/POST/PATCH/DELETE /api/bi/workspaces` e `/api/bi/bookmarks`
+  exigem `guardRequest` (CSRF) + `requireApiUser`, rate limit por usuário (leitura 120/min; escrita
+  60/5min), corpo limitado a 64 KB (`readJsonLimited`), `Zod.strict()`, `where: { id, userId }` em
+  todas as mutações (404 anti-IDOR; bookmark não vincula workspace de outro usuário →
+  `404 WORKSPACE_NOT_FOUND`) e auditoria `bi.workspace_created/updated/deleted` e
+  `bi.bookmark_created/updated/deleted` apenas com IDs opacos, contadores/booleanos e preset de câmera
+  — nunca nome, filtros, valores ou layout. `validateLayoutInput` normaliza limites por breakpoint e
+  rejeita duplicidades/chaves extras via Zod. O reset financeiro limpa workspaces/bookmarks em
+  demo/Prisma e o logout limpa SWR + preferências locais do BI (`clearBiClientState`).
+- **Testes:** `tests/bi-engine.test.ts` (agregação BigInt/neutros/Waterfall/KPIs/filtros/Pivot/
+  decomposição/Small Multiples/What-If puro/índice sem BRL + `findSensitiveKeysDeep`),
+  `tests/bi-qa-parser.test.ts` (tokens, sinônimos, rejeição de chaves extras, XSS), `tests/bi-persistence.test.ts`
+  (layout `validateLayoutInput`, rotas, CSRF/401/429/413/422, anti-IDOR, auditoria sem PII) e
+  `tests/bi-ui-ssr.test.ts` (Modo Discreto/Índice no SSR sem vazamento em DOM/`aria-label`/`title`);
+  Playwright `e2e/bi-studio.spec.ts` cobre cross-filter/slicers, Drill-through, Foco/Esc, Q&A, edição
+  de layout + bookmark após reload + reset, Modo Índice/Discreto, fallback WebGL 2D + tabela e mobile
+  390px sem overflow, sempre com zero requisições externas e zero violações CSP.
+
 ### Correção manual de valor e indicador de origem (v1.12)
 
 - **Modelo e migração:** `Transaction.manualAmountOverride Boolean @default(false)` (migração
@@ -2151,8 +2280,10 @@ Ignoradas/Modo Discreto e en-US + mobile 390 px.
 | GET | `/api/advisory` | Parecer do consultor: diagnóstico, vazamentos, plano de dívidas e investimentos. |
 | GET | `/api/health` | Health público minimizado: retorna somente `{ "status": "ok" }` (HTTP 200, `Cache-Control: no-store`), sem `mode`, `version` ou status de banco. |
 | GET | `/api/health/details` | Diagnóstico protegido: `Authorization: Bearer <HEALTHCHECK_TOKEN>` (comparação com `crypto.timingSafeEqual` sobre SHA-256) **ou** sessão autenticada. Retorna `{ status, mode, version, db: { configured } }`; sem credencial → `401 UNAUTHENTICATED`. |
-| GET | `/api/insights/charts` | `requireApiUser` + rate limit **60 req/min por usuário** + query Zod `.strict()` (`month`, `range=current|last`, `days` 1–365, `scopeView=all|personal|professional`, `mode=nominal|index`; rejeita `userId` e extras com `422`). Retorna somente `InsightsDataset` estrito (DTOs agregados sanitizados). Em `mode=index` a normalização Base 100 é feita no servidor — nenhum valor absoluto em reais trafega na resposta. Headers: `Cache-Control: private, no-store, max-age=0`, `Vary: Cookie`, `X-Content-Type-Options: nosniff`. `429 RATE_LIMITED` + `Retry-After` ao exceder. |
-| POST | `/api/insights/export-audit` | `guardRequest` (CSRF `Origin` + `Sec-Fetch-Site`) + `requireApiUser` + Zod `.strict()` `{ chartId: enum(10 gráficos + "accountsConsolidated"), format: "CSV"\|"PNG"\|"SVG"\|"PRINT", anonymizedIndex: boolean }`. Grava `AuditLog` `privacy.report_exported` com IP em hash e apenas esses três metadados (sem valores financeiros/descrições/PII); usado também pela exportação CSV/impressão do demonstrativo consolidado anonimizado. |
+| GET | `/api/insights/charts` | `requireApiUser` + rate limit **60 req/min por usuário** + query Zod `.strict()` (`month`, `range=current|last`, `days` 1–365, `scopeView=all|personal|professional`, `mode=nominal|index`; rejeita `userId` e extras com `422`). Retorna `InsightsDataset` estrito (DTOs agregados sanitizados) e `bi` (`BiDataset` estrito do Estúdio BI, sem PII/descrições cruas/merchant). Em `mode=index` tanto os gráficos clássicos quanto o dataset BI são normalizados Base 100 no servidor — nenhum valor absoluto em reais trafega na resposta. Headers: `Cache-Control: private, no-store, max-age=0`, `Vary: Cookie`, `X-Content-Type-Options: nosniff`. `429 RATE_LIMITED` + `Retry-After` ao exceder. |
+| POST | `/api/insights/export-audit` | `guardRequest` (CSRF `Origin` + `Sec-Fetch-Site`) + `requireApiUser` + Zod `.strict()` `{ chartId: enum(10 gráficos + "accountsConsolidated" + IDs BI `biKpi`/`biWaterfall`/`biPivot`/`biDecomposition`/`biSmallMultiples`/`biWhatIf`/`biLandscape3D`/`biDebtSurface3D`/`biAccountFlow3D`), format: "CSV"\|"PNG"\|"SVG"\|"PRINT", anonymizedIndex: boolean }`. Grava `AuditLog` `privacy.report_exported` com IP em hash e apenas esses três metadados (sem valores financeiros/descrições/PII); usado também pela exportação CSV/PNG/impressão do demonstrativo consolidado e dos widgets BI. |
+| GET/POST/PATCH/DELETE | `/api/bi/workspaces` | `requireApiUser` + rate limit (leitura 120/min; escrita 60/5min) + `guardRequest` nas mutações + `readJsonLimited` 64 KB + Zod `.strict()` (`name` ≤ 40, `visibleWidgets` enum único ≥ 1, `layout` `lg/md/sm/xs` com `i/x/y/w/h` validados e normalizados por `validateLayoutInput`; PATCH/DELETE por `id`). Escopo `where: { id, userId }` (404 anti-IDOR); `isDefault` único por usuário; auditoria `bi.workspace_created/updated/deleted` apenas com `workspaceId`, contadores e booleanos (nunca nome/layout/valores). |
+| GET/POST/PATCH/DELETE | `/api/bi/bookmarks` | `requireApiUser` + rate limit (leitura 120/min; escrita 60/5min) + `guardRequest` + `readJsonLimited` 64 KB + Zod `.strict()` (`name` ≤ 40, `workspaceId?` pertencente ao usuário ou `404 WORKSPACE_NOT_FOUND`, `filters` apenas `accounts/categories/scopes/types/months/manualOnly`, `cameraPreset` em `isometric|top|front|reset`). Rejeita busca livre, faixa monetária, What-If e chaves extras; auditoria `bi.bookmark_created/updated/deleted` sem nome/filtros/valores. |
 
 Todas as rotas mutantes usam `await guardRequest(request)` (CSRF `Origin` + `Sec-Fetch-Site`) e
 `requireApiUser` (autenticação + escopo). Respostas `429` incluem `Retry-After` em segundos inteiros,
@@ -2538,7 +2669,7 @@ Sem as chaves Turnstile, a proteção anti-bot degrada graciosamente (dev/test/E
    `DEMO_MODE=true`/`ALLOW_LOCAL_DEMO_MODE=true`/`E2E_DISABLE_RATE_LIMIT=true` em
    `VERCEL_ENV=production` derruba a inicialização.
 4. Build command: `npm run build`.
-5. **Antes do deploy do código (v1.8 em diante, incluindo v1.12)**, aplique as migrações no banco de produção:
+5. **Antes do deploy do código (v1.8 em diante, incluindo v1.13)**, aplique as migrações no banco de produção:
    `npx prisma migrate deploy` (ou `npm run db:deploy`, com `DATABASE_URL` de produção), incluindo
    `20261221000000_transaction_scope`, `20261222000000_login_failure_lock`,
    `20261223000000_multi_account_anonymous` (idempotente: cria `Conta 01` para usuários sem conta,
@@ -2550,7 +2681,9 @@ Sem as chaves Turnstile, a proteção anti-bot degrada graciosamente (dev/test/E
    `Transaction.manualTypeOverride BOOLEAN NOT NULL DEFAULT false`, usado pelo override manual de
    tipo) e `20261227000000_transaction_manual_amount_override` (aditiva e idempotente: adiciona
    `Transaction.manualAmountOverride BOOLEAN NOT NULL DEFAULT false`, usado pelo indicador de valor
-   corrigido manualmente).
+   corrigido manualmente) e `20261228000000_bi_workspaces_bookmarks` (aditiva e idempotente: cria
+   `BiWorkspace`, `BiBookmark`, índices por `userId` e FKs com `onDelete: Cascade`/`SetNull`, sem
+   valores monetários ou PII).
 6. Opcionalmente (recomendado uma vez após o deploy), execute `npm run import:clean-metadata` com
    `DATABASE_URL` de produção para remover `bankCode`/`profileId`/`adapterId` de lotes legados de
    forma idempotente; a leitura (`getLatestImportSummary`) e `GET /api/account` já redigem esses
@@ -2627,7 +2760,7 @@ na porta 3100 com `DEMO_MODE=true` e `ALLOW_LOCAL_DEMO_MODE=true`, allowlist que
 - `npm run ocr:vendor` — copia/baixa e verifica SHA-256 dos assets OCR em `public/ocr/`.
 - `npm run docs:generate` — regenera `docs/REFERENCE.md` e o Apêndice A de `docs/TECHNICAL_DOCS.md`.
 - `npm run docs:pdf` — regenera `docs/Documentacao-Tecnica.pdf` e `docs/Manual-do-Usuario.pdf`
-  (Playwright `page.pdf()`, versão 1.12).
+  (Playwright `page.pdf()`, versão 1.13).
 - `npm run import:clean-metadata` — limpeza idempotente de `ImportBatch.metadata.bank` legado
   (remove `bankCode`/`profileId`/`adapterId`, preservando `balanceVerified`/`openingBalance`).
 
@@ -2637,7 +2770,7 @@ na porta 3100 com `DEMO_MODE=true` e `ALLOW_LOCAL_DEMO_MODE=true`, allowlist que
 npm test
 ```
 
-A suíte cobre **493 casos em 49 arquivos** em `tests/`, incluindo os novos **4 casos de
+A suíte cobre **516 casos em 53 arquivos** em `tests/`, incluindo os novos **4 casos de
 `money.test.ts`** (fonte única monetária em centavos, rejeição de espaços internos, formatos BRL/OFX/Excel
 com ponto decimal de 1–2 casas), **4 casos de `caixa-incident.test.ts`** (fixture CAIXA sintética:
 `5,38 D` literal e recuperação de `538 D`/`5 38 D`/`5, 38 D` pela cadeia de saldos, divergência não
@@ -2674,8 +2807,15 @@ importado, parâmetro explícito e isolamento de lançamento `MANUAL`), os **7 c
 suprimir, parâmetro explícito/limpeza e preservação em edições comuns, `MANUAL` fora do indicador,
 reconstrução de snapshots por valor/data incluindo mês de origem esvaziado, Zod `.strict()`,
 `preservesManualAmount` no diff com preservação/limpeza no `replaceImportedTransaction`, merge de
-candidato de duplicidade e auditoria sem descrição/valores), os **17 casos de
-`import-diff.test.ts`** (hash SHA-256 local determinístico e normalização de texto; correlação pura
+candidato de duplicidade e auditoria sem descrição/valores), os **8 casos de `bi-engine.test.ts`**
+(agregação BigInt 0,10+0,20=0,30, neutralidade TRANSFER/REFUND, KPIs MoM/YoY, Waterfall com prova de
+fechamento, filtros/cross-filter/manualOnly, Pivot e drill-through, decomposição/Small Multiples,
+What-If puro e dataset Base-100 sem valores em reais/PII), os **5 casos de `bi-qa-parser.test.ts`**
+(tokens PT/EN, sinônimos, rejeição de chaves extras/valores inválidos e sanitização XSS), os **7 casos
+de `bi-persistence.test.ts`** (layout `validateLayoutInput`, CRUD/CSRF/401/413/422/anti-IDOR de
+workspaces e bookmarks, filtros persistidos sem busca/faixa/What-If e auditoria sem nomes/valores) e
+os **3 casos de `bi-ui-ssr.test.ts`** (Modo Discreto e Modo Índice no SSR sem valores em DOM,
+`aria-label` ou `title`), os **17 casos de `import-diff.test.ts`** (hash SHA-256 local determinístico e normalização de texto; correlação pura
 1-para-1 de `BANK_STATEMENT`/`CREDIT_CARD`/`PAYSLIP`/`FINANCING_VEHICLE`/`OTHER_EXPENSE` sem colapsar
 duas ocorrências legítimas idênticas no mesmo dia; metadados ignorando nulo/ausente e status/counters;
 `preview-diff` read-only e reimportação idêntica sem duplicar com `AuditLog import.confirmed` só de
@@ -2792,11 +2932,16 @@ npm run test:e2e
 
 A suíte sobe o app em modo demo na porta `3100` (`DEMO_MODE=true`, `ALLOW_LOCAL_DEMO_MODE=true`,
 `E2E_DISABLE_RATE_LIMIT=true`, `NEXT_PUBLIC_APP_URL=http://localhost:3100`). Em CI, o workflow instala o
-Chromium e publica o relatório em caso de falha. São **80 cenários E2E em 20 arquivos**, incluindo o cenário de `e2e/caixa-parsing.spec.ts` (CSV
+Chromium e publica o relatório em caso de falha. São **86 cenários E2E em 21 arquivos**, incluindo o cenário de `e2e/caixa-parsing.spec.ts` (CSV
 sintético CAIXA com `538 D` corrigido para `R$ 5,38`, saldo reconciliado e DOM sem PII), 1 de
 `e2e/manual-amount-override.spec.ts` (correção de valor de lançamento importado com alerta dinâmico,
 selo “Valor ajustado manualmente” persistente na lista/modal/dashboard e preservação após editar a
-descrição), 9 de
+descrição), 6 de `e2e/bi-studio.spec.ts` (cross-filter/slicers sincronizando KPI/Waterfall/Matriz/3D,
+Pivot com drill-through, Modo de Foco com `Esc` restaurando foco, Q&A local, edição de layout por
+teclado + bookmark persistente após reload + restaurar padrão, Modo Índice Base-100 sem BRL na
+rede/DOM e Modo Discreto mascarando DOM/atributos/3D, toggle 3D|2D|Tabela, presets de câmera, fallback
+2D forçado sem WebGL e mobile 390px sem overflow, sempre com zero requisições externas/violações CSP),
+9 de
 `e2e/security-hardening.spec.ts`, 6 de `e2e/insights-studio.spec.ts`, 5 de `e2e/pwa.spec.ts`, 4 de
 `e2e/import-multibank.spec.ts`, 1 de `e2e/multi-account.spec.ts`, 2 de `e2e/import-diff.spec.ts`, 2 de
 `e2e/transaction-type.spec.ts`, 4 de `e2e/duplicates.spec.ts` e os demais cenários de autenticação,
@@ -3358,6 +3503,7 @@ Próximos passos planejados:
 | Edição do tipo de lançamento | `PATCH /api/transactions/[id]` aceita `INCOME`/`EXPENSE`/`REFUND`/`TRANSFER` (Zod `.strict()`, manual ou importado) com isolamento `Category.kind` (fallback automático `outras-receitas`/`outros`; categoria explícita incompatível → `422 CATEGORY_KIND_MISMATCH`), `TRANSFER` neutro, `INCOME` nunca `PENDING`, `EXPENSE` profissional `PENDING`; desvinculação de conciliações (`transferGroupId`/`statementId`/`payslipId`/nota salarial) exige `confirmUnlink: true` (`409 CONFIRM_UNLINK_REQUIRED` + `unlinkContext`) e restaura atomicamente a ponta oposta do par; `EXPENSE` `PROFESSIONAL` `RECEIVED` exige `confirmReversePocket: true` (`409 CONFIRM_REVERSE_POCKET_REQUIRED`) com estorno atômico `GREATEST(0, balance - amount)`; recalcula `MonthlySnapshot` e audita `transaction.update` só com flags/contadores |
 | Override manual do tipo | `Transaction.manualTypeOverride Boolean @default(false)` (migração idempotente `20261224010000_transaction_manual_type_override`) gravado quando o `PATCH` altera o tipo; reconciliações automáticas (`reconcileCrossAccountTransfers`, `reconcilePayslipBankTransactions`, `reconcileExistingUserDuplicates`) e a substituição assistida do diff (`preservesManualType`) respeitam o override e nunca revertem tipo/curadoria; somente `POST /api/transactions/reconcile` (`respectManualOverride: false`) reconverte explicitamente |
 | Override manual de valor | `Transaction.manualAmountOverride Boolean @default(false)` (migração idempotente `20261227000000_transaction_manual_amount_override`) gravado automaticamente quando o `PATCH /api/transactions/[id]` altera `amount` de lançamento importado (`source !== "MANUAL"`), sem possibilidade de supressão por `manualAmountOverride: false`; o parâmetro explícito `manualAmountOverride` marca/desmarca sem alterar o valor (limpeza só é aceita sem mudança de valor) e lançamentos `MANUAL` nunca recebem o indicador; alterações de valor/data recomputam `cleanFingerprint`, reconstroem `MonthlySnapshot` (incluindo o mês de origem esvaziado) e auditam `transaction.update` só com `amountChanged`/`manualAmountOverride` booleanos (sem valores/descrição); `replaceImportedTransaction` limpa o indicador quando o valor do documento muda e preserva quando o valor não muda; diff expõe `preservesManualAmount`, duplicidades priorizam o candidato com valor ajustado manualmente e o selo "Valor ajustado manualmente" + alerta no modal aparecem em `/transacoes`, dashboard, drill-down, revisão de duplicidades e diff (pt-BR/en-US) |
+| Estúdio BI & 3D | Grade dinâmica (`react-grid-layout` 3.1.0 com `useContainerWidth`/`GridLayout`, `validateLayoutInput`, edição travada por padrão, redimensionamento por mouse e teclado, galeria e Modo de Foco), filtros cruzados com URL `bi_*` e `Zod.strict()`, motor puro em centavos `BigInt` (`src/lib/bi/engine.ts`; TRANSFER/REFUND neutros, Waterfall fechando em centavos, Pivot `@tanstack/react-table` 9.3.8, decomposição, Small Multiples, What-If com `simulateAvalanche`, Q&A local determinístico sem IA), gráficos 3D WebGL com `three` 0.188.0 + `@react-three/fiber` 9.8.2 + `@react-three/drei` 10.7.9 carregados via `next/dynamic(ssr:false)` (`frameloop=demand`, presets de câmera, toggle 3D/2D/Tabela, fallback 2D sem WebGL/contextlost, `dispose` explícito, Modo Discreto substitui a cena por painel mascarado e Base-100 normaliza no servidor); modelos `BiWorkspace`/`BiBookmark` (migração `20261228000000_bi_workspaces_bookmarks`) e rotas `/api/bi/workspaces` e `/api/bi/bookmarks` (CSRF, auth, rate limit, 64 KB, anti-IDOR, auditoria sem nomes/filtros/valores; apenas layout x/y/w/h, widgets visíveis, chaves de filtro validadas e preset de câmera); exportação CSV CWE-1236, PNG local e impressão auditadas; zero CDNs/LLMs/texturas externas e CSP preservada (`wasm-unsafe-eval`, sem `unsafe-eval` em produção; `echarts`/`plotly` não instalados) |
 | Metadados e legado de importação | `ImportBatch.metadata.bank` fechado por Zod `.strict()` com `{ accountId, balanceVerified, openingBalance, parserLayer: DEDICATED|PROFILE|GENERIC|SMART_PARSE|MANUAL }` e agregados numéricos (sem `adapterId`/`profileId`/`bankCode`); `npm run import:clean-metadata` remove identificadores legados de forma idempotente e DTOs de leitura/exportação redigem esses campos |
 | Detecção de documento já importado (diff) | `contentHash` SHA-256 hex (64 caracteres) calculado no navegador via WebCrypto sobre os bytes locais (ou texto normalizado NFC/LF), opcional em `ImportBatch` com índice `(userId, documentType, contentHash)` (migração idempotente `20261224000000_import_diff_detection`); lookup por `(userId, documentType, contentHash)` e, em `BANK_STATEMENT`, também por `accountId`; motor puro `src/lib/import/diff.ts` com pareamento determinístico 1-para-1 (`UNCHANGED`/`DIFF_FOUND`/`NEW`; `NEW_DOCUMENT`/`IDENTICAL_DOCUMENT`/`DOCUMENT_WITH_DIFFS`) para todos os `ImportDocumentType`; `POST /api/import/preview-diff` read-only com rate limit 30/5 min por usuário, 2 MB/5.000 linhas e zero PII/`userId`/`externalRef`/nome de banco; nunca envia arquivo bruto ou nome do arquivo |
 | Substituição assistida de lançamentos | `POST /api/import` retrocompatível com `contentHash`, `resolutions` (`KEEP_EXISTING` padrão, `REPLACE` ou `CREATE_NEW`), `expectedUpdatedAt` (optimistic locking → `409 IMPORT_CONFLICT`), `overwriteManualFields` e `confirmReversePocket` em Zod `.strict()`; `REPLACE` atômico (`SELECT ... FOR UPDATE`) preserva categoria/`MerchantRule`/escopo/status de reembolso/conciliação, exige confirmação e ajuste atômico `GREATEST(0, balance - delta)` do `RefundPocket` em despesa `PROFESSIONAL RECEIVED` (`409 CONFIRM_REVERSE_POCKET_REQUIRED`) e bloqueia provisório sobre definitivo (`409 PROVISIONAL_BLOCKED`); `replaceDocumentMetadata` controla o cabeçalho (campos nulos/ausentes nunca sobrescrevem; `overdraftLimit` preservado; retroatividade mantida); `manualAmountOverride` é limpo quando o valor do documento muda e preservado quando o valor não muda; auditoria `import.confirmed` só com `{ documentAlreadyImported, skippedIdenticalCount, replacedCount, keptCount, createdCount, replacedMetadata }` |
@@ -3371,7 +3517,7 @@ Próximos passos planejados:
 
 ### Modelos do banco
 
-Modelos: `User`, `LoginFailureLock`, `EmailToken`, `PasswordHistory`, `RecoveryCode`, `Category`, `Transaction`, `Account`, `Debt`, `RecurringExpense`, `RefundPocket`, `MerchantRule`, `ImportBatch`, `Investment`, `MonthlySnapshot`, `CreditCardStatement`, `Payslip`, `PayslipItem`, `PayslipLoan`, `AuditLog`, `DuplicateDismissal`.
+Modelos: `User`, `LoginFailureLock`, `EmailToken`, `PasswordHistory`, `RecoveryCode`, `Category`, `Transaction`, `Account`, `Debt`, `RecurringExpense`, `RefundPocket`, `MerchantRule`, `ImportBatch`, `Investment`, `MonthlySnapshot`, `CreditCardStatement`, `Payslip`, `PayslipItem`, `PayslipLoan`, `AuditLog`, `DuplicateDismissal`, `BiWorkspace`, `BiBookmark`.
 
 Enums: `EmailTokenPurpose`, `CategoryKind`, `TransactionType`, `ReimbursementStatus`, `TransactionScope`, `ImportSource`, `ImportDocumentType`, `DebtKind`, `PaymentMethod`, `PayslipKind`, `PayslipItemKind`, `InvestmentKind`.
 

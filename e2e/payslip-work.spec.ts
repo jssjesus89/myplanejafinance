@@ -546,7 +546,7 @@ test.describe("holerite, dicionário trabalhista e reembolsos", () => {
     const api = await playwright.request.newContext({ baseURL, storageState });
     try {
       await resetFinancial(api, origin);
-      const today = new Date().toISOString().slice(0, 10);
+      const today = new Intl.DateTimeFormat("en-CA", { timeZone: "America/Sao_Paulo" }).format(new Date());
       const response = await api.post("/api/import", {
         headers: { Origin: origin },
         data: {

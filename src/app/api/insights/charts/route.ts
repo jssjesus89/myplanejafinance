@@ -6,6 +6,7 @@ import {
   queryRecordFromUrl,
 } from "@/lib/finance/insights-query";
 import { getInsightsDatasetForUser } from "@/lib/insights-service";
+import { getBiDatasetForUser } from "@/lib/bi/service";
 import { firstError } from "@/lib/validators";
 
 export const dynamic = "force-dynamic";
@@ -46,9 +47,18 @@ export async function GET(request: Request) {
       scopeView: parsed.data.scopeView,
       mode: parsed.data.mode,
     });
+    // Dataset do Estúdio BI no mesmo payload/rota: em `mode=index` os valores
+    // já saem normalizados em Base-100 no servidor (nunca BRL na rede).
+    let bi: Awaited<ReturnType<typeof getBiDatasetForUser>> | null = null;
+    try {
+      bi = await getBiDatasetForUser(auth.user.id, { mode: parsed.data.mode });
+    } catch (error) {
+      console.warn("[insights/charts] bi", error instanceof Error ? error.message : "unavailable");
+    }
     return json({
       ok: true,
       dataset,
+      bi,
     });
   } catch (error) {
     console.error("[insights/charts]", error);

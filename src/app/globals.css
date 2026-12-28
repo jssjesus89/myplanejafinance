@@ -229,4 +229,131 @@
   .print-only {
     display: block !important;
   }
+
+  /* Estúdio BI: impressão limpa sem controles nem animações de layout. */
+  .bi-grid,
+  .bi-grid .react-grid-item {
+    transition: none !important;
+    transform: none !important;
+    position: static !important;
+    width: 100% !important;
+    height: auto !important;
+    min-height: 220px !important;
+  }
+  .bento-glass {
+    background: #fff !important;
+    backdrop-filter: none !important;
+  }
+}
+
+/* ========================================================================== */
+/* Bento Executive Glass — Estúdio BI (v1.13)                                 */
+/* ========================================================================== */
+
+@layer components {
+  .bento-glass {
+    background:
+      linear-gradient(135deg, hsl(var(--card) / 0.94), hsl(var(--card) / 0.78));
+    backdrop-filter: blur(14px);
+    -webkit-backdrop-filter: blur(14px);
+    box-shadow:
+      0 1px 2px 0 rgb(15 23 42 / 0.04),
+      0 18px 40px -24px rgb(15 23 42 / 0.22),
+      inset 0 1px 0 0 hsl(0 0% 100% / 0.55);
+  }
+
+  .dark .bento-glass {
+    background:
+      linear-gradient(135deg, hsl(var(--card) / 0.92), hsl(var(--card) / 0.76));
+    box-shadow:
+      0 1px 2px 0 rgb(0 0 0 / 0.3),
+      0 22px 48px -26px rgb(0 0 0 / 0.65),
+      inset 0 1px 0 0 hsl(0 0% 100% / 0.06);
+  }
+
+  .bento-card {
+    background:
+      linear-gradient(180deg, hsl(var(--card) / 0.94), hsl(var(--card) / 0.86));
+  }
+
+  .dark .bento-card {
+    background:
+      linear-gradient(180deg, hsl(var(--card) / 0.94), hsl(var(--card) / 0.84));
+  }
+
+  /* Grid dinâmico (react-grid-layout v3) — alças acessíveis e transições suaves. */
+  .bi-grid {
+    position: relative;
+    transition: height 200ms ease;
+  }
+  .bi-grid .react-grid-item {
+    transition: transform 200ms ease, width 200ms ease, height 200ms ease;
+  }
+  .bi-grid .react-grid-item.react-draggable-dragging,
+  .bi-grid .react-grid-item.resizing {
+    transition: none;
+    z-index: 30;
+    will-change: transform, width, height;
+  }
+  .bi-grid .react-grid-item.react-grid-placeholder {
+    border-radius: 1rem;
+    background: hsl(var(--primary) / 0.14) !important;
+    border: 1px dashed hsl(var(--primary) / 0.5);
+    opacity: 1;
+  }
+  .bi-grid .react-grid-item > .react-resizable-handle {
+    position: absolute;
+    width: 22px;
+    height: 22px;
+    right: 2px;
+    bottom: 2px;
+    opacity: 0.55;
+    cursor: se-resize;
+    border-radius: 6px;
+  }
+  .bi-grid .react-grid-item > .react-resizable-handle::after {
+    content: "";
+    position: absolute;
+    right: 5px;
+    bottom: 5px;
+    width: 7px;
+    height: 7px;
+    border-right: 2px solid hsl(var(--primary));
+    border-bottom: 2px solid hsl(var(--primary));
+  }
+  .bi-grid-editing .react-grid-item {
+    outline: 1px dashed hsl(var(--primary) / 0.35);
+    outline-offset: 2px;
+    border-radius: 1rem;
+  }
+  .bi-grid .bi-drag-handle {
+    touch-action: none;
+  }
+  .bi-grid-editing .bi-drag-handle {
+    cursor: grab;
+  }
+  .bi-grid-editing .bi-drag-handle:active {
+    cursor: grabbing;
+  }
+  .bi-grid input[type="range"] {
+    accent-color: hsl(var(--primary));
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.001ms !important;
+    scroll-behavior: auto !important;
+  }
+  .bi-grid,
+  .bi-grid .react-grid-item {
+    transition: none !important;
+  }
 }

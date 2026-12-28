@@ -3,6 +3,7 @@ import { redirect } from "next/navigation";
 import {
   ArrowRight,
   ArrowUpDown,
+  BarChart3,
   CalendarDays,
   HandCoins,
   Landmark,
@@ -256,7 +257,12 @@ export default async function DashboardPage({
             }
             detailParam={initialDetail ?? undefined}
           />
-          <div className="flex gap-2">
+          <div className="flex flex-wrap gap-2">
+            <Button asChild variant="ghost" className="text-muted-foreground" data-testid="dashboard-bi-link">
+              <Link href="/laboratorio#bi-studio">
+                <BarChart3 className="size-4" /> {t("dashboard.biPanel")}
+              </Link>
+            </Button>
             <Button asChild variant="outline">
               <Link href="/importar">
                 <UploadCloud className="size-4" /> {t("dashboard.import")}

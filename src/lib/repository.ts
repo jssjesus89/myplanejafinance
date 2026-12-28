@@ -3875,6 +3875,8 @@ export async function resetFinancialData(
     state.refundPockets.set(userId, 0);
     state.accountFingerprints = {};
     state.duplicateDismissals = [];
+    state.biWorkspaces = [];
+    state.biBookmarks = [];
     const primaryDemoAccount =
       state.accounts
         .slice()
@@ -3933,6 +3935,8 @@ export async function resetFinancialData(
     const snapshots = await tx.monthlySnapshot.deleteMany({ where: { userId } });
     const creditCardStatements = await tx.creditCardStatement.deleteMany({ where: { userId } });
     const payslips = await tx.payslip.deleteMany({ where: { userId } });
+    await tx.biBookmark.deleteMany({ where: { userId } });
+    await tx.biWorkspace.deleteMany({ where: { userId } });
     await tx.refundPocket.upsert({
       where: { userId },
       create: { userId, balance: 0 },

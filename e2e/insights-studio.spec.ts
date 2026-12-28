@@ -215,7 +215,7 @@ test.describe("Laboratório Visual — privacidade, gráficos e LGPD", () => {
     const categoryList = categoriesBody.categories ?? categoriesBody.items ?? [];
     const foodCategory = categoryList.find((category) => category.slug === "alimentacao");
     const salaryCategory = categoryList.find((category) => category.slug === "salario");
-    const today = new Date().toISOString().slice(0, 10);
+    const today = new Intl.DateTimeFormat("en-CA", { timeZone: "America/Sao_Paulo" }).format(new Date());
     for (const payload of [
       {
         type: "INCOME",
@@ -345,7 +345,7 @@ test.describe("Laboratório Visual — privacidade, gráficos e LGPD", () => {
         type: "EXPENSE",
         description: '=HYPERLINK("http://evil.example")',
         amount: 42,
-        occurredAt: new Date().toISOString().slice(0, 10),
+        occurredAt: new Intl.DateTimeFormat("en-CA", { timeZone: "America/Sao_Paulo" }).format(new Date()),
         scope: "PROFESSIONAL",
         source: "MANUAL",
         paymentMethod: "CREDIT_CARD",
@@ -370,7 +370,7 @@ test.describe("Laboratório Visual — privacidade, gráficos e LGPD", () => {
         type: "EXPENSE",
         description: "Despesa pessoal sintética",
         amount: 100,
-        occurredAt: new Date().toISOString().slice(0, 10),
+        occurredAt: new Intl.DateTimeFormat("en-CA", { timeZone: "America/Sao_Paulo" }).format(new Date()),
         categoryId: foodCategory?.id,
         scope: "PERSONAL",
         source: "MANUAL",

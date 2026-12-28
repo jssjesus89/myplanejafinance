@@ -1,6 +1,6 @@
 # Manual do Usuário — Consultor Financeiro
 
-> Versão 1.12 · Atualizado em dezembro de 2026
+> Versão 1.13 · Atualizado em dezembro de 2026
 >
 > Este manual é a fonte oficial de uso do produto. A página **Manual do usuário** dentro da aplicação
 > renderiza exatamente este arquivo.
@@ -1770,8 +1770,82 @@ Cada card de gráfico traz:
 ### 21.4 Isolamento de sessão
 
 Ao sair da conta, encerrar todas as sessões, excluir a conta ou zerar os dados financeiros, o app
-limpa o cache de dados em memória do navegador (SWR) e os cookies de sessão, evitando que
-informações financeiras anteriores permaneçam visíveis em dispositivos compartilhados.
+limpa o cache de dados em memória do navegador (SWR), o estado local do Estúdio BI e os cookies de
+sessão, evitando que informações financeiras anteriores permaneçam visíveis em dispositivos
+compartilhados.
+
+### 21.5 Estúdio BI & 3D (novo na v1.13)
+
+No topo de **Laboratório Visual** (`/laboratorio`, atalho `/laboratorio#bi-studio`) está o **Estúdio BI
+& 3D**; o Dashboard ganhou apenas um atalho discreto **Painel Executivo BI** para abri-lo, sem alterar
+a aba padrão *Conta corrente*. As 10 visualizações clássicas continuam disponíveis logo abaixo. Tudo
+roda no seu navegador/servidor com dados sanitizados e em centavos inteiros (nenhum valor é enviado a
+Power BI, CDNs, fontes remotas ou LLMs).
+
+- **Slicers e cross-filtering:** o painel lateral (ou Drawer **Filtros** no celular) tem filtros de
+  **Contas anonimizadas** (`Conta 01`, `Conta 02`…), **Categorias** (mantendo a cor original),
+  **Período**, **Escopo** (Pessoal/Profissional), **Tipo**, **Somente ajustados manualmente** (inclui
+  valores/tipos corrigidos manualmente) e busca sanitizada. Os filtros ativos aparecem em chips no
+  topo com **Limpar tudo** e são sincronizados na URL (`bi_*`, sem mexer em `?detalhe=`, `?month=`,
+  `?view=` nem `?account=`). Clicar em um título de **Small Multiples** ou em uma barra/prisma 3D
+  aplica **cross-filter** em todos os widgets; **Ctrl/Cmd/Shift+clique** acumula valores e clicar de
+  novo no mesmo valor limpa. Transferências (`TRANSFER`) e estornos (`REFUND`) são neutros e nunca
+  inflam entradas/saídas.
+- **KPIs executivos:** cards de **Entradas**, **Saídas** e **Resultado/Fluxo livre** com valor em
+  destaque, mini-tendência de 12 meses (sparkline), variação **MoM** (e **YoY** quando há histórico),
+  barra bullet contra a média de 6 meses ou a meta de poupança de 20% e selo de ajustes manuais.
+- **Waterfall — Ponte de Caixa:** `Saldo inicial → +Entradas → −Saídas fixas → −Saídas variáveis →
+  −Encargos/Juros → ±Transferências neutras → Saldo final`, com selo **“Fechamento conferido em
+  centavos”** e opção de exibir/ocultar transferências neutras. Use o tooltip rico para ver
+  participação, variação e mini-tendência.
+- **Matriz Dinâmica (Pivot):** alterne entre **Escopo → Categoria → Conta** e **Ano → Trimestre →
+  Mês**, expanda/recolha cada nível, ordene várias colunas com **Shift/Ctrl+clique** no cabeçalho
+  (primeira coluna fixa), veja barras de dados e escala de cor sutis, subtotais e total geral. Clique
+  em qualquer célula de Entradas/Saídas/Resultado/Lançamentos para abrir o **Drill-through** com os
+  lançamentos que compõem o valor (descrição sanitizada, categoria, conta anonimizada, valor e selo
+  “Valor ajustado manualmente” quando aplicável; `Esc` fecha).
+- **Árvore de Decomposição:** escolha **Explicar saídas** ou **Explicar receitas** e clique nos ramos
+  para escolher a próxima dimensão (Escopo, Categoria, Conta, Fixa vs. Variável, Reembolsável).
+- **Small Multiples:** grade sincronizada na mesma escala Y comparando a trajetória mensal das
+  principais **Categorias** ou **Contas**; o título de cada mini-gráfico funciona como cross-filter.
+- **Parâmetros What-If:** sliders de **corte em despesas variáveis (%)**, **aporte extra mensal em
+  dívidas** e **variação hipotética de renda (%)** recalculam em tempo real fluxo livre projetado,
+  prazo de quitação, juros e curva de amortização (Avalanche), sem alterar nada no banco. É uma
+  simulação educativa local — não constitui recomendação de investimento (CVM).
+- **Q&A estruturado local:** barra **“Pergunte aos seus dados”** com autocomplete de tokens
+  (`tipo:saida`, `categoria:alimentacao`, `conta:"Conta 01"`, `valor:>500`,
+  `periodo:ultimos-3-meses`, `escopo:pessoal`, `manual:sim`, `texto:...`). Nenhuma pergunta sai do
+  dispositivo/servidor e não há IA externa; tokens inválidos exibem erro em texto e conteúdo malicioso
+  é sanitizado.
+- **Layout editável e galeria (desktop ≥ 768 px):** o layout fica **travado por padrão**; clique em
+  **Editar layout** para arrastar pela alça, redimensionar com o mouse ou pelas alças acessíveis de
+  teclado (setas), salvar (automático com debounce ou botão **Salvar layout**) ou **Restaurar padrão**.
+  A **Galeria de widgets** oculta/reexibe widgets sem perder as posições salvas. No celular
+  (< 768 px) os widgets ficam em **pilha vertical** e arrastar/redimensionar fica desativado.
+- **Modo de Foco:** o botão de expandir no cabeçalho (ou no menu do widget) abre o widget em tela
+  cheia; `Esc` fecha e devolve o foco ao botão acionador.
+- **Bookmarks:** digite um nome e clique em **Salvar bookmark** para guardar o layout atual, os
+  filtros validados (contas, categorias, escopo, tipo, meses, somente manuais) e o preset de câmera.
+  Clique no bookmark para reaplicá-lo (sobrevive a reload); o lixo exclui. Nunca são salvos busca
+  livre, faixas monetárias, valores ou PII.
+- **Gráficos 3D analíticos:** **Topografia de Gastos 3D** (Categoria × Mês × Valor/Índice, barras
+  chanfradas na cor da categoria; clique aplica cross-filter), **Superfície de Amortização & Juros 3D**
+  (CET mensal × Prazo × custo de juros por 100 unidades, com pontos das dívidas atuais e do cenário
+  What-If) e **Cubo Comparativo de Fluxo 3D** (Conta anonimizada × Entradas/Saídas/Transferências ×
+  valor/índice, nas cores semânticas verde/vermelho/azul). Arraste para orbitar, use a roda para zoom,
+  escolha presets **Isométrica/Topo/Frente/Resetar** e alterne em 1 clique **3D | 2D | Tabela** (a
+  tabela acessível mostra os mesmos dados em centavos/pontos). Se o dispositivo não tiver WebGL ou o
+  contexto for perdido, o app avisa e exibe automaticamente a versão 2D equivalente. No **Modo
+  Discreto** a cena 3D é substituída por um painel neutro mascarado, sem valores no Canvas, DOM ou
+  `aria-label`; no **Modo Índice (Base 100)** todos os gráficos, tabelas e 3D usam `pts` (nenhum real
+  trafega na rede). Zero texturas/HDRIs/CDNs externos.
+- **Exportações auditadas:** no menu `…` de cada widget, **Exportar CSV** (sanitizado contra fórmulas
+  CWE-1236), **Exportar PNG** (gerado localmente em Canvas, com marca d'água em Base 100/Discreto) e
+  **Imprimir** (`@media print` limpo). Todas registram `privacy.report_exported` sem PII/valores. Em
+  Modo Discreto ou Índice, nenhum valor em reais é exportado.
+- **Privacidade:** workspaces/bookmarks guardam apenas layout (`x, y, w, h`), widgets visíveis, chaves
+  de filtro validadas e preset de câmera; auditoria registra apenas ação/IDs opacos/contadores. O
+  logout e o reset financeiro limpam também o estado local do BI.
 
 ---
 

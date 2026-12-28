@@ -69,7 +69,24 @@ export const chartIdSchema = z.enum(CHART_IDS);
 export type ChartId = z.infer<typeof chartIdSchema>;
 /** Identificador de auditoria para exportação do demonstrativo consolidado. */
 export const ACCOUNTS_CONSOLIDATED_EXPORT_ID = "accountsConsolidated" as const;
-export const exportReportIdSchema = z.enum([...CHART_IDS, ACCOUNTS_CONSOLIDATED_EXPORT_ID]);
+/** Identificadores de auditoria dos widgets do Estúdio BI (CSV/PNG/PRINT). */
+export const BI_EXPORT_REPORT_IDS = [
+  "biKpi",
+  "biWaterfall",
+  "biPivot",
+  "biDecomposition",
+  "biSmallMultiples",
+  "biWhatIf",
+  "biLandscape3D",
+  "biDebtSurface3D",
+  "biAccountFlow3D",
+] as const;
+export type BiExportReportId = (typeof BI_EXPORT_REPORT_IDS)[number];
+export const exportReportIdSchema = z.enum([
+  ...CHART_IDS,
+  ACCOUNTS_CONSOLIDATED_EXPORT_ID,
+  ...BI_EXPORT_REPORT_IDS,
+]);
 export type ExportReportId = z.infer<typeof exportReportIdSchema>;
 
 export const insightsModeSchema = z.enum(["nominal", "index"]);

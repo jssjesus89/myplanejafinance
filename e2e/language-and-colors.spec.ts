@@ -95,7 +95,7 @@ test.describe("idioma e cores semânticas", () => {
     const other = bySlug("compras-outros")!;
     expect(salary && food && other).toBeTruthy();
 
-    const today = new Date().toISOString().slice(0, 10);
+    const today = new Intl.DateTimeFormat("en-CA", { timeZone: "America/Sao_Paulo" }).format(new Date());
     const runId = Date.now();
     const payloads = [
       {

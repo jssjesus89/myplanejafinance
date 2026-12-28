@@ -1,6 +1,6 @@
 # User Manual — Consultor Financeiro
 
-> Version 1.12 - Updated December 2026
+> Version 1.13 - Updated December 2026
 >
 > This manual is the official product usage source in English. The **User manual** page inside the
 > application (when the interface language is **English (US)**) renders exactly this file. In
@@ -1436,8 +1436,79 @@ Every chart card includes:
 ### 21.4 Session isolation
 
 When signing out, signing out all sessions, deleting the account or resetting financial data, the app
-clears the in-memory browser data cache (SWR) and session cookies, preventing previous financial
-information from remaining visible on shared devices.
+clears the in-memory browser data cache (SWR), the BI Studio local state and session cookies,
+preventing previous financial information from remaining visible on shared devices.
+
+### 21.5 BI & 3D Studio (new in v1.13)
+
+At the top of **Visual Lab** (`/laboratorio`, shortcut `/laboratorio#bi-studio`) is the **BI & 3D
+Studio**; the Dashboard gained only a discreet **BI Executive Panel** shortcut to open it, without
+changing the default *Checking account* tab. The 10 classic visualizations remain available right
+below. Everything runs in your browser/server with sanitized data and integer cents (no data is sent
+to Power BI, CDNs, remote fonts or LLMs).
+
+- **Slicers and cross-filtering:** the side panel (or **Filters** drawer on mobile) offers
+  **Anonymized accounts** (`Conta 01`, `Conta 02`…), **Categories** (keeping the original color),
+  **Period**, **Scope** (Personal/Work), **Type**, **Only manually adjusted** (includes manually
+  corrected amounts/types) and sanitized search. Active filters appear as chips at the top with
+  **Clear all** and sync to the URL (`bi_*`, never touching `?detalhe=`, `?month=`, `?view=` or
+  `?account=`). Clicking a **Small Multiples** title or a 3D bar/prism applies **cross-filter** to
+  every widget; **Ctrl/Cmd/Shift+click** accumulates values and clicking the same value again clears
+  it. `TRANSFER` and `REFUND` are neutral and never inflate income/expenses.
+- **Executive KPIs:** **Income**, **Expenses** and **Result/Free cash flow** cards with highlighted
+  value, 12-month sparkline, **MoM** (and **YoY** when history exists), bullet bar against the
+  6-month average or the 20% savings target, and a manual-adjustment badge.
+- **Waterfall — Cash Bridge:** `Opening balance → +Income → −Fixed expenses → −Variable expenses →
+  −Charges/Interest → ±Neutral transfers → Closing balance`, with a **“Closing verified in cents”**
+  badge and an option to show/hide neutral transfers. Rich tooltips show share, change and
+  mini-trend.
+- **Dynamic Matrix (Pivot):** switch between **Scope → Category → Account** and **Year → Quarter →
+  Month**, expand/collapse each level, multi-sort columns with **Shift/Ctrl+click** on the header
+  (first column pinned), view data bars and subtle color scaling, subtotals and grand total. Click
+  any Income/Expenses/Result/Transactions cell to open **Drill-through** with the transactions that
+  compose the value (sanitized description, category, anonymized account, amount and “Manually
+  adjusted amount” badge when applicable; `Esc` closes).
+- **Decomposition Tree:** choose **Explain expenses** or **Explain income** and click branches to
+  choose the next dimension (Scope, Category, Account, Fixed vs. Variable, Reimbursable).
+- **Small Multiples:** synced grid on the same Y scale comparing the monthly path of top
+  **Categories** or **Accounts**; each mini-chart title acts as a cross-filter.
+- **What-If Parameters:** sliders for **variable expense cut (%)**, **extra monthly debt payment**
+  and **hypothetical income change (%)** recalculate projected free cash flow, payoff term, interest
+  and amortization curve (Avalanche) in real time without changing the database. Local educational
+  simulation — not investment advice (CVM).
+- **Local structured Q&A:** **“Ask your data”** bar with token autocomplete (`tipo:saida`,
+  `categoria:alimentacao`, `conta:"Conta 01"`, `valor:>500`, `periodo:ultimos-3-meses`,
+  `escopo:pessoal`, `manual:sim`, `texto:...`). No question leaves the device/server and there is no
+  external AI; invalid tokens show a text error and malicious content is sanitized.
+- **Editable layout and gallery (desktop ≥ 768 px):** the layout is **locked by default**; click
+  **Edit layout** to drag by the handle, resize with the mouse or accessible keyboard sliders
+  (arrow keys), save (debounced auto-save or **Save layout** button) or **Restore default**. The
+  **Widget gallery** hides/shows widgets without losing saved positions. On mobile (< 768 px)
+  widgets stack in one column and drag/resize is disabled.
+- **Focus Mode:** the expand button in the header (or widget menu) opens the widget full screen;
+  `Esc` closes it and returns focus to the trigger button.
+- **Bookmarks:** type a name and click **Save bookmark** to store the current layout, validated
+  filters (accounts, categories, scope, type, months, manual-only) and camera preset. Click a
+  bookmark to reapply it (survives reload); the trash icon deletes it. Free search, amount ranges,
+  values and PII are never saved.
+- **Analytical 3D charts:** **3D Expense Landscape** (Category × Month × Amount/Index, chamfered bars
+  in the category color; click applies cross-filter), **3D Amortization & Interest Surface** (monthly
+  CET × Term × interest cost per 100 units, with current debt points and What-If scenario points) and
+  **3D Cashflow Comparison Cube** (anonymized account × Income/Expenses/Transfers × amount/index, in
+  the semantic green/red/blue colors). Drag to orbit, wheel to zoom, choose **Isometric/Top/Front/
+  Reset** presets and switch with one click **3D | 2D | Table** (the accessible table shows the same
+  data in cents/points). If the device lacks WebGL or the context is lost, the app warns and
+  automatically renders the equivalent 2D version. In **Stealth Mode** the 3D scene is replaced by a
+  neutral masked panel, with no values in Canvas, DOM or `aria-label`; in **Index Mode (Base 100)**
+  every chart, table and 3D view uses `pts` (no cash amount travels over the network). Zero external
+  textures/HDRIs/CDNs.
+- **Audited exports:** in each widget’s `…` menu, **Export CSV** (sanitized against CWE-1236 formula
+  injection), **Export PNG** (generated locally on Canvas, watermarked in Base 100/Stealth) and
+  **Print** (clean `@media print`). All log `privacy.report_exported` without PII/values. In Stealth
+  or Index mode no cash amount is exported.
+- **Privacy:** workspaces/bookmarks store only layout (`x, y, w, h`), visible widgets, validated
+  filter keys and camera preset; audit logs record only action/opaque IDs/counters. Logout and
+  financial reset also clear the BI local state.
 
 ---
 

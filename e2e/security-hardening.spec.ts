@@ -47,7 +47,7 @@ async function createTransaction(
   const response = await api.post("/api/transactions", {
     headers: { Origin: origin },
     data: {
-      occurredAt: new Date().toISOString().slice(0, 10),
+      occurredAt: new Intl.DateTimeFormat("en-CA", { timeZone: "America/Sao_Paulo" }).format(new Date()),
       paymentMethod: "PIX",
       source: "MANUAL",
       ...data,

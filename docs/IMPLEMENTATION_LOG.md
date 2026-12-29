@@ -1,6 +1,6 @@
 # Registro de Implementações, Implantações e Configurações — Consultor Financeiro
 
-> **Projeto:** Consultor Financeiro (myplanejafinance) · **Atualizado em:** 28/12/2026 22:25:14 · **Última versão registrada:** 1.13
+> **Projeto:** Consultor Financeiro (myplanejafinance) · **Atualizado em:** 28/12/2026 22:33:00 · **Última versão registrada:** 1.13
 >
 > Arquivo gerado automaticamente por `scripts/operations-log.mjs` a partir de `docs/operations-log.json`. Não edite manualmente: use os comandos `npm run log:*` e versione os dois arquivos juntos.
 
@@ -19,10 +19,10 @@ npm run log:check    # valida integridade e ausência de segredos
 ## Resumo
 
 - **Implementações registradas:** 8
-- **Implantações registradas:** 2
+- **Implantações registradas:** 3
 - **Snapshots de configuração:** 2
 - **Última implementação:** Corrige hidratação do Laboratório Visual, auditoria npm e flake E2E (28/12/2026 22:25:13)
-- **Última implantação:** Produção · Concluída · 28/12/2026 21:16:07
+- **Última implantação:** Produção · Concluída · 28/12/2026 22:33:00
 
 ## Última configuração registrada
 
@@ -163,7 +163,7 @@ Arquivos locais de ambiente presentes (sem leitura de conteúdo): nenhum.
 
 ### 28/12/2026 22:25:13 — Corrige hidratação do Laboratório Visual, auditoria npm e flake E2E
 
-**ID:** `impl-20261228-222513` · **Versão:** 1.13 · **Tipo:** Correção · **Status:** Pendente de commit/deploy
+**ID:** `impl-20261228-222513` · **Versão:** 1.13 · **Tipo:** Correção · **Status:** Implantado
 
 **Git:** branch `main` · HEAD `59519a3` · árvore com alterações locais · “docs: registra implantação da v1.13 em produção” · 22 files changed, 104 insertions(+), 326 deletions(-)
 
@@ -203,6 +203,8 @@ Arquivos locais de ambiente presentes (sem leitura de conteúdo): nenhum.
 - Arquivos de configuração alterados: package.json (alterado), package-lock.json (alterado).
 - Dependências: +0, −0, 1 versão(ões) alterada(s).
 - **Dependências alteradas:** `resend 4.8.0 → 6.51.2`
+
+**Implantações vinculadas:** `dep-20261228-223300` (Produção · Concluída · 28/12/2026 22:33:00)
 
 ### 28/12/2026 19:56:41 — Integridade rígida na importação (P0), documentação v1.13 e rotina de registro operacional
 
@@ -340,6 +342,7 @@ Motor puro em centavos/data UTC, DuplicateDismissal (migração 20261225000000),
 
 | Data | Ambiente | Status | Versão | Commit | URL | Implementação | Observação |
 | --- | --- | --- | --- | --- | --- | --- | --- |
+| 28/12/2026 22:33:00 | Produção | Concluída | 1.13 | `eb57982` | https://myplanejafinance.vercel.app | `impl-20261228-222513` | Deploy automático Vercel via push em main; produção validada (health 200 e nova build). CI 52425038593 verde: typecheck, lint, unit-tests (539), build, security-audit (0 vulnerabilidades) e e2e (88/88 em 3,9 min). |
 | 28/12/2026 21:16:07 | Produção | Concluída | 1.13 | `00ab5ef` | https://myplanejafinance.vercel.app | `impl-20261228-195641` | Deploy automático Vercel via push em main; produção validada (health 200 e nova build). CI: typecheck, lint, unit-tests e build OK; e2e (2 testes pré-existentes em insights-studio) e security-audit (resend/domutils) falharam como no commit base 696ec71. |
 | 28/12/2026 19:56:43 | Produção | Pronta/Ready | 1.13 | `696ec71` | https://myplanejafinance.vercel.app | — | Linha de base v1.13 publicada em produção; confirmar no painel Vercel. |
 

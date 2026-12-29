@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "project": "Consultor Financeiro (myplanejafinance)",
   "createdAt": "2026-12-28T22:33:53.469Z",
-  "updatedAt": "2026-12-29T01:25:14.683Z",
+  "updatedAt": "2026-12-29T01:33:00.834Z",
   "implementations": [
     {
       "id": "impl-20261228-222513",
@@ -11,7 +11,7 @@
       "title": "Corrige hidratação do Laboratório Visual, auditoria npm e flake E2E",
       "version": "1.13",
       "type": "fix",
-      "status": "pending",
+      "status": "deployed",
       "summary": "Normaliza a moeda compacta entre Node 20 e Chromium (elimina erro React #418 no Estúdio BI), atualiza resend para 6.51.2 (npm audit limpo) e centraliza helper E2E de locale com retry em erro transitório de rede.",
       "details": "**Hidratação do Laboratório Visual:** `src/lib/i18n/compact.ts` (`formatCompactCurrencyForLocale`/`normalizeCompactCurrency`) normaliza a saída de moeda compacta entre versões de ICU (Node 20 x Chromium), removendo zeros decimais redundantes (`R$ 1,0 mil` → `R$ 1 mil`) e padronizando espaços. `src/components/privacy/privacy-provider.tsx` e `src/lib/utils.ts` passaram a usar o helper, eliminando o erro React #418 no SSR do Estúdio BI & 3D (small multiples e demais formatadores compactos). Testes unitários adicionados em `tests/i18n-and-tones.test.ts`, incluindo casos sintéticos do ICU do Node 20. Cobertura: **539 testes Vitest em 56 arquivos**.\n\n**Security-audit:** `resend` atualizado de `^4.8.0` para `^6.51.2` (dependências `postal-mime`/`standardwebhooks`), removendo a cadeia vulnerável `@react-email/render` → `html-to-text` → `htmlparser2` → `domutils`. `npm audit --audit-level=high` agora retorna 0 vulnerabilidades. `SECURITY.md`, `docs/TOOLS_AND_RESOURCES.md` e `docs/Ferramentas e Recursos.pdf` atualizados.\n\n**E2E:** helper compartilhado `e2e/api-helpers.ts` com `setLocale` e retry único apenas para erros transitórios de rede (`ECONNRESET`/`EPIPE`/`ETIMEDOUT`), adotado pelos 11 specs; evita o flake de conexão keep-alive no `bi-studio` sem mascarar respostas HTTP inválidas.\n\n**Documentação:** nota de revisão em `docs/TECHNICAL_DOCS.md` e PDFs técnico e de ferramentas regenerados.",
       "verification": [
@@ -161,7 +161,9 @@
           "ciChanged": []
         }
       },
-      "deploymentIds": [],
+      "deploymentIds": [
+        "dep-20261228-223300"
+      ],
       "source": "manual"
     },
     {
@@ -736,6 +738,25 @@
     }
   ],
   "deployments": [
+    {
+      "id": "dep-20261228-223300",
+      "recordedAt": "2026-12-29T01:33:00.096Z",
+      "recordedAtLocal": "28/12/2026 22:33:00",
+      "environment": "production",
+      "status": "success",
+      "provider": "Vercel",
+      "url": "https://myplanejafinance.vercel.app",
+      "version": "1.13",
+      "commit": {
+        "hash": "eb57982aa38d2e1213d0d3a65ee36b96ddfeb3a3",
+        "short": "eb57982"
+      },
+      "implementationId": "impl-20261228-222513",
+      "note": "Deploy automático Vercel via push em main; produção validada (health 200 e nova build). CI 52425038593 verde: typecheck, lint, unit-tests (539), build, security-audit (0 vulnerabilidades) e e2e (88/88 em 3,9 min).",
+      "branch": "main",
+      "workingTreeDirty": false,
+      "source": "manual"
+    },
     {
       "id": "dep-20261228-211607",
       "recordedAt": "2026-12-29T00:16:07.785Z",

@@ -3,7 +3,11 @@
 import * as React from "react";
 import { usePathname, useRouter } from "next/navigation";
 import { useI18n } from "@/lib/i18n/provider";
-import { formatCurrencyForLocale, formatPercentForLocale } from "@/lib/i18n";
+import {
+  formatCompactCurrencyForLocale,
+  formatCurrencyForLocale,
+  formatPercentForLocale,
+} from "@/lib/i18n";
 
 const STORAGE_KEYS = {
   stealth: "cf_privacy_stealth_v1",
@@ -69,13 +73,7 @@ function createDefaultPrivacy(
         ? new Intl.NumberFormat(locale, { style: "currency", currency: "BRL", ...options }).format(numeric).replace(/\u00a0/g, " ").replace(/R\$\s*/g, "R$ ")
         : formatCurrencyForLocale(numeric, locale);
     },
-    formatCompactMoney: (value) =>
-      new Intl.NumberFormat(locale, {
-        style: "currency",
-        currency: "BRL",
-        notation: "compact",
-        maximumFractionDigits: 1,
-      }).format(Number.isFinite(value) ? value : 0),
+    formatCompactMoney: (value) => formatCompactCurrencyForLocale(value, locale),
     formatIndex: (value, digits = 1) => {
       if (value === null || value === undefined || !Number.isFinite(value)) return "—";
       return `${new Intl.NumberFormat(locale, {
@@ -257,12 +255,7 @@ export function PrivacyPreferencesProvider({
     };
     const formatCompactMoney = (amount: number) => {
       if (maskAmounts) return maskedNumber;
-      return new Intl.NumberFormat(locale, {
-        style: "currency",
-        currency: "BRL",
-        notation: "compact",
-        maximumFractionDigits: 1,
-      }).format(Number.isFinite(amount) ? amount : 0);
+      return formatCompactCurrencyForLocale(amount, locale);
     };
     const formatIndex = (amount: number | null | undefined, digits = 1) => {
       if (stealth) return maskedNumber;

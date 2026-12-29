@@ -57,7 +57,7 @@
     "react-markdown": "9.0.3",
     "recharts": "2.15.4",
     "remark-gfm": "4.0.0",
-    "resend": "^4.8.0",
+    "resend": "^6.51.2",
     "swr": "2.3.0",
     "tailwind-merge": "2.6.0",
     "tesseract.js": "^5.1.1",

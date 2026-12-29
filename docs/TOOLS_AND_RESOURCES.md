@@ -155,7 +155,7 @@ Este documento foi produzido a partir da inspeção direta do repositório (`pac
 | Google Gemini 2.5 Flash (`@google/genai` 3.9.0) **[O] [S]** | Usado Google Gemini 2.5 Flash, somente quando `GEMINI_API_KEY` está configurada, para classificar layouts de documentos previamente sanitizados em `/api/import/smart-parse`, com prompt restrito, `responseMimeType: application/json`, temperatura 0,1 e fallback heurístico em falha. |
 | Cloudflare Turnstile (validação `siteverify`) **[O] [S]** | Usado Cloudflare Turnstile (`challenges.cloudflare.com/turnstile/v0/siteverify`), quando `NEXT_PUBLIC_TURNSTILE_SITE_KEY` e `TURNSTILE_SECRET_KEY` estão configuradas, para verificação anti-bot no cadastro, redefinição de senha e login após falhas, com degradação graciosa sem chaves. |
 | Upstash Redis REST (`UPSTASH_REDIS_REST_URL` + `UPSTASH_REDIS_REST_TOKEN`) **[OB] [S]** | Usado Upstash Redis REST como backend obrigatório de rate limit distribuído em produção, com script Lua atômico e comportamento fail-closed se indisponível. |
-| Resend 4.8.0 (`RESEND_API_KEY` + `EMAIL_FROM`) **[O] [S] legado** | Usado Resend 4.8.0 apenas no módulo legado de e-mail transacional (`src/lib/auth/email.ts`), sem rota pública dependente; a recuperação atual usa códigos de recuperação + TOTP. |
+| Resend 6.51.2 (`RESEND_API_KEY` + `EMAIL_FROM`) **[O] [S] legado** | Usado Resend 6.51.2 apenas no módulo legado de e-mail transacional (`src/lib/auth/email.ts`), sem rota pública dependente; a recuperação atual usa códigos de recuperação + TOTP. |
 
 ## 7. Infraestrutura, CI/CD, Testes e Documentação
 

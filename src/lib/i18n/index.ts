@@ -20,6 +20,10 @@ export {
 };
 export type { Locale, Messages };
 export { getMessages };
+export {
+  formatCompactCurrencyForLocale,
+  normalizeCompactCurrency,
+} from "@/lib/i18n/compact";
 
 export type MessageKey = keyof Messages;
 

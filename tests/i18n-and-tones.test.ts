@@ -4,8 +4,10 @@ import { describe, expect, it } from "vitest";
 import {
   categoryDisplayName,
   detectLocaleFromAcceptLanguage,
+  formatCompactCurrencyForLocale,
   formatCurrencyForLocale,
   localeToHtmlLang,
+  normalizeCompactCurrency,
   normalizeLocale,
   paymentMethodDisplayName,
   apiErrorMessage,
@@ -61,6 +63,31 @@ describe("i18n — dicionários e configuração", () => {
   it("mapeia <html lang> para pt-BR/en", () => {
     expect(localeToHtmlLang("pt-BR")).toBe("pt-BR");
     expect(localeToHtmlLang("en-US")).toBe("en");
+  });
+});
+
+describe("i18n - moeda compacta determinística entre versões de ICU", () => {
+  it("remove zeros decimais redundantes e normaliza espaços da saída compacta", () => {
+    // Saídas típicas do ICU do Node 20 (SSR) antes da normalização.
+    expect(normalizeCompactCurrency("R$\u00a01,0")).toBe("R$ 1");
+    expect(normalizeCompactCurrency("R$\u00a01,0\u00a0mil")).toBe("R$ 1 mil");
+    expect(normalizeCompactCurrency("R$\u00a012,3\u00a0mil")).toBe("R$ 12,3 mil");
+    expect(normalizeCompactCurrency("R$1.0K")).toBe("R$ 1K");
+    expect(normalizeCompactCurrency("R$1.5M")).toBe("R$ 1.5M");
+    expect(normalizeCompactCurrency("-R$ 1,0 mi")).toBe("-R$ 1 mi");
+  });
+
+  it("formata moeda compacta com saída estável em pt-BR e en-US", () => {
+    expect(formatCompactCurrencyForLocale(1, "pt-BR")).toBe("R$ 1");
+    expect(formatCompactCurrencyForLocale(1000, "pt-BR")).toBe("R$ 1 mil");
+    expect(formatCompactCurrencyForLocale(1500, "pt-BR")).toBe("R$ 1,5 mil");
+    expect(formatCompactCurrencyForLocale(12345.67, "pt-BR")).toBe("R$ 12,3 mil");
+    expect(formatCompactCurrencyForLocale(1000000, "pt-BR")).toBe("R$ 1 mi");
+    expect(formatCompactCurrencyForLocale(1, "en-US")).toBe("R$ 1");
+    expect(formatCompactCurrencyForLocale(1000, "en-US")).toBe("R$ 1K");
+    expect(formatCompactCurrencyForLocale(1500, "en-US")).toBe("R$ 1.5K");
+    expect(formatCompactCurrencyForLocale(12345.67, "en-US")).toBe("R$ 12.3K");
+    expect(formatCompactCurrencyForLocale(1000000, "en-US")).toBe("R$ 1M");
   });
 });
 

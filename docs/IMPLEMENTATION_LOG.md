@@ -1,6 +1,6 @@
 # Registro de Implementações, Implantações e Configurações — Consultor Financeiro
 
-> **Projeto:** Consultor Financeiro (myplanejafinance) · **Atualizado em:** 28/12/2026 21:16:08 · **Última versão registrada:** 1.13
+> **Projeto:** Consultor Financeiro (myplanejafinance) · **Atualizado em:** 28/12/2026 22:25:14 · **Última versão registrada:** 1.13
 >
 > Arquivo gerado automaticamente por `scripts/operations-log.mjs` a partir de `docs/operations-log.json`. Não edite manualmente: use os comandos `npm run log:*` e versione os dois arquivos juntos.
 
@@ -18,16 +18,16 @@ npm run log:check    # valida integridade e ausência de segredos
 
 ## Resumo
 
-- **Implementações registradas:** 7
+- **Implementações registradas:** 8
 - **Implantações registradas:** 2
-- **Snapshots de configuração:** 1
-- **Última implementação:** Integridade rígida na importação (P0), documentação v1.13 e rotina de registro operacional (28/12/2026 19:56:41)
+- **Snapshots de configuração:** 2
+- **Última implementação:** Corrige hidratação do Laboratório Visual, auditoria npm e flake E2E (28/12/2026 22:25:13)
 - **Última implantação:** Produção · Concluída · 28/12/2026 21:16:07
 
 ## Última configuração registrada
 
-**Snapshot:** `cfg-20261228-195641` · **Capturado em:** 28/12/2026 19:56:41
-**Observação:** Capturado automaticamente na implementação: Integridade rígida na importação (P0), documentação v1.13 e rotina de registro operacional
+**Snapshot:** `cfg-20261228-222513` · **Capturado em:** 28/12/2026 22:25:13
+**Observação:** Capturado automaticamente na implementação: Corrige hidratação do Laboratório Visual, auditoria npm e flake E2E
 **Versão registrada (docs):** 1.13 · **package.json:** 1.0.0 · **Node:** `>=20.19.0`
 **Atualização da documentação:** técnica: 28/12/2026 · manual: 28 de dezembro de 2026
 
@@ -78,7 +78,7 @@ Arquivos locais de ambiente presentes (sem leitura de conteúdo): nenhum.
 | `react-markdown` | 9.0.3 | produção |
 | `recharts` | 2.15.4 | produção |
 | `remark-gfm` | 4.0.0 | produção |
-| `resend` | 4.8.0 | produção |
+| `resend` | 6.51.2 | produção |
 | `swr` | 2.3.0 | produção |
 | `tailwind-merge` | 2.6.0 | produção |
 | `tesseract.js` | 5.1.1 | produção |
@@ -141,8 +141,8 @@ Arquivos locais de ambiente presentes (sem leitura de conteúdo): nenhum.
 
 | Arquivo | Bytes | SHA-256 (16 primeiros) |
 | --- | ---: | --- |
-| `package.json` | 3164 | `aa1e33ea971d4341` |
-| `package-lock.json` | 349215 | `1f3ac56746d32f35` |
+| `package.json` | 3165 | `dfbb57b7d644838c` |
+| `package-lock.json` | 342872 | `961a3a232f2f63a6` |
 | `next.config.mjs` | 1791 | `34f8637affd672ba` |
 | `src/middleware.ts` | 3578 | `c84615f1c7869962` |
 | `public/sw.js` | 4103 | `12d382b397846765` |
@@ -160,6 +160,49 @@ Arquivos locais de ambiente presentes (sem leitura de conteúdo): nenhum.
 | `.github/workflows/codeql.yml` | 638 | `f8abfa92834e9be3` |
 
 ## Implementações
+
+### 28/12/2026 22:25:13 — Corrige hidratação do Laboratório Visual, auditoria npm e flake E2E
+
+**ID:** `impl-20261228-222513` · **Versão:** 1.13 · **Tipo:** Correção · **Status:** Pendente de commit/deploy
+
+**Git:** branch `main` · HEAD `59519a3` · árvore com alterações locais · “docs: registra implantação da v1.13 em produção” · 22 files changed, 104 insertions(+), 326 deletions(-)
+
+**Resumo:** Normaliza a moeda compacta entre Node 20 e Chromium (elimina erro React #418 no Estúdio BI), atualiza resend para 6.51.2 (npm audit limpo) e centraliza helper E2E de locale com retry em erro transitório de rede.
+
+**Hidratação do Laboratório Visual:** `src/lib/i18n/compact.ts` (`formatCompactCurrencyForLocale`/`normalizeCompactCurrency`) normaliza a saída de moeda compacta entre versões de ICU (Node 20 x Chromium), removendo zeros decimais redundantes (`R$ 1,0 mil` → `R$ 1 mil`) e padronizando espaços. `src/components/privacy/privacy-provider.tsx` e `src/lib/utils.ts` passaram a usar o helper, eliminando o erro React #418 no SSR do Estúdio BI & 3D (small multiples e demais formatadores compactos). Testes unitários adicionados em `tests/i18n-and-tones.test.ts`, incluindo casos sintéticos do ICU do Node 20. Cobertura: **539 testes Vitest em 56 arquivos**.
+
+**Security-audit:** `resend` atualizado de `^4.8.0` para `^6.51.2` (dependências `postal-mime`/`standardwebhooks`), removendo a cadeia vulnerável `@react-email/render` → `html-to-text` → `htmlparser2` → `domutils`. `npm audit --audit-level=high` agora retorna 0 vulnerabilidades. `SECURITY.md`, `docs/TOOLS_AND_RESOURCES.md` e `docs/Ferramentas e Recursos.pdf` atualizados.
+
+**E2E:** helper compartilhado `e2e/api-helpers.ts` com `setLocale` e retry único apenas para erros transitórios de rede (`ECONNRESET`/`EPIPE`/`ETIMEDOUT`), adotado pelos 11 specs; evita o flake de conexão keep-alive no `bi-studio` sem mascarar respostas HTTP inválidas.
+
+**Documentação:** nota de revisão em `docs/TECHNICAL_DOCS.md` e PDFs técnico e de ferramentas regenerados.
+
+**Verificações:**
+
+| Comando | Resultado | Observações |
+| --- | --- | --- |
+| `npm test` | passed | 539 testes em 56 arquivos (Vitest) |
+| `npm run typecheck` | passed | tsc --noEmit sem erros |
+| `npm run lint` | passed | 0 erros e 3 avisos preexistentes (react-hooks/exhaustive-deps) |
+| `npm run build` | passed | prisma generate + next build; 23/23 páginas geradas |
+| `npm audit --audit-level=high` | passed | 0 vulnerabilidades após resend 6.51.2 |
+| `npx playwright test e2e/insights-studio.spec.ts e2e/bi-studio.spec.ts` | passed | 12/12 testes com servidor de produção em Node 20 (mesmo ICU do CI) |
+| `npx playwright test` | flaky | 87/88 na execução completa local; único flake (foco no slider do bi-studio) passou isoladamente em 16,9s; CI executa a suíte completa com retry |
+
+**Arquivos alterados:**
+
+- **Modificados (22):** `SECURITY.md`, `docs/Documentacao-Tecnica.pdf`, `docs/Ferramentas e Recursos.pdf`, `docs/TECHNICAL_DOCS.md`, `docs/TOOLS_AND_RESOURCES.md`, `e2e/bi-studio.spec.ts`, `e2e/dashboard-drilldown.spec.ts`, `e2e/duplicates.spec.ts`, `e2e/import-diff.spec.ts`, `e2e/import-integrity.spec.ts`, `e2e/import-multibank.spec.ts`, `e2e/insights-studio.spec.ts`, `e2e/manual-amount-override.spec.ts`, `e2e/multi-account.spec.ts`, `e2e/security-hardening.spec.ts`, `e2e/transaction-type.spec.ts`, `package-lock.json`, `package.json`, `src/components/privacy/privacy-provider.tsx`, `src/lib/i18n/index.ts`, `src/lib/utils.ts`, `tests/i18n-and-tones.test.ts`
+- **Não rastreados (2):** `e2e/api-helpers.ts`, `src/lib/i18n/compact.ts`
+
+**Documentação atualizada:** `docs/Documentacao-Tecnica.pdf`, `docs/Ferramentas e Recursos.pdf`, `docs/TECHNICAL_DOCS.md`, `docs/TOOLS_AND_RESOURCES.md`
+
+**Configuração:** snapshot `cfg-20261228-222513`
+
+**Mudanças de configuração desde o snapshot anterior:**
+
+- Arquivos de configuração alterados: package.json (alterado), package-lock.json (alterado).
+- Dependências: +0, −0, 1 versão(ões) alterada(s).
+- **Dependências alteradas:** `resend 4.8.0 → 6.51.2`
 
 ### 28/12/2026 19:56:41 — Integridade rígida na importação (P0), documentação v1.13 e rotina de registro operacional
 
@@ -304,6 +347,7 @@ Motor puro em centavos/data UTC, DuplicateDismissal (migração 20261225000000),
 
 | Snapshot | Data | Versão docs | Mudanças vs anterior | Implementação |
 | --- | --- | --- | --- | --- |
+| `cfg-20261228-222513` | 28/12/2026 22:25:13 | 1.13 | Arquivos de configuração alterados: package.json (alterado), package-lock.json (alterado). Dependências: +0, −0, 1 versão(ões) alterada(s). | Corrige hidratação do Laboratório Visual, auditoria npm e flake E2E |
 | `cfg-20261228-195641` | 28/12/2026 19:56:41 | 1.13 | Linha de base | Integridade rígida na importação (P0), documentação v1.13 e rotina de registro operacional |
 
 ---

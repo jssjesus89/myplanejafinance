@@ -1,5 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { expect, test, type APIRequestContext, type Page } from "@playwright/test";
+import { setLocale } from "./api-helpers";
 
 const DEMO = { email: "demo@consultor.finance", password: "Demo@12345" };
 const ORIGIN_FALLBACK = "http://localhost:3100";
@@ -8,13 +9,6 @@ type StorageState = Awaited<ReturnType<APIRequestContext["storageState"]>>;
 
 let storageState: StorageState;
 
-async function setLocale(api: APIRequestContext, origin: string, locale: "pt-BR" | "en-US") {
-  const response = await api.patch("/api/account/locale", {
-    headers: { Origin: origin },
-    data: { locale },
-  });
-  expect(response.status()).toBe(200);
-}
 
 test.beforeAll(async ({ playwright, baseURL }) => {
   const ctx = await playwright.request.newContext({ baseURL });

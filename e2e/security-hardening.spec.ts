@@ -1,5 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { expect, test, type APIRequestContext, type Page } from "@playwright/test";
+import { setLocale } from "./api-helpers";
 
 const DEMO = { email: "demo@consultor.finance", password: "Demo@12345" };
 
@@ -26,13 +27,6 @@ async function resetFinancial(api: APIRequestContext, origin: string) {
   expect(response.status()).toBe(200);
 }
 
-async function setLocale(api: APIRequestContext, origin: string, locale: "pt-BR" | "en-US") {
-  const response = await api.patch("/api/account/locale", {
-    headers: { Origin: origin },
-    data: { locale },
-  });
-  expect(response.status()).toBe(200);
-}
 
 async function authed(page: Page, target: string) {
   await page.context().addCookies(storageState.cookies);

@@ -73,7 +73,8 @@ do necessário para demonstrá-la.
 - `vitest@4.1.12`, `zod@4.6.7`, `postcss@8.5.23` (via override) e `@types/node@22.20.8`.
 - ESLint 9 + flat config (`eslint.config.mjs`) com `eslint-plugin-security`.
 
-Upgrades diretos anteriores: `resend@4.8.0`, `tsx@4.23.15`.
+Upgrades diretos: `resend@6.51.2` (corrige advisories de `domutils`/`htmlparser2` na cadeia do
+módulo legado de e-mail) e `tsx@4.23.15`.
 
 ## Divulgação responsável
 

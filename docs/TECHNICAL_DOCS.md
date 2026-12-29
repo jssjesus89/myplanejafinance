@@ -2,6 +2,13 @@
 
 > **Versão:** 1.13 · **Atualizado em:** 28/12/2026
 >
+> **Correção de hidratação e CI (28/12/2026):** formatação de moeda compacta normalizada entre
+> versões de ICU (`src/lib/i18n/compact.ts`, `formatCompactCurrencyForLocale`) para SSR e cliente
+> produzirem o mesmo texto (`R$ 1 mil` em vez de `R$ 1,0 mil` no Node 20), eliminando o erro React
+> #418 no Laboratório Visual; `resend` atualizado de 4.8.0 para 6.51.2 (cadeia `domutils` removida,
+> `npm audit --audit-level=high` limpo); helper E2E `e2e/api-helpers.ts` repete `setLocale` uma vez
+> em erro transitório de rede (`ECONNRESET`). Cobertura: **539 testes Vitest em 56 arquivos**.
+>
 > **Revisão P0 — Integridade rígida na importação (28/12/2026):** reconstrução geométrica de PDFs em
 > `src/lib/import/layout.ts` (`joinRow` por gap real com limiar de kerning proporcional à fonte,
 > normalização de datas `04 /09` e divisa de 2 colunas em `minX − 2`), parser monetário estrito com

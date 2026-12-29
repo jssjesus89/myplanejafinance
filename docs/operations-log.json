@@ -2,8 +2,168 @@
   "schemaVersion": 1,
   "project": "Consultor Financeiro (myplanejafinance)",
   "createdAt": "2026-12-28T22:33:53.469Z",
-  "updatedAt": "2026-12-29T00:16:08.625Z",
+  "updatedAt": "2026-12-29T01:25:14.683Z",
   "implementations": [
+    {
+      "id": "impl-20261228-222513",
+      "recordedAt": "2026-12-29T01:25:13.576Z",
+      "recordedAtLocal": "28/12/2026 22:25:13",
+      "title": "Corrige hidratação do Laboratório Visual, auditoria npm e flake E2E",
+      "version": "1.13",
+      "type": "fix",
+      "status": "pending",
+      "summary": "Normaliza a moeda compacta entre Node 20 e Chromium (elimina erro React #418 no Estúdio BI), atualiza resend para 6.51.2 (npm audit limpo) e centraliza helper E2E de locale com retry em erro transitório de rede.",
+      "details": "**Hidratação do Laboratório Visual:** `src/lib/i18n/compact.ts` (`formatCompactCurrencyForLocale`/`normalizeCompactCurrency`) normaliza a saída de moeda compacta entre versões de ICU (Node 20 x Chromium), removendo zeros decimais redundantes (`R$ 1,0 mil` → `R$ 1 mil`) e padronizando espaços. `src/components/privacy/privacy-provider.tsx` e `src/lib/utils.ts` passaram a usar o helper, eliminando o erro React #418 no SSR do Estúdio BI & 3D (small multiples e demais formatadores compactos). Testes unitários adicionados em `tests/i18n-and-tones.test.ts`, incluindo casos sintéticos do ICU do Node 20. Cobertura: **539 testes Vitest em 56 arquivos**.\n\n**Security-audit:** `resend` atualizado de `^4.8.0` para `^6.51.2` (dependências `postal-mime`/`standardwebhooks`), removendo a cadeia vulnerável `@react-email/render` → `html-to-text` → `htmlparser2` → `domutils`. `npm audit --audit-level=high` agora retorna 0 vulnerabilidades. `SECURITY.md`, `docs/TOOLS_AND_RESOURCES.md` e `docs/Ferramentas e Recursos.pdf` atualizados.\n\n**E2E:** helper compartilhado `e2e/api-helpers.ts` com `setLocale` e retry único apenas para erros transitórios de rede (`ECONNRESET`/`EPIPE`/`ETIMEDOUT`), adotado pelos 11 specs; evita o flake de conexão keep-alive no `bi-studio` sem mascarar respostas HTTP inválidas.\n\n**Documentação:** nota de revisão em `docs/TECHNICAL_DOCS.md` e PDFs técnico e de ferramentas regenerados.",
+      "verification": [
+        {
+          "command": "npm test",
+          "status": "passed",
+          "notes": "539 testes em 56 arquivos (Vitest)"
+        },
+        {
+          "command": "npm run typecheck",
+          "status": "passed",
+          "notes": "tsc --noEmit sem erros"
+        },
+        {
+          "command": "npm run lint",
+          "status": "passed",
+          "notes": "0 erros e 3 avisos preexistentes (react-hooks/exhaustive-deps)"
+        },
+        {
+          "command": "npm run build",
+          "status": "passed",
+          "notes": "prisma generate + next build; 23/23 páginas geradas"
+        },
+        {
+          "command": "npm audit --audit-level=high",
+          "status": "passed",
+          "notes": "0 vulnerabilidades após resend 6.51.2"
+        },
+        {
+          "command": "npx playwright test e2e/insights-studio.spec.ts e2e/bi-studio.spec.ts",
+          "status": "passed",
+          "notes": "12/12 testes com servidor de produção em Node 20 (mesmo ICU do CI)"
+        },
+        {
+          "command": "npx playwright test",
+          "status": "flaky",
+          "notes": "87/88 na execução completa local; único flake (foco no slider do bi-studio) passou isoladamente em 16,9s; CI executa a suíte completa com retry"
+        }
+      ],
+      "files": {
+        "modified": [
+          "SECURITY.md",
+          "docs/Documentacao-Tecnica.pdf",
+          "docs/Ferramentas e Recursos.pdf",
+          "docs/TECHNICAL_DOCS.md",
+          "docs/TOOLS_AND_RESOURCES.md",
+          "e2e/bi-studio.spec.ts",
+          "e2e/dashboard-drilldown.spec.ts",
+          "e2e/duplicates.spec.ts",
+          "e2e/import-diff.spec.ts",
+          "e2e/import-integrity.spec.ts",
+          "e2e/import-multibank.spec.ts",
+          "e2e/insights-studio.spec.ts",
+          "e2e/manual-amount-override.spec.ts",
+          "e2e/multi-account.spec.ts",
+          "e2e/security-hardening.spec.ts",
+          "e2e/transaction-type.spec.ts",
+          "package-lock.json",
+          "package.json",
+          "src/components/privacy/privacy-provider.tsx",
+          "src/lib/i18n/index.ts",
+          "src/lib/utils.ts",
+          "tests/i18n-and-tones.test.ts"
+        ],
+        "added": [],
+        "deleted": [],
+        "untracked": [
+          "e2e/api-helpers.ts",
+          "src/lib/i18n/compact.ts"
+        ]
+      },
+      "commit": {
+        "hash": "59519a3bdbaa56fe737aa534e227be3751660f26",
+        "short": "59519a3",
+        "branch": "main",
+        "subject": "docs: registra implantação da v1.13 em produção",
+        "committedAt": "2026-12-28T21:16:17-03:00",
+        "workingTreeDirty": true,
+        "diffSummary": "22 files changed, 104 insertions(+), 326 deletions(-)"
+      },
+      "docsUpdated": [
+        "docs/Documentacao-Tecnica.pdf",
+        "docs/Ferramentas e Recursos.pdf",
+        "docs/TECHNICAL_DOCS.md",
+        "docs/TOOLS_AND_RESOURCES.md"
+      ],
+      "configSnapshotId": "cfg-20261228-222513",
+      "configDiff": {
+        "baseline": false,
+        "changed": true,
+        "summary": [
+          "Arquivos de configuração alterados: package.json (alterado), package-lock.json (alterado).",
+          "Dependências: +0, −0, 1 versão(ões) alterada(s)."
+        ],
+        "env": {
+          "added": [],
+          "removed": []
+        },
+        "localEnvFilesPresent": [],
+        "filesChanged": [
+          {
+            "file": "package.json",
+            "status": "alterado"
+          },
+          {
+            "file": "package-lock.json",
+            "status": "alterado"
+          }
+        ],
+        "dependencies": {
+          "added": [],
+          "removed": [],
+          "changed": [
+            "resend 4.8.0 → 6.51.2"
+          ]
+        },
+        "devDependencies": {
+          "added": [],
+          "removed": [],
+          "changed": []
+        },
+        "scripts": {
+          "added": [],
+          "removed": [],
+          "changed": []
+        },
+        "prisma": {
+          "models": {
+            "added": [],
+            "removed": []
+          },
+          "enums": {
+            "added": [],
+            "removed": []
+          },
+          "migrations": {
+            "added": [],
+            "removed": []
+          }
+        },
+        "headers": {
+          "added": [],
+          "removed": [],
+          "nextConfigChanged": [],
+          "middlewareChanged": [],
+          "vercelChanged": [],
+          "ciChanged": []
+        }
+      },
+      "deploymentIds": [],
+      "source": "manual"
+    },
     {
       "id": "impl-20261228-195641",
       "recordedAt": "2026-12-28T22:56:41.619Z",
@@ -616,6 +776,472 @@
     }
   ],
   "configurations": [
+    {
+      "id": "cfg-20261228-222513",
+      "recordedAt": "2026-12-29T01:25:13.576Z",
+      "recordedAtLocal": "28/12/2026 22:25:13",
+      "note": "Capturado automaticamente na implementação: Corrige hidratação do Laboratório Visual, auditoria npm e flake E2E",
+      "appVersion": "1.0.0",
+      "docsVersion": "1.13",
+      "docs": {
+        "technicalVersion": "1.13",
+        "technicalUpdated": "28/12/2026",
+        "manualUpdated": "28 de dezembro de 2026"
+      },
+      "engines": {
+        "node": ">=20.19.0"
+      },
+      "env": {
+        "variables": [
+          "ACCOUNT_HASH_PEPPER",
+          "ALLOW_LOCAL_DEMO_MODE",
+          "APP_URL",
+          "AUTH_SECRET",
+          "DATABASE_URL",
+          "DEMO_MODE",
+          "E2E_DISABLE_RATE_LIMIT",
+          "EMAIL_FROM",
+          "ENCRYPTION_KEY",
+          "GEMINI_API_KEY",
+          "HEALTHCHECK_TOKEN",
+          "IP_HASH_SALT",
+          "NEXT_PUBLIC_APP_URL",
+          "NEXT_PUBLIC_TURNSTILE_SITE_KEY",
+          "RESEND_API_KEY",
+          "TURNSTILE_SECRET_KEY",
+          "UPSTASH_REDIS_REST_TOKEN",
+          "UPSTASH_REDIS_REST_URL"
+        ],
+        "localFilesPresent": []
+      },
+      "files": {
+        "package.json": {
+          "sha256": "dfbb57b7d644838c513985745cb2fe166cbd9c922921bad7de0d21e42fa49f4a",
+          "bytes": 3165
+        },
+        "package-lock.json": {
+          "sha256": "961a3a232f2f63a6f93bd034f78f814348fed9bc25379cecbd562b0c5b7c6511",
+          "bytes": 342872
+        },
+        "next.config.mjs": {
+          "sha256": "34f8637affd672bae13691618f5285033b7ff2e548b0b9ee4907187da452708d",
+          "bytes": 1791
+        },
+        "src/middleware.ts": {
+          "sha256": "c84615f1c786996207c09224183b1c2a3f2b095b9af35f6feb06d370e706a951",
+          "bytes": 3578
+        },
+        "public/sw.js": {
+          "sha256": "12d382b397846765ab7c03362d6249b3d2274c18e6c4921f36ec252d397c08b5",
+          "bytes": 4103
+        },
+        "vercel.json": {
+          "sha256": "6a48233d3e11f9adfd4bd2618e72e1b64c928e7023af9dcaa6b9e009e1231d79",
+          "bytes": 458
+        },
+        ".env.example": {
+          "sha256": "632a9076eeec7b49c948099c739a7d8995c6bb0afeb795c24d4a3b50779d38f4",
+          "bytes": 4030
+        },
+        "prisma/schema.prisma": {
+          "sha256": "049a6e9f6ad98998bdc6b86a8980d82d7e9ded7e51ca5ededc08792e688cb16a",
+          "bytes": 19457
+        },
+        "tailwind.config.ts": {
+          "sha256": "9a771ad46d2b5e48ee3b0269dda3bdd63ce8dc6bac6c95d29a76cc2daa3d073e",
+          "bytes": 3665
+        },
+        "postcss.config.mjs": {
+          "sha256": "8c4071497479b4bb346d0ebb53b1bdeb555beb659512aaa0d6988d0d83ddeed5",
+          "bytes": 105
+        },
+        "eslint.config.mjs": {
+          "sha256": "584214ed95aaa14752b38522b0a92107cee0a37cbc28eb7a8ee9630bc9c9f2d4",
+          "bytes": 2339
+        },
+        "tsconfig.json": {
+          "sha256": "ea6125dd5a756e3f9f17e57463a615ebd2dfbee1c9f30facf8a6b89458faf952",
+          "bytes": 576
+        },
+        "vitest.config.mts": {
+          "sha256": "0080b80478c61619d3c30ef7e9ad0b8f0e85b0fcd785f9d482da4d8db8ce4410",
+          "bytes": 421
+        },
+        "playwright.config.ts": {
+          "sha256": "da2eb4b221f4b3f530a9644a358fa22030496e97c77201b0f7c670c5c05dec05",
+          "bytes": 1819
+        },
+        ".github/dependabot.yml": {
+          "sha256": "28a140755d57664df21bea49ee154f4d4008f301d3aeaa6910ce64c5142c81b4",
+          "bytes": 512
+        },
+        ".github/workflows/ci.yml": {
+          "sha256": "a874eac455f2f64430faa8415e47360b08cce5a530b82f6bc175b28ac3b56eb0",
+          "bytes": 3129
+        },
+        ".github/workflows/codeql.yml": {
+          "sha256": "f8abfa92834e9be35e5985496493317893628951996b3f4df7946745013ab664",
+          "bytes": 638
+        }
+      },
+      "dependencies": {
+        "@google/genai": "3.9.0",
+        "@prisma/client": "6.19.3",
+        "@react-three/drei": "10.7.9",
+        "@react-three/fiber": "9.8.2",
+        "@tanstack/react-table": "9.3.8",
+        "bcryptjs": "3.0.2",
+        "class-variance-authority": "0.7.1",
+        "clsx": "2.1.1",
+        "date-fns": "4.1.0",
+        "jose": "5.9.6",
+        "lucide-react": "0.468.0",
+        "next": "15.5.29",
+        "next-themes": "0.4.4",
+        "papaparse": "5.7.2",
+        "pdfjs-dist": "4.10.38",
+        "react": "19.1.0",
+        "react-dom": "19.1.0",
+        "react-grid-layout": "3.1.0",
+        "react-markdown": "9.0.3",
+        "recharts": "2.15.4",
+        "remark-gfm": "4.0.0",
+        "resend": "6.51.2",
+        "swr": "2.3.0",
+        "tailwind-merge": "2.6.0",
+        "tesseract.js": "5.1.1",
+        "three": "0.188.0",
+        "xlsx": "0.20.3",
+        "zod": "4.6.7"
+      },
+      "devDependencies": {
+        "@eslint/js": "9.39.5",
+        "@next/eslint-plugin-next": "15.5.29",
+        "@playwright/test": "1.56.1",
+        "@types/node": "22.20.8",
+        "@types/papaparse": "5.3.15",
+        "@types/react": "19.0.3",
+        "@types/react-dom": "19.0.2",
+        "@types/three": "0.188.0",
+        "autoprefixer": "10.4.20",
+        "eslint": "9.39.5",
+        "eslint-plugin-react-hooks": "7.1.1",
+        "eslint-plugin-security": "4.2.1",
+        "globals": "17.15.0",
+        "marked": "18.4.1",
+        "postcss": "8.5.35",
+        "prisma": "6.19.3",
+        "tailwindcss": "3.4.19",
+        "tsx": "4.23.15",
+        "typescript": "5.7.2",
+        "typescript-eslint": "8.76.0",
+        "vitest": "4.1.12"
+      },
+      "scripts": {
+        "dev": "next dev",
+        "build": "prisma generate && next build",
+        "start": "next start",
+        "lint": "eslint .",
+        "typecheck": "tsc --noEmit",
+        "test": "vitest run",
+        "test:watch": "vitest",
+        "test:e2e": "playwright test",
+        "db:generate": "prisma generate",
+        "db:push": "prisma db push",
+        "db:migrate": "prisma migrate dev",
+        "db:deploy": "prisma migrate deploy",
+        "db:seed": "tsx prisma/seed.ts",
+        "docs:generate": "tsx scripts/generate-docs.ts",
+        "docs:pdf": "node scripts/generate-pdf.mjs",
+        "docs:tools-pdf": "node scripts/generate-tools-pdf.mjs",
+        "postinstall": "prisma generate",
+        "ocr:vendor": "node scripts/vendor-ocr.mjs",
+        "pwa:icons": "node scripts/generate-pwa-icons.mjs",
+        "auth:unlock": "tsx scripts/unlock-login.ts",
+        "import:clean-metadata": "tsx scripts/sanitize-import-metadata.ts",
+        "tx:dedupe": "tsx scripts/dedupe-transactions.ts",
+        "log:implementation": "node scripts/operations-log.mjs implementation",
+        "log:deploy": "node scripts/operations-log.mjs deploy",
+        "log:config": "node scripts/operations-log.mjs config",
+        "log:render": "node scripts/operations-log.mjs render",
+        "log:check": "node scripts/operations-log.mjs check"
+      },
+      "vercel": {
+        "framework": "nextjs",
+        "buildCommand": "npm run build",
+        "installCommand": "npm ci",
+        "regions": [
+          "gru1"
+        ],
+        "functions": {
+          "src/app/api/**/route.ts": {
+            "maxDuration": 15
+          }
+        },
+        "headers": [
+          {
+            "source": "/(.*)",
+            "headers": [
+              {
+                "key": "X-Content-Type-Options",
+                "value": "nosniff"
+              },
+              {
+                "key": "X-Frame-Options",
+                "value": "DENY"
+              }
+            ]
+          }
+        ]
+      },
+      "nextConfig": {
+        "reactStrictMode": true,
+        "poweredByHeader": false,
+        "serverActionsBodySizeLimit": "2mb",
+        "outputFileTracingIncludes": true,
+        "headers": [
+          {
+            "key": "X-DNS-Prefetch-Control",
+            "value": "on"
+          },
+          {
+            "key": "X-Frame-Options",
+            "value": "DENY"
+          },
+          {
+            "key": "X-Content-Type-Options",
+            "value": "nosniff"
+          },
+          {
+            "key": "Referrer-Policy",
+            "value": "strict-origin-when-cross-origin"
+          },
+          {
+            "key": "Permissions-Policy",
+            "value": "camera=(), microphone=(), geolocation=(), payment=(), usb=()"
+          },
+          {
+            "key": "Strict-Transport-Security",
+            "value": "max-age=63072000; includeSubDomains; preload"
+          },
+          {
+            "key": "Cross-Origin-Opener-Policy",
+            "value": "same-origin"
+          },
+          {
+            "key": "Cross-Origin-Resource-Policy",
+            "value": "same-origin"
+          },
+          {
+            "key": "X-Permitted-Cross-Domain-Policies",
+            "value": "none"
+          },
+          {
+            "key": "Cache-Control",
+            "value": "no-store, max-age=0"
+          },
+          {
+            "key": "Content-Type",
+            "value": "application/javascript; charset=utf-8"
+          },
+          {
+            "key": "Cache-Control",
+            "value": "no-cache, no-store, must-revalidate"
+          },
+          {
+            "key": "Service-Worker-Allowed",
+            "value": "/"
+          },
+          {
+            "key": "X-Content-Type-Options",
+            "value": "nosniff"
+          }
+        ]
+      },
+      "middleware": {
+        "nonce": true,
+        "strictDynamic": true,
+        "wasmUnsafeEval": true,
+        "devUnsafeEvalPresent": true,
+        "protectedPrefixes": [
+          "/dashboard",
+          "/transacoes",
+          "/importar",
+          "/cambio",
+          "/investimentos",
+          "/simulador",
+          "/reembolsos",
+          "/configuracoes",
+          "/manual"
+        ]
+      },
+      "prisma": {
+        "models": [
+          "Account",
+          "AuditLog",
+          "BiBookmark",
+          "BiWorkspace",
+          "Category",
+          "CreditCardStatement",
+          "Debt",
+          "DuplicateDismissal",
+          "EmailToken",
+          "ImportBatch",
+          "Investment",
+          "LoginFailureLock",
+          "MerchantRule",
+          "MonthlySnapshot",
+          "PasswordHistory",
+          "Payslip",
+          "PayslipItem",
+          "PayslipLoan",
+          "RecoveryCode",
+          "RecurringExpense",
+          "RefundPocket",
+          "Transaction",
+          "User"
+        ],
+        "enums": [
+          "CategoryKind",
+          "DebtKind",
+          "EmailTokenPurpose",
+          "ImportDocumentType",
+          "ImportSource",
+          "InvestmentKind",
+          "PaymentMethod",
+          "PayslipItemKind",
+          "PayslipKind",
+          "ReimbursementStatus",
+          "TransactionScope",
+          "TransactionType"
+        ],
+        "migrations": [
+          "20261211000000_init",
+          "20261212000000_recovery_and_totp",
+          "20261213000000_import_documents",
+          "20261214000000_debt_import_fields",
+          "20261215000000_evolution_and_investments",
+          "20261216000000_credit_card_statements",
+          "20261217000000_payslips_payment_method",
+          "20261218000000_default_category_outros",
+          "20261219000000_category_keywords_income_fallback",
+          "20261220000000_user_locale",
+          "20261221000000_transaction_scope",
+          "20261222000000_login_failure_lock",
+          "20261223000000_multi_account_anonymous",
+          "20261224000000_import_diff_detection",
+          "20261224010000_transaction_manual_type_override",
+          "20261225000000_duplicate_dismissal",
+          "20261227000000_transaction_manual_amount_override",
+          "20261228000000_bi_workspaces_bookmarks"
+        ]
+      },
+      "ci": {
+        "workflows": [
+          {
+            "file": ".github/workflows/ci.yml",
+            "name": "CI",
+            "jobs": [
+              "typecheck",
+              "lint",
+              "unit-tests",
+              "build",
+              "security-audit",
+              "e2e"
+            ],
+            "nodeVersions": [
+              "20"
+            ],
+            "runsOn": [
+              "ubuntu-latest",
+              "ubuntu-24.04"
+            ]
+          },
+          {
+            "file": ".github/workflows/codeql.yml",
+            "name": "CodeQL",
+            "jobs": [
+              "analyze"
+            ],
+            "nodeVersions": [],
+            "runsOn": [
+              "ubuntu-latest"
+            ]
+          }
+        ],
+        "dependabot": {
+          "ecosystems": [
+            "npm",
+            "github-actions"
+          ],
+          "schedules": [
+            "weekly"
+          ]
+        }
+      },
+      "diff": {
+        "baseline": false,
+        "changed": true,
+        "summary": [
+          "Arquivos de configuração alterados: package.json (alterado), package-lock.json (alterado).",
+          "Dependências: +0, −0, 1 versão(ões) alterada(s)."
+        ],
+        "env": {
+          "added": [],
+          "removed": []
+        },
+        "localEnvFilesPresent": [],
+        "filesChanged": [
+          {
+            "file": "package.json",
+            "status": "alterado"
+          },
+          {
+            "file": "package-lock.json",
+            "status": "alterado"
+          }
+        ],
+        "dependencies": {
+          "added": [],
+          "removed": [],
+          "changed": [
+            "resend 4.8.0 → 6.51.2"
+          ]
+        },
+        "devDependencies": {
+          "added": [],
+          "removed": [],
+          "changed": []
+        },
+        "scripts": {
+          "added": [],
+          "removed": [],
+          "changed": []
+        },
+        "prisma": {
+          "models": {
+            "added": [],
+            "removed": []
+          },
+          "enums": {
+            "added": [],
+            "removed": []
+          },
+          "migrations": {
+            "added": [],
+            "removed": []
+          }
+        },
+        "headers": {
+          "added": [],
+          "removed": [],
+          "nextConfigChanged": [],
+          "middlewareChanged": [],
+          "vercelChanged": [],
+          "ciChanged": []
+        }
+      }
+    },
     {
       "id": "cfg-20261228-195641",
       "recordedAt": "2026-12-28T22:56:41.619Z",

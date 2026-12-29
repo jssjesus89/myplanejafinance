@@ -1,6 +1,7 @@
 import { clsx, type ClassValue } from "clsx";
 import { twMerge } from "tailwind-merge";
 import { civilDateToNoonUtc } from "@/lib/date";
+import { formatCompactCurrencyForLocale } from "@/lib/i18n/compact";
 import { tryParseMoney } from "@/lib/money";
 
 export function cn(...inputs: ClassValue[]) {
@@ -12,19 +13,12 @@ export const brl = new Intl.NumberFormat("pt-BR", {
   currency: "BRL",
 });
 
-export const brlCompact = new Intl.NumberFormat("pt-BR", {
-  style: "currency",
-  currency: "BRL",
-  notation: "compact",
-  maximumFractionDigits: 1,
-});
-
 export function formatBRL(value: number) {
   return brl.format(Number.isFinite(value) ? value : 0);
 }
 
 export function formatBRLCompact(value: number) {
-  return brlCompact.format(Number.isFinite(value) ? value : 0);
+  return formatCompactCurrencyForLocale(Number.isFinite(value) ? value : 0, "pt-BR");
 }
 
 export function formatPercent(value: number, digits = 1) {

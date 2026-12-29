@@ -1,6 +1,6 @@
 # Registro de Implementações, Implantações e Configurações — Consultor Financeiro
 
-> **Projeto:** Consultor Financeiro (myplanejafinance) · **Atualizado em:** 28/12/2026 21:06:47 · **Última versão registrada:** 1.13
+> **Projeto:** Consultor Financeiro (myplanejafinance) · **Atualizado em:** 28/12/2026 21:16:08 · **Última versão registrada:** 1.13
 >
 > Arquivo gerado automaticamente por `scripts/operations-log.mjs` a partir de `docs/operations-log.json`. Não edite manualmente: use os comandos `npm run log:*` e versione os dois arquivos juntos.
 
@@ -19,10 +19,10 @@ npm run log:check    # valida integridade e ausência de segredos
 ## Resumo
 
 - **Implementações registradas:** 7
-- **Implantações registradas:** 1
+- **Implantações registradas:** 2
 - **Snapshots de configuração:** 1
 - **Última implementação:** Integridade rígida na importação (P0), documentação v1.13 e rotina de registro operacional (28/12/2026 19:56:41)
-- **Última implantação:** Produção · Pronta/Ready · 28/12/2026 19:56:43
+- **Última implantação:** Produção · Concluída · 28/12/2026 21:16:07
 
 ## Última configuração registrada
 
@@ -163,7 +163,7 @@ Arquivos locais de ambiente presentes (sem leitura de conteúdo): nenhum.
 
 ### 28/12/2026 19:56:41 — Integridade rígida na importação (P0), documentação v1.13 e rotina de registro operacional
 
-**ID:** `impl-20261228-195641` · **Versão:** 1.13 · **Tipo:** Funcionalidade · **Status:** Pendente de commit/deploy
+**ID:** `impl-20261228-195641` · **Versão:** 1.13 · **Tipo:** Funcionalidade · **Status:** Implantado
 
 **Git:** branch `main` · HEAD `696ec71` · árvore com alterações locais · “feat: adiciona Estúdio BI & 3D com painéis dinâmicos e gráficos WebGL (v1.13)” · 25 files changed, 2268 insertions(+), 203 deletions(-)
 
@@ -200,6 +200,8 @@ Arquivos locais de ambiente presentes (sem leitura de conteúdo): nenhum.
 **Mudanças de configuração desde o snapshot anterior:**
 
 - Linha de base: primeiro snapshot de configuração registrado.
+
+**Implantações vinculadas:** `dep-20261228-211607` (Produção · Concluída · 28/12/2026 21:16:07)
 
 ### 27/12/2026 21:52:20 — adiciona Estúdio BI & 3D com painéis dinâmicos e gráficos WebGL (v1.13)
 
@@ -295,6 +297,7 @@ Motor puro em centavos/data UTC, DuplicateDismissal (migração 20261225000000),
 
 | Data | Ambiente | Status | Versão | Commit | URL | Implementação | Observação |
 | --- | --- | --- | --- | --- | --- | --- | --- |
+| 28/12/2026 21:16:07 | Produção | Concluída | 1.13 | `00ab5ef` | https://myplanejafinance.vercel.app | `impl-20261228-195641` | Deploy automático Vercel via push em main; produção validada (health 200 e nova build). CI: typecheck, lint, unit-tests e build OK; e2e (2 testes pré-existentes em insights-studio) e security-audit (resend/domutils) falharam como no commit base 696ec71. |
 | 28/12/2026 19:56:43 | Produção | Pronta/Ready | 1.13 | `696ec71` | https://myplanejafinance.vercel.app | — | Linha de base v1.13 publicada em produção; confirmar no painel Vercel. |
 
 ## Histórico de configurações

@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "project": "Consultor Financeiro (myplanejafinance)",
   "createdAt": "2026-12-28T22:33:53.469Z",
-  "updatedAt": "2026-12-29T00:06:47.730Z",
+  "updatedAt": "2026-12-29T00:16:08.625Z",
   "implementations": [
     {
       "id": "impl-20261228-195641",
@@ -11,7 +11,7 @@
       "title": "Integridade rígida na importação (P0), documentação v1.13 e rotina de registro operacional",
       "version": "1.13",
       "type": "feat",
-      "status": "pending",
+      "status": "deployed",
       "summary": "Reconstrói a importação com prova de fechamento em centavos, edição inline e bloqueio fail-closed; atualiza documentação e PDFs (v1.13) e cria a rotina versionada de registros de implementação, implantação e configuração.",
       "details": "**Importação P0 (integridade):** reconstrução geométrica em `src/lib/import/layout.ts`, parser monetário estrito em `parse.ts`/`credit-card.ts`/`bank-statement.ts`/`smart-parse.ts`, prova de fechamento de fatura em centavos `BigInt` em `credit-card-reconciliation.ts` (tolerância máxima de R$ 0,01), `skippedLines` local, edição inline de valor e tipo na pré-visualização com selos e restauração, persistência de `manualAmountOverride`/`manualTypeOverride` em demo e Prisma, bloqueio fail-closed com checkbox consciente, auditoria apenas de contadores anônimos e Modo Discreto ampliado.\n\n**Documentação v1.13 (28/12/2026):** `docs/TECHNICAL_DOCS.md` (seção P0, contrato, auditoria, testes e registro operacional), `docs/USER_MANUAL.md` e `docs/USER_MANUAL.en.md` (seção 6.17 e ajustes de importação), `docs/REFERENCE.md`, política em `scripts/generate-docs.ts` e PDFs `Documentacao-Tecnica.pdf` e `Manual-do-Usuario.pdf` regenerados.\n\n**Rotina de registro operacional:** `scripts/operations-log.mjs` (Node ESM sem dependências) com comandos `implementation`, `deploy`, `config`, `history`, `render` e `check`; scripts npm `log:implementation`, `log:deploy`, `log:config`, `log:render` e `log:check`; regras em `.cursorrules`, `CONTRIBUTING.md` e `README.md`. Captura automática de branch/HEAD, arquivos alterados e snapshot seguro de configuração (nomes de variáveis do `.env.example`, presença de `.env*` locais, scripts, dependências, Prisma/migrações, CI, Vercel, Next/middleware e hashes SHA-256), sem ler `.env`/`.env.local` nem gravar segredos/PII.\n\n**Estado do working tree:** inclui artefatos não rastreados preservados de tarefa anterior de documentação (`docs/TOOLS_AND_RESOURCES.md`, PDFs de Ferramentas e Recursos e `scripts/generate-tools-pdf.mjs`), sem alteração nesta entrega. Commit, push e deploy das alterações locais permanecem pendentes.",
       "verification": [
@@ -118,7 +118,9 @@
           "Linha de base: primeiro snapshot de configuração registrado."
         ]
       },
-      "deploymentIds": [],
+      "deploymentIds": [
+        "dep-20261228-211607"
+      ],
       "source": "manual"
     },
     {
@@ -574,6 +576,25 @@
     }
   ],
   "deployments": [
+    {
+      "id": "dep-20261228-211607",
+      "recordedAt": "2026-12-29T00:16:07.785Z",
+      "recordedAtLocal": "28/12/2026 21:16:07",
+      "environment": "production",
+      "status": "success",
+      "provider": "Vercel",
+      "url": "https://myplanejafinance.vercel.app",
+      "version": "1.13",
+      "commit": {
+        "hash": "00ab5ef3aef8064bc4336f00e56d7e7552d5aa8f",
+        "short": "00ab5ef"
+      },
+      "implementationId": "impl-20261228-195641",
+      "note": "Deploy automático Vercel via push em main; produção validada (health 200 e nova build). CI: typecheck, lint, unit-tests e build OK; e2e (2 testes pré-existentes em insights-studio) e security-audit (resend/domutils) falharam como no commit base 696ec71.",
+      "branch": "main",
+      "workingTreeDirty": false,
+      "source": "manual"
+    },
     {
       "id": "dep-20261228-195643",
       "recordedAt": "2026-12-28T22:56:43.095Z",

@@ -1,10 +1,11 @@
 import { z } from "zod";
 import { detectDocumentType } from "@/lib/import/adapters";
-import { parseDate, parsePdfText } from "@/lib/import/parse";
+import { auditRowAnomalies, parseDate, parsePdfText } from "@/lib/import/parse";
 import { redactDocumentText, sanitizeDescription } from "@/lib/sanitizer";
 import { env } from "@/lib/env";
 import { IMPORT_DOCUMENT_TYPES } from "@/lib/types";
 import type { ImportDocumentType } from "@/lib/types";
+import type { RawAmountFormat } from "@/lib/import/types";
 
 export const SMART_PARSE_MAX_TEXT_LENGTH = 32_768;
 export const SMART_PARSE_MAX_ROWS = 500;
@@ -42,6 +43,9 @@ export type SmartParseRow = {
   description: string;
   amount: number;
   direction?: "credit" | "debit";
+  /** Anomalia de valor detectada no texto/linha (nunca silenciosa). */
+  amountSuspect?: boolean;
+  parseWarnings?: string[];
 };
 
 export type SmartParseResult = {
@@ -55,15 +59,30 @@ export type SmartParseResult = {
 
 const MAX_AI_TEXT = 14_000;
 
-function heuristicRows(input: SmartParseInput): SmartParseRow[] {
-  const sourceRows =
-    input.rows ??
-    (input.text ? parsePdfText(input.text, "PDF").rows.map((row) => ({
-      date: row.date,
-      description: row.description,
-      amount: row.amount,
-      direction: row.direction,
-    })) : []);
+function heuristicRows(
+  input: SmartParseInput,
+  documentType?: ImportDocumentType,
+): SmartParseRow[] {
+  const parsedRows = input.text ? parsePdfText(input.text, "PDF").rows : [];
+  const sourceRows: Array<
+    SmartParseRow & {
+      amountFormat?: string;
+      hadDecimalSeparator?: boolean;
+      amountSuspect?: boolean;
+      parseWarnings?: string[];
+    }
+  > = input.rows
+    ? input.rows
+    : parsedRows.map((row) => ({
+        date: row.date,
+        description: row.description,
+        amount: row.amount,
+        direction: row.direction,
+        amountFormat: row.amountFormat,
+        hadDecimalSeparator: row.hadDecimalSeparator,
+        amountSuspect: row.amountSuspect,
+        parseWarnings: row.parseWarnings,
+      }));
 
   const rows: SmartParseRow[] = [];
   for (const row of sourceRows.slice(0, 500)) {
@@ -71,11 +90,23 @@ function heuristicRows(input: SmartParseInput): SmartParseRow[] {
     if (!sanitized.text) continue;
     const date = parseDate(row.date);
     if (!date) continue;
+    const anomaly = auditRowAnomalies({
+      description: row.description,
+      amountFormat: row.amountFormat as RawAmountFormat | undefined,
+      hadDecimalSeparator: row.hadDecimalSeparator,
+      integerAmount: Number.isInteger(Number(row.amount)),
+      requireDecimalSeparator: documentType === "CREDIT_CARD",
+    });
+    const warnings = Array.from(
+      new Set([...(row.parseWarnings ?? []), ...anomaly.warnings]),
+    );
+    const amountSuspect = Boolean(row.amountSuspect || anomaly.amountSuspect || warnings.length);
     rows.push({
       date,
       description: sanitized.text,
-      amount: Number(row.amount.toFixed(2)),
+      amount: Number(Number(row.amount).toFixed(2)),
       direction: row.direction,
+      ...(amountSuspect ? { amountSuspect: true, parseWarnings: warnings } : {}),
     });
   }
   return rows;
@@ -94,7 +125,7 @@ export function heuristicSmartParse(input: SmartParseInput): SmartParseResult {
     documentType: detection.documentType,
     confidence: detection.confidence,
     scores: detection.scores,
-    rows: heuristicRows(input),
+    rows: heuristicRows(input, detection.documentType),
     warnings: [],
   };
 }
@@ -164,11 +195,19 @@ async function runGemini(input: SmartParseInput, sanitizedText: string): Promise
     const sanitized = sanitizeDescription(row.description, { transactionContext: true });
     const date = parseDate(row.date);
     if (!sanitized.text || !date || row.amount <= 0) continue;
+    const anomaly = auditRowAnomalies({
+      description: row.description,
+      integerAmount: Number.isInteger(Number(row.amount)),
+      requireDecimalSeparator: parsed.documentType === "CREDIT_CARD",
+    });
     rows.push({
       date,
       description: sanitized.text,
       amount: Number(row.amount.toFixed(2)),
       direction: row.direction,
+      ...(anomaly.amountSuspect
+        ? { amountSuspect: true, parseWarnings: anomaly.warnings }
+        : {}),
     });
   }
 

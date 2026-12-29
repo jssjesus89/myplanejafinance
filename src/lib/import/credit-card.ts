@@ -1,6 +1,7 @@
 import { categorize } from "@/lib/categorizer";
 import { deriveCycleOpeningDate } from "@/lib/date";
 import {
+  auditRowAnomalies,
   extractConsolidated,
   extractInstallment,
   extractLabeledDate,
@@ -100,9 +101,37 @@ export function parseCreditCard(context: ParserContext): ParserOutput {
       continue;
     }
 
+    // Toda compra em fatura BRL exige vírgula decimal (`,XX`). Valor inteiro
+    // (ou resíduo de centavos/dígitos) nunca é aceito silenciosamente: fica
+    // marcado como suspeito e entra em "A revisar" no wizard.
+    const anomaly = auditRowAnomalies({
+      description: row.description,
+      amountFormat: row.amountFormat,
+      hadDecimalSeparator: row.hadDecimalSeparator,
+    });
+    const parseWarnings = Array.from(
+      new Set([...(row.parseWarnings ?? []), ...anomaly.warnings]),
+    );
+    const amountSuspect = Boolean(
+      row.amountSuspect || anomaly.amountSuspect || parseWarnings.length > 0,
+    );
+    const reviewedFlags = amountSuspect
+      ? {
+          amountSuspect: true,
+          needsReview: true,
+          reviewKind: "AMOUNT" as const,
+          parseWarnings,
+        }
+      : {};
+
     if (REVERSAL_HINTS.some((hint) => description.includes(hint))) {
       reversed += row.amount;
       reversals.push({ description: row.description, amount: row.amount });
+      if (amountSuspect) {
+        warnings.push(
+          `Estorno com possível valor fragmentado (${parseWarnings[0] ?? "confira o valor"}).`,
+        );
+      }
       continue;
     }
 
@@ -111,6 +140,7 @@ export function parseCreditCard(context: ParserContext): ParserOutput {
     chargeEntries.push({
       row: {
         ...row,
+        ...reviewedFlags,
         direction: "debit",
         kind: installment.total ? "INSTALLMENT" : "CHARGE",
       },
@@ -174,7 +204,6 @@ export function parseCreditCard(context: ParserContext): ParserOutput {
   }
 
   const purchasesTotal = round2(Math.max(0, purchasesSum - unmatchedReversed));
-  let invoiceTotal = purchasesTotal;
   const declaredInvoice = extractLabeledMoney(context.text, [
     /total desta fatura/,
     /total da fatura atual/,
@@ -182,9 +211,14 @@ export function parseCreditCard(context: ParserContext): ParserOutput {
     /total a pagar/,
     /\btotal da fatura\b(?! anterior)/,
   ]);
+  const declaredInvoiceTotal =
+    declaredInvoice !== null && Number.isFinite(declaredInvoice) && declaredInvoice > 0
+      ? round2(declaredInvoice)
+      : null;
+  let invoiceTotal = purchasesTotal;
 
-  if (declaredInvoice !== null && declaredInvoice > 0) {
-    invoiceTotal = declaredInvoice;
+  if (declaredInvoiceTotal !== null) {
+    invoiceTotal = declaredInvoiceTotal;
   }
 
   // Quadro consolidado: limite total, CET do rotativo/parcelamento e compras
@@ -212,12 +246,27 @@ export function parseCreditCard(context: ParserContext): ParserOutput {
       /total para pr[oó]xima fatura/,
     ]) ??
     (context.futureRows?.reduce((acc, row) => acc + row.amount, 0) || futureCommitted);
+  // Encargos só contam quando declarados explicitamente no documento. O
+  // resíduo `totalDeclarado − comprasExtraídas` NUNCA é transformado em
+  // encargos: isso mascararia linhas ausentes na prova de fechamento.
+  const declaredCharges = extractLabeledMoney(context.text, [
+    /total de encargos/,
+    /encargos \(financiamento/,
+    /encargos cobrados/,
+    /total de juros e encargos/,
+  ]);
   const chargesAmount =
-    extractLabeledMoney(context.text, [/total de encargos/, /encargos \(financiamento/]) ??
-    Math.max(0, Number((invoiceTotal - purchasesTotal).toFixed(2)));
+    declaredCharges !== null && Number.isFinite(declaredCharges) && declaredCharges > 0
+      ? round2(declaredCharges)
+      : 0;
 
   if (chargeEntries.length === 0 && reversals.length === 0) {
     warnings.push("Nenhum lançamento de compra encontrado na fatura.");
+  }
+  if (chargeEntries.some((entry) => entry.row.amountSuspect)) {
+    warnings.push(
+      "Há lançamento(s) com possível valor fragmentado; revise os alertas em vermelho antes de importar.",
+    );
   }
   if (reversed > 0) {
     warnings.push("Estornos abatidos das compras correspondentes e do total da fatura.");
@@ -232,6 +281,7 @@ export function parseCreditCard(context: ParserContext): ParserOutput {
     documentType: "CREDIT_CARD",
     creditCard: {
       invoiceTotal: round2(invoiceTotal),
+      declaredInvoiceTotal,
       totalPurchasesAmount: purchasesTotal,
       chargesAmount: round2(chargesAmount),
       installmentTotal: round2(installmentTotal),

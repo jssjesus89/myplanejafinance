@@ -220,6 +220,7 @@ export const importMetadataSchema = z
     creditCard: z
       .object({
         invoiceTotal: metric,
+        declaredInvoiceTotal: metric,
         totalPurchasesAmount: metric,
         chargesAmount: metric,
         installmentTotal: metric,
@@ -512,12 +513,34 @@ export const bulkScopeSchema = z
   })
   .strict();
 
+/**
+ * Valor monetário de linha importada: finito, positivo, até o teto do lote e
+ * exatamente representável em centavos (sem strings coercivas nem frações
+ * sub-centavo). `manualAmountOverride` não relaxa nenhuma dessas regras.
+ */
+const importRowAmountSchema = z
+  .number({ message: "Valor monetário inválido." })
+  .finite("Valor monetário inválido.")
+  .positive("O valor deve ser positivo.")
+  .max(1_000_000, "Valor acima do limite permitido.")
+  .refine(
+    (value) => {
+      const cents = Math.round(value * 100);
+      return Number.isSafeInteger(cents) && Math.abs(value * 100 - cents) <= 1e-6;
+    },
+    { message: "Valor monetário inválido (use até 2 casas decimais)." },
+  );
+
 export const importRowSchema = z
   .object({
     date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Data inválida."),
     description: z.string().trim().min(1).max(120),
-    amount: z.coerce.number().positive().max(1_000_000),
+    amount: importRowAmountSchema,
     type: transactionTypeSchema.optional(),
+    /** Valor corrigido inline na pré-visualização (não veio do documento). */
+    manualAmountOverride: z.boolean().optional(),
+    /** Tipo escolhido inline na pré-visualização (protegido de reconciliação). */
+    manualTypeOverride: z.boolean().optional(),
     installmentCurrent: z.coerce.number().int().min(1).max(999).nullable().optional(),
     installmentTotal: z.coerce.number().int().min(1).max(999).nullable().optional(),
     categorySlug: z.string().max(60).optional(),

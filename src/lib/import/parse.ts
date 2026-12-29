@@ -11,6 +11,7 @@ import {
   isBalanceOnlyLine,
   isNoiseLine,
   mergeTransactionBlocks,
+  normalizeDateSpacing,
   parseDateWithReference,
   reconstructLayout,
   reconstructStatementTable,
@@ -18,12 +19,92 @@ import {
   splitFutureLines,
   type PdfTextItem,
 } from "@/lib/import/layout";
-import type { ParsedFile, RawDirection, RawRow } from "@/lib/import/types";
+import type {
+  ImportSkippedLine,
+  ParsedFile,
+  RawAmountFormat,
+  RawDirection,
+  RawRow,
+  SkippedLineReason,
+} from "@/lib/import/types";
 
 export type { ParsedFile, RawRow };
 export { parseAmount, parseSignedAmount, tryParseMoney };
 
 const MAX_ROWS = 2000;
+const MAX_SKIPPED_LINES = 200;
+
+export const MONEY_PARSE_WARNING_INTEGER =
+  "Valor sem centavos (,XX): possível valor inteiro ou fragmentado.";
+export const MONEY_PARSE_WARNING_RESIDUAL_CURRENCY =
+  "Símbolo R$ residual na descrição — possível valor fragmentado.";
+export function moneyParseWarningTrailingDigits(digits: string) {
+  return `Dígitos isolados adjacentes ao valor ("${digits}") — possível valor fragmentado.`;
+}
+export function moneyParseWarningResidualCents(fragment: string) {
+  return `Fragmento de centavos residual na descrição ("${fragment}") — possível valor fragmentado.`;
+}
+
+function normalizeExtractedLine(value: string): string {
+  return normalizeDateSpacing(String(value ?? "").replace(/\s+/g, " ").trim());
+}
+
+const STORE_NUMBER_PREFIX =
+  /\b(?:loja|lojas|filial|unidade|pdv|caixa|terminal|posto|auto\s+posto|mercado|supermercado|farm[aá]cia|magazine|magalu|n[ºo°]|numero|número|cod|c[oó]digo|conta|cart[aã]o)\s*(?:n[ºo°.]*\s*)?[-#]?\s*$/i;
+
+function trailingSuspectDigits(value: string): string | null {
+  const match = value.match(/(?:^|\s)(\d{1,4})$/);
+  if (!match) return null;
+  const digits = match[1]!;
+  // Ano válido no fim não é resíduo monetário.
+  if (/^(?:19|20)\d{2}$/.test(digits)) return null;
+  const prefix = value.slice(0, value.length - digits.length);
+  // Evita falso positivo em parcela XX/YY e em loja/unidade numerada óbvia.
+  if (/\/\s*$/.test(prefix)) return null;
+  if (STORE_NUMBER_PREFIX.test(prefix)) return null;
+  return digits;
+}
+
+/**
+ * Detector de anomalias de valor reutilizado pelo parser de PDF/OCR, pelo
+ * cartão de crédito, pelo smart-parse e pelo wizard. Nunca recebe PII: opera
+ * apenas sobre a descrição sanitizável e metadados numéricos do token.
+ */
+export function auditRowAnomalies(input: {
+  description: string;
+  amountFormat?: RawAmountFormat;
+  hadDecimalSeparator?: boolean;
+  /** Smart-parse/IA pode fornecer apenas o número final (sem token bruto). */
+  integerAmount?: boolean;
+  requireDecimalSeparator?: boolean;
+}): { amountSuspect: boolean; warnings: string[] } {
+  const warnings: string[] = [];
+  const description = String(input.description ?? "").replace(/\s+/g, " ").trim();
+  const centsMatch =
+    description.match(/,\s*\d{1,2}\b/)?.[0] ??
+    description.match(/\d+,\s*(?!\d{2}\b)/)?.[0] ??
+    null;
+  if (centsMatch) {
+    warnings.push(moneyParseWarningResidualCents(centsMatch.replace(/\s+/g, "")));
+  }
+  if (/R\$\s*/i.test(description)) {
+    warnings.push(MONEY_PARSE_WARNING_RESIDUAL_CURRENCY);
+  }
+  const trailing = trailingSuspectDigits(description);
+  if (trailing) {
+    warnings.push(moneyParseWarningTrailingDigits(trailing));
+  }
+  const noDecimal =
+    input.amountFormat === "integer" ||
+    input.amountFormat === "grouped-integer" ||
+    input.hadDecimalSeparator === false ||
+    (input.requireDecimalSeparator === true &&
+      input.amountFormat === undefined &&
+      input.integerAmount === true);
+  if (noDecimal) warnings.push(MONEY_PARSE_WARNING_INTEGER);
+  const unique = Array.from(new Set(warnings));
+  return { amountSuspect: unique.length > 0, warnings: unique };
+}
 
 const IGNORE = [
   "saldo anterior",
@@ -106,7 +187,7 @@ export function parseExcelSerial(raw: string): string | null {
 }
 
 export function parseDate(raw: string, fallbackYear = new Date().getFullYear()): string | null {
-  const value = String(raw).trim();
+  const value = normalizeDateSpacing(String(raw).trim());
   if (!value) return null;
 
   // Data serial do Excel (dias desde 30/12/1899), inclusive quando o formato
@@ -270,7 +351,7 @@ export function extractLabeledMoney(text: string, labels: RegExp[]): number | nu
     const normalized = normalize(line);
     for (const label of labels) {
       if (label.test(normalized)) {
-        const value = lineValue(line);
+        const value = lineValue(normalizeDateSpacing(line));
         if (value !== null) return value;
       }
     }
@@ -308,7 +389,8 @@ export function extractLabeledDate(text: string, labels: RegExp[]): string | nul
   for (const line of text.split(/\r?\n/)) {
     const normalized = normalize(line);
     if (!labels.some((label) => label.test(normalized))) continue;
-    const match = line.match(/\b\d{1,2}[/.-]\d{1,2}(?:[/.-]\d{2,4})?\b/);
+    const spaced = normalizeDateSpacing(line);
+    const match = spaced.match(/\b\d{1,2}[/.-]\d{1,2}(?:[/.-]\d{2,4})?\b/);
     if (!match) continue;
     const parsed = parseDate(match[0]);
     if (parsed) return parsed;
@@ -317,7 +399,10 @@ export function extractLabeledDate(text: string, labels: RegExp[]): string | nul
 }
 
 export function extractFirstDate(text: string, fallback = new Date()): string {
-  const match = text.match(/\b\d{2}[/.-]\d{2}[/.-]\d{2,4}\b/) ?? text.match(/\b\d{4}-\d{2}-\d{2}\b/);
+  const spaced = normalizeDateSpacing(text);
+  const match =
+    spaced.match(/\b\d{2}[/.-]\d{2}[/.-]\d{2,4}\b/) ??
+    spaced.match(/\b\d{4}-\d{2}-\d{2}\b/);
   if (match) {
     const parsed = parseDate(match[0], fallback.getFullYear());
     if (parsed) return parsed;
@@ -509,34 +594,77 @@ export function parseTabular(
 
   const rows: RawRow[] = [];
   const warnings: string[] = [];
+  const skippedLines: ImportSkippedLine[] = [];
+  const pushSkipped = (
+    reason: SkippedLineReason,
+    excerpt: string,
+    dateHint?: string | null,
+  ) => {
+    if (skippedLines.length >= MAX_SKIPPED_LINES) return;
+    skippedLines.push({
+      reason,
+      excerpt: excerpt.replace(/\s+/g, " ").trim().slice(0, 240),
+      dateHint: dateHint ?? null,
+    });
+  };
 
   for (const row of body) {
     if (rows.length >= MAX_ROWS) {
       warnings.push(`Limite de ${MAX_ROWS} linhas por importação atingido.`);
+      pushSkipped("LIMITE_EXCEDIDO", row.join(" "));
       break;
     }
-    const date = parseDate(String(row[dateIndex] ?? ""));
+    const rawDate = String(row[dateIndex] ?? "").trim();
+    const date = parseDate(rawDate);
+    if (!date) {
+      // Linha com aparência de data inválida (ex.: 99/99) não some em silêncio.
+      if (/^\s*\d{1,2}\s*[/.-]\s*\d{1,2}/.test(rawDate)) {
+        pushSkipped("DATA_INVALIDA", row.join(" "), rawDate);
+      }
+      continue;
+    }
     const description = cleanDescription(String(row[descriptionIndex] ?? ""));
-    if (!date || !description || isIgnored(description)) continue;
+    if (!description) {
+      pushSkipped("LINHA_INCOMPLETA", row.join(" "), rawDate);
+      continue;
+    }
+    if (isIgnored(description)) {
+      pushSkipped("POSSIVEL_NOISE", row.join(" "), rawDate);
+      continue;
+    }
 
     if (hasSeparateColumns) {
       const debitRaw = debitIndex >= 0 ? String(row[debitIndex] ?? "") : "";
       const creditRaw = creditIndex >= 0 ? String(row[creditIndex] ?? "") : "";
-      const debit = parseAmount(debitRaw);
-      const credit = parseAmount(creditRaw);
-      if (debit <= 0 && credit <= 0) continue;
+      const debitParsed = tryParseMoney(debitRaw);
+      const creditParsed = tryParseMoney(creditRaw);
+      const debit = debitParsed.ok ? debitParsed.amount : 0;
+      const credit = creditParsed.ok ? creditParsed.amount : 0;
+      if (debit <= 0 && credit <= 0) {
+        pushSkipped("VALOR_INVALIDO", row.join(" "), rawDate);
+        continue;
+      }
+      const chosenRaw = debit > 0 ? debitRaw : creditRaw;
+      const chosen = debit > 0 ? debitParsed : creditParsed;
       rows.push({
         date,
         description,
         amount: debit > 0 ? debit : credit,
         direction: debit > 0 ? "debit" : "credit",
+        amountFormat: chosen.ok ? (chosen.format ?? undefined) : undefined,
+        hadDecimalSeparator: chosen.ok ? chosen.hadDecimalSeparator : undefined,
+        amountRaw: chosenRaw.trim(),
       });
       continue;
     }
 
     const amountRaw = String(row[amountIndex] ?? "");
-    const amount = parseAmount(amountRaw);
-    if (amount <= 0) continue;
+    const parsedMoney = tryParseMoney(amountRaw);
+    const amount = parsedMoney.ok ? parsedMoney.amount : 0;
+    if (!parsedMoney.ok || amount <= 0) {
+      pushSkipped("VALOR_INVALIDO", row.join(" "), rawDate);
+      continue;
+    }
 
     // Coluna "Tipo/Natureza" com D/C (ou E/S = Entrada/Saída) separa débito e crédito.
     const directionRaw = directionIndex >= 0 ? String(row[directionIndex] ?? "").trim() : "";
@@ -549,6 +677,9 @@ export function parseTabular(
       description,
       amount,
       direction: directionFromColumn ?? detectDirection(amountRaw),
+      amountFormat: parsedMoney.format ?? undefined,
+      hadDecimalSeparator: parsedMoney.hadDecimalSeparator,
+      amountRaw: amountRaw.trim(),
       ...(balance !== undefined ? { balance } : {}),
     });
   }
@@ -559,6 +690,7 @@ export function parseTabular(
     warnings,
     meta: { lines: data.length },
     ...(text ? { text } : {}),
+    ...(skippedLines.length ? { skippedLines } : {}),
   };
 }
 
@@ -581,7 +713,8 @@ export function parseOfx(text: string): ParsedFile {
     const rawDate = ofxTag(block, "DTPOSTED");
     const date = rawDate ? parseDate(rawDate.slice(0, 8)) : null;
     const amountRaw = ofxTag(block, "TRNAMT");
-    const amount = parseAmount(amountRaw);
+    const parsedAmount = tryParseMoney(amountRaw);
+    const amount = parsedAmount.ok ? parsedAmount.amount : 0;
     const type = normalize(ofxTag(block, "TRNTYPE"));
     const description = cleanDescription(
       ofxTag(block, "MEMO") || ofxTag(block, "NAME") || "Lançamento importado",
@@ -595,7 +728,15 @@ export function parseOfx(text: string): ParsedFile {
         ? "debit"
         : detectDirection(amountRaw) ?? (parseSignedAmount(amountRaw) >= 0 ? "credit" : "debit");
 
-    rows.push({ date, description, amount, direction });
+    rows.push({
+      date,
+      description,
+      amount,
+      direction,
+      amountFormat: parsedAmount.format ?? undefined,
+      hadDecimalSeparator: parsedAmount.hadDecimalSeparator,
+      amountRaw: amountRaw.trim(),
+    });
   }
 
   if (!blocks.length) warnings.push("Nenhuma transação OFX (<STMTTRN>) encontrada.");
@@ -616,13 +757,16 @@ export function parsePdfText(
   const referenceDate = options?.referenceDate ?? inferReferenceDate(repaired);
   const rawLines = repaired
     .split(/\r?\n/)
-    .map((line) => line.replace(/\s+/g, " ").trim())
+    .map(normalizeExtractedLine)
     .filter(Boolean);
 
   const { effective, future } = splitFutureLines(rawLines);
-  const rows = extractRowsFromLines(effective, referenceDate);
+  const skippedLines: ImportSkippedLine[] = [];
+  const rows = extractRowsFromLines(effective, referenceDate, skippedLines);
   const futureRows =
-    options?.extractFuture === false ? [] : extractRowsFromLines(future, referenceDate);
+    options?.extractFuture === false
+      ? []
+      : extractRowsFromLines(future, referenceDate, skippedLines);
 
   return {
     rows,
@@ -631,35 +775,110 @@ export function parsePdfText(
     warnings: [],
     meta: { lines: rows.length },
     text: repaired,
+    ...(skippedLines.length ? { skippedLines } : {}),
   };
 }
 
-function extractRowsFromLines(lines: string[], referenceDate: string): RawRow[] {
+function findDateToken(line: string): { token: string; index: number } | null {
+  // Prioriza data no início (DD/MM, DD/MM/AAAA, DD.MM etc.) para não confundir
+  // uma data completa dentro da descrição com a data do lançamento.
+  const leading = line.match(
+    /^(\d{1,2}\s*[/.-]\s*\d{1,2}(?:\s*[/.-]\s*\d{2,4})?)(?=\s|$)/,
+  );
+  if (leading) {
+    return { token: leading[1]!.replace(/\s+/g, ""), index: leading.index ?? 0 };
+  }
+  const full = line.match(/\b(\d{1,2}\s*[/.-]\s*\d{1,2}\s*[/.-]\s*\d{2,4})\b/);
+  if (full) {
+    return { token: full[1]!.replace(/\s+/g, ""), index: full.index ?? 0 };
+  }
+  const iso = line.match(/\b(\d{4}-\d{2}-\d{2})\b/);
+  if (iso) return { token: iso[1]!, index: iso.index ?? 0 };
+  return null;
+}
+
+function extractRowsFromLines(
+  lines: string[],
+  referenceDate: string,
+  skippedLines: ImportSkippedLine[] = [],
+): RawRow[] {
   const rows: RawRow[] = [];
+  const pushSkipped = (
+    reason: SkippedLineReason,
+    excerpt: string,
+    dateHint?: string | null,
+  ) => {
+    if (skippedLines.length >= MAX_SKIPPED_LINES) return;
+    skippedLines.push({
+      reason,
+      excerpt: excerpt.replace(/\s+/g, " ").trim().slice(0, 240),
+      dateHint: dateHint ?? null,
+    });
+  };
 
-  for (const line of mergeTransactionBlocks(lines)) {
-    if (rows.length >= MAX_ROWS) break;
-    if (isNoiseLine(line) || isBalanceOnlyLine(line)) continue;
+  const normalizedLines = lines.map(normalizeExtractedLine).filter(Boolean);
+  for (const line of mergeTransactionBlocks(normalizedLines)) {
+    const dateInfo = findDateToken(line);
+    const startsDateLike = /^\s*\d{1,2}\s*[/.-]\s*\d{1,2}\b/.test(line);
+    const looksLikeDateWithoutSeparator = /^\s*\d{1,2}\s+\d{1,2}\b/.test(line);
+    const scannedProbe = scanMoneyTokens(line).filter((token) => !token.yearLike);
+    const looksTransactional =
+      startsDateLike ||
+      looksLikeDateWithoutSeparator ||
+      (dateInfo !== null && scannedProbe.length > 0);
 
-    // Data com ano em qualquer posição; DD/MM apenas no início da linha para
-    // não confundir parcelas ("3/10") com datas.
-    const fullDate =
-      line.match(/\b(\d{1,2})[/.-](\d{1,2})[/.-](\d{2,4})\b/) ??
-      line.match(/\b(\d{4})-(\d{2})-(\d{2})\b/);
-    const shortDate = line.match(/^(\d{1,2})[/.-](\d{1,2})(?=\s)/);
-    const dateToken = fullDate?.[0] ?? shortDate?.[0];
-    if (!dateToken) continue;
+    if (isNoiseLine(line) || isBalanceOnlyLine(line)) {
+      if (startsDateLike || looksTransactional) {
+        pushSkipped("POSSIVEL_NOISE", line, dateInfo?.token ?? null);
+      }
+      continue;
+    }
 
-    const date = parseDateWithReference(dateToken, referenceDate);
-    if (!date) continue;
+    if (!dateInfo) {
+      if (looksTransactional) pushSkipped("DATA_INVALIDA", line, null);
+      continue;
+    }
 
-    const scanned = scanMoneyTokens(line).filter((token) => !token.yearLike);
-    if (!scanned.length) continue;
+    const date = parseDateWithReference(dateInfo.token, referenceDate);
+    if (!date) {
+      pushSkipped("DATA_INVALIDA", line, dateInfo.token);
+      continue;
+    }
+
+    if (rows.length >= MAX_ROWS) {
+      pushSkipped("LIMITE_EXCEDIDO", line, dateInfo.token);
+      continue;
+    }
+
+    const scanned = scannedProbe;
+    if (!scanned.length) {
+      const remainder = line.slice(dateInfo.index + dateInfo.token.length).trim();
+      // Linhas de cabeçalho com taxa/unidade (ex.: "30/07/2026 5.929,94/MÊS"
+      // em holerites) não são lançamentos nem valores fragmentados.
+      const looksLikeRateOrUnit = /^\d[\d.,]*\s*\/\s*(?:m[eê]s|hora|h|ano|dia)\b/i.test(remainder);
+      pushSkipped(
+        looksLikeRateOrUnit
+          ? "POSSIVEL_NOISE"
+          : startsDateLike || dateInfo.index === 0
+            ? "DATA_SEM_VALOR"
+            : "VALOR_INVALIDO",
+        line,
+        dateInfo.token,
+      );
+      continue;
+    }
+
     const strong = scanned.filter((token) => token.strong);
+    const decimalTokens = scanned.filter((token) => token.parsed.hadDecimalSeparator);
     // Em linhas de extrato com Valor e Saldo, o primeiro token forte é o
     // valor do lançamento; o último costuma ser o saldo. Sem token forte
-    // (ex.: valor inteiro sem centavos), mantém o último número da linha.
-    const amountToken = strong.length ? strong[0] : scanned[scanned.length - 1];
+    // (ex.: valor inteiro sem centavos), prefere o último decimal e, na
+    // ausência dele, mantém o último número marcado como suspeito.
+    const amountToken = strong.length
+      ? strong[0]!
+      : decimalTokens.length
+        ? decimalTokens[decimalTokens.length - 1]!
+        : scanned[scanned.length - 1]!;
 
     const masked = maskNonMoneyFragments(line).split("");
     const blank = (start: number, end: number) => {
@@ -667,23 +886,60 @@ function extractRowsFromLines(lines: string[], referenceDate: string): RawRow[] 
         masked[index] = " ";
       }
     };
-    const dateIndex = line.indexOf(dateToken);
-    if (dateIndex >= 0) blank(dateIndex, dateIndex + dateToken.length);
+    blank(dateInfo.index, dateInfo.index + dateInfo.token.length);
     for (const token of strong.length ? strong : [amountToken]) {
       blank(token.index, token.end);
     }
+    const residualText = masked.join("").replace(/\s+/g, " ").trim();
     const description = cleanDescription(masked.join(""));
     const amount = amountToken.parsed.amount;
 
-    if (!description || amount <= 0) continue;
-    if (description.length < 3) continue;
+    if (!Number.isFinite(amount) || amount <= 0) {
+      pushSkipped("VALOR_INVALIDO", line, dateInfo.token);
+      continue;
+    }
+    if (!description || description.length < 3) {
+      pushSkipped("LINHA_INCOMPLETA", line, dateInfo.token);
+      continue;
+    }
     // Linhas de resumo (apenas valores/datas) e boletos longos não são
     // lançamentos.
-    if (!/[A-Za-zÀ-ÿ]{2,}/.test(description.replace(/R\$/gi, ""))) continue;
-    if (/\d{20,}/.test(description)) continue;
-    if (isIgnored(description) || isNoiseLine(description)) continue;
+    if (!/[A-Za-zÀ-ÿ]{2,}/.test(description.replace(/R\$/gi, ""))) {
+      pushSkipped("LINHA_INCOMPLETA", line, dateInfo.token);
+      continue;
+    }
+    if (/\d{20,}/.test(description)) {
+      pushSkipped("LINHA_INCOMPLETA", line, dateInfo.token);
+      continue;
+    }
+    if (isIgnored(description) || isNoiseLine(description)) {
+      pushSkipped("POSSIVEL_NOISE", line, dateInfo.token);
+      continue;
+    }
 
-    rows.push({ date, description, amount, direction: detectDirection(amountToken.raw) });
+    const anomaly = auditRowAnomalies({
+      description: residualText,
+      amountFormat: (amountToken.parsed.format ?? undefined) as RawAmountFormat | undefined,
+      hadDecimalSeparator: amountToken.parsed.hadDecimalSeparator,
+    });
+
+    rows.push({
+      date,
+      description,
+      amount,
+      direction: detectDirection(amountToken.raw),
+      amountFormat: (amountToken.parsed.format ?? undefined) as RawAmountFormat | undefined,
+      hadDecimalSeparator: amountToken.parsed.hadDecimalSeparator,
+      amountRaw: amountToken.raw,
+      ...(anomaly.amountSuspect
+        ? {
+            amountSuspect: true,
+            needsReview: true,
+            reviewKind: "AMOUNT" as const,
+            parseWarnings: anomaly.warnings,
+          }
+        : {}),
+    });
   }
 
   return rows;

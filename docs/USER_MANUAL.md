@@ -1,6 +1,6 @@
 # Manual do Usuário — Consultor Financeiro
 
-> Versão 1.13 · Atualizado em dezembro de 2026
+> Versão 1.13 · Atualizado em 28 de dezembro de 2026
 >
 > Este manual é a fonte oficial de uso do produto. A página **Manual do usuário** dentro da aplicação
 > renderiza exatamente este arquivo.
@@ -622,6 +622,10 @@ diferencia claramente o valor original do documento do valor corrigido por você
 - **Privacidade:** a auditoria registra apenas sinalizadores (`amountChanged` e
   `manualAmountOverride`), nunca o valor ou a descrição do lançamento.
 
+> **Correção antes de importar:** você também pode corrigir o valor e o tipo diretamente na
+> pré-visualização sanitizada de `/importar`, antes de enviar. O lançamento já entra com os selos
+> **“Valor ajustado manualmente”** e/ou **“Tipo ajustado manualmente”** — veja a seção 6.17.
+
 ---
 
 ## 6. Importação de extratos e documentos
@@ -658,7 +662,12 @@ linhas). Uploads acima dos limites recebem `PAYLOAD_TOO_LARGE`; excesso de requi
 
 ### 6.3 Leitura inteligente de layout
 
-- **Colunas lado a lado:** faturas com duas colunas de lançamentos são reconstruídas na ordem correta.
+- **Colunas lado a lado:** faturas com duas colunas de lançamentos são reconstruídas na ordem correta;
+  descrições longas da coluna esquerda não invadem as compras da direita.
+- **Junção geométrica de fragmentos:** o texto do PDF é reunido pela distância real entre os fragmentos.
+  Kerning da mesma palavra/número é colado (`14` + `5,91` → `145,91`, `15` + `,33` → `15,33`,
+  `1.234` + `,56` → `1.234,56`, `04` + `/09` → `04/09`), enquanto espaços reais de palavra/coluna viram
+  um único espaço. Datas com espaço acidental (`04 /09`) são normalizadas e não descartam a linha.
 - **Linhas quebradas:** uma transação dividida em até 4 linhas é unida, mesmo quando o valor aparece
   antes da descrição.
 - **Datas sem ano:** em faturas, o ano é inferido pelo vencimento/fechamento do cabeçalho, incluindo a
@@ -745,8 +754,12 @@ também roda com worker local e `isEvalSupported: false`.
    Pessoais/Profissionais e Despesas Pessoais/Profissionais) e o selo de privacidade mostra o que foi
    removido. Depois do processamento (e da escolha de conta em extratos), o cartão **Conferência com
    lançamentos já importados** mostra o status e as diferenças lado a lado — veja a seção 6.16.
+   Na própria tabela você pode editar o valor e o tipo de cada linha, acompanhar a **prova de fechamento
+   da fatura**, revisar as **linhas ignoradas** e confirmar divergências — veja a seção 6.17.
 5. **Confirmar** — somente o payload sanitizado (com `scope` por linha; sem nome de arquivo, PII ou
-   texto livre) é enviado. Se houver créditos `INCOME` `PROFESSIONAL` (não `PAYROLL`) e despesas
+   texto livre) é enviado. O envio fica bloqueado enquanto houver alerta de valor fragmentado não
+   revisado, erro de digitação, linha ignorada suspeita ou divergência de fechamento sem confirmação
+   consciente (seção 6.17). Se houver créditos `INCOME` `PROFESSIONAL` (não `PAYROLL`) e despesas
    pendentes, o resumo final exibe o botão **Vincular Reembolsos Recebidos** → `/dashboard?view=work`.
 
 ### 6.6 O que é removido
@@ -1050,6 +1063,74 @@ cartão de conferência:
 > A comparação é apenas uma conferência: nada é gravado até você clicar em enviar. Escolhas de
 > *Manter atual* preservam os lançamentos existentes; apenas as linhas com *Substituir* ou
 > *Importar como novo* (e a atualização de metadados, se aceita) alteram os dados.
+
+### 6.17 Integridade da importação, edição inline e prova de fechamento
+
+A partir da revisão de 28/12/2026, a pré-visualização sanitizada impede erros silenciosos de leitura
+em faturas e documentos e permite corrigir valor e tipo antes do envio:
+
+- **Valores fragmentados e A revisar:** a reconstrução geométrica do PDF evita separar números da
+  mesma palavra/número (por exemplo, `14` + `5,91` vira `145,91`, e não `5,91` com `14` na descrição).
+  Se ainda restar um fragmento quebrado (OCR ruim, `15 ,33`, `,33` solto, `R$` residual ou dígitos
+  isolados ao lado do valor), a linha não é aceita em silêncio: aparece em vermelho o alerta **“A
+  revisar — possível valor fragmentado”**, com o motivo exato, e a linha entra na aba **A revisar**
+  (o contador fica visível no chip, ex.: `A revisar (2)`). Em **Fatura de cartão de crédito**, toda
+  compra em BRL exige vírgula decimal `,XX`; valores sem centavos também são sinalizados para revisão.
+- **Linhas ignoradas / não reconhecidas (N):** toda linha datada que não pôde virar lançamento
+  (data sem valor, valor inválido, data inválida, linha incompleta, limite excedido ou possível
+  ruído/saldo) aparece em um card expansível com o motivo, a data e um trecho **sanitizado localmente**.
+  Esse conteúdo existe apenas na memória do navegador e nunca é enviado ao servidor. Linhas de
+  ruído/saldo reconhecidas não bloqueiam; linhas descartadas suspeitas (ou qualquer linha datada sem
+  valor/valor inválido) bloqueiam o envio em documentos transacionais até você marcar a confirmação
+  consciente.
+- **Prova de fechamento da fatura:** para faturas de cartão o app calcula em centavos exatos
+  (`BigInt`) `(saídas − estornos + encargos declarados) − total declarado na fatura`. No topo da
+  pré-visualização aparece um selo:
+  - **Fatura reconciliada** (verde) — diferença zero (ou até R$ 0,01, tolerância máxima de
+    arredondamento de IOF), mostrando Total extraído × Total declarado;
+  - **Divergência detectada** (vermelho) — mostra Total extraído, Total declarado e a **diferença
+    exata** (ex.: `Diferença de R$ 140,33`);
+  - **Total da fatura não verificável** (âmbar) — quando o documento não traz um total reconhecível;
+    nesse caso o app não exibe “dados limpos” enganoso.
+  Encargos só entram quando declarados no documento (o resíduo entre total e compras nunca é
+  transformado em encargo). A prova é recalculada em tempo real a cada edição de valor/tipo,
+  restauração ou alteração de linhas.
+- **Editar o valor inline:** clique no ícone de lápis na coluna **Valor** da linha. Digite o novo
+  valor (`145,91`, `1.234,56`, `R$ 145,91` ou `145.91`) e pressione `Enter` (ou clique em confirmar);
+  `Escape` cancela. O sinal vem sempre do **Tipo** — valores negativos, zero, vazio, espaços internos,
+  formatos ambíguos ou acima de R$ 1.000.000,00 são rejeitados com mensagem inline, e o envio fica
+  bloqueado enquanto houver erro de digitação ou edição aberta. Ao confirmar um valor diferente do
+  original, a linha exibe o selo **“Valor alterado manualmente”**, o detalhe
+  `Original lido: R$ 5,91 → Ajustado: R$ 145,91` e a ação **“Restaurar original”** (que devolve o
+  valor lido e eventuais alertas). Um banner no topo e outro próximo ao botão avisam:
+  *“X lançamento(s) tiveram o valor ajustado manualmente durante a revisão. Confira antes de confirmar o
+  envio.”*
+- **Editar o tipo inline:** a coluna **Tipo** agora é um seletor direto com **Entrada** (`+`),
+  **Saída** (`−`), **Transferência** (`⇄`) e **Estorno** (`↩`). O sinal, a cor semântica
+  (verde/vermelho/azul), o resumo e a prova de fechamento mudam imediatamente. A coluna **Categoria**
+  passa a listar apenas categorias compatíveis; se a categoria anterior ficar incompatível, o app
+  ajusta automaticamente para **Outras Receitas** (Entrada) ou **Outros** (Saída/Estorno) e avisa na
+  própria linha. A linha recebe o selo **“Tipo alterado manualmente”** e a ação **“Restaurar tipo
+  original”**. **Transferência** é neutra (não soma como compra), **Estorno** abate compras e uma
+  escolha manual de tipo não é sobrescrita por reconciliações automáticas (pagamento de fatura,
+  parcelas etc.).
+- **Bloqueio fail-closed e confirmação consciente:** o botão de envio fica desabilitado se houver
+  linha com valor suspeito ainda não revisado, erro de digitação, linhas ignoradas suspeitas ou
+  divergência de fechamento acima de R$ 0,01. Para divergência, é preciso marcar o checkbox
+  **“Conferi os valores divergentes e assumo a importação mesmo com diferença de R$ X,XX”**; para
+  linhas ignoradas suspeitas sem divergência, a confirmação equivalente é exibida. O checkbox é
+  desmarcado automaticamente se a diferença/status mudar. Corrigir os valores até a prova ficar
+  **Fatura reconciliada** dispensa a confirmação.
+- **Modo Discreto:** com `Ctrl/Cmd+Shift+H` (ou `Cmd+Shift+H` no Mac), todos os valores atuais,
+  originais, diferenças, avisos numéricos, trechos de linhas ignoradas, dicas de formato, o campo de
+  edição e a prova de fechamento são mascarados (`R$ ••••,••` / `(••••)`).
+- **Persistência e privacidade:** ao enviar, `manualAmountOverride` e `manualTypeOverride` (booleanos)
+  seguem no payload estrito, sem texto bruto do PDF, linhas ignoradas, PII ou diagnósticos locais; o
+  servidor valida formato/teto do valor e grava as flags em demo e PostgreSQL. Ao consultar
+  **Lançamentos** (`/transacoes`) e o **Dashboard**, o valor corrigido e o tipo escolhido aparecem com
+  os selos persistentes **“Valor ajustado manualmente”** e/ou **“Tipo ajustado manualmente”**. A
+  auditoria registra apenas contadores anônimos (quantidade de overrides e se houve divergência
+  assumida), nunca valores ou descrições.
 
 ---
 

@@ -27,7 +27,20 @@ npm run build
 npm run docs:generate   # se alterou constantes/schema
 ```
 
-4. Abra o PR com:
+4. Registre a entrega no histórico operacional (obrigatório; nunca inclua segredos ou PII):
+
+```bash
+npm run log:implementation -- --title "Título da entrega" --summary "O que foi implementado" --version 1.13 --type feat --status implemented --verify "npm run typecheck|passed|" --verify "npm test|passed|"
+npm run log:check
+# Após publicar, registre a implantação:
+npm run log:deploy -- --environment production --status ready --version 1.13 --commit <hash> --url https://myplanejafinance.vercel.app --note "Deploy validado"
+```
+
+O relatório legível fica em `docs/IMPLEMENTATION_LOG.md` e os dados estruturados em
+`docs/operations-log.json`, versionados junto ao código. A rotina captura arquivos alterados e um
+snapshot das configurações (somente nomes de variáveis e hashes, sem valores de `.env*`).
+
+5. Abra o PR com:
    - contexto do problema;
    - o que mudou;
    - como testar;
@@ -60,6 +73,7 @@ atualiza manual de reembolsos
 - [ ] Consultas filtram por `userId`.
 - [ ] Rotas mutantes usam `guardRequest` + `requireApiUser`.
 - [ ] Documentação atualizada.
+- [ ] Registro operacional atualizado (`docs/IMPLEMENTATION_LOG.md` e `docs/operations-log.json`) e `npm run log:check` passa.
 - [ ] Sem dependências desnecessárias.
 
 ## Código de conduta

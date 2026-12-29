@@ -123,29 +123,114 @@ export function repairMojibake(input: string): string {
   }
   return output;
 }
-const DATE_START = /^\s*\d{1,2}[/.-]\d{1,2}(?:[/.-]\d{2,4})?\b/;
+/**
+ * Normaliza espaços acidentais ao redor de separadores de data, típicos de
+ * kerning fragmentado no pdfjs (`04 /09`, `04/ 09`, `04 / 09 / 2026`).
+ * Não toca em valores monetários BRL (`1.234,56`) nem em datas ISO.
+ */
+export function normalizeDateSpacing(value: string): string {
+  return String(value ?? "")
+    .replace(
+      /(?<![\d.,])(\d{1,2})\s*\/\s*(\d{1,2})(?:\s*\/\s*(\d{2,4}))?(?!\d)/g,
+      (_match, day: string, month: string, year?: string) =>
+        year ? `${day}/${month}/${year}` : `${day}/${month}`,
+    )
+    .replace(
+      /(?<![\d.,])(\d{1,2})\s*([.-])\s*(\d{1,2})(?:\s*\2\s*(\d{2,4}))?(?!\d)/g,
+      (_match, day: string, separator: string, month: string, year?: string) =>
+        year ? `${day}${separator}${month}${separator}${year}` : `${day}${separator}${month}`,
+    );
+}
+
+const DATE_START = /^\s*\d{1,2}\s*[/.-]\s*\d{1,2}(?:\s*[/.-]\s*\d{2,4})?\b/;
 
 function hasLetter(value: string) {
   return /[A-Za-zÀ-ÿ]{2,}/.test(value.replace(/R\$/gi, ""));
+}
+
+const DEFAULT_FONT_HEIGHT = 10;
+const ESTIMATED_GLYPH_WIDTH_RATIO = 0.52;
+const ESTIMATED_SPACE_WIDTH_RATIO = 0.28;
+const KERNING_GAP_RATIO = 0.18;
+
+function positiveNumber(value: number | undefined | null): number | null {
+  return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : null;
+}
+
+function median(values: number[]): number | null {
+  if (!values.length) return null;
+  const sorted = [...values].sort((a, b) => a - b);
+  const middle = Math.floor(sorted.length / 2);
+  return sorted.length % 2 === 0
+    ? (sorted[middle - 1]! + sorted[middle]!) / 2
+    : sorted[middle]!;
+}
+
+function rowFontHeight(items: PdfTextItem[]): number {
+  const heights = items
+    .map((item) => positiveNumber(item.height))
+    .filter((value): value is number => value !== null);
+  return median(heights) ?? DEFAULT_FONT_HEIGHT;
+}
+
+/**
+ * Largura efetiva do item para cálculo de gap. Quando `width` falta ou é
+ * zero, estima por altura × quantidade de glifos (nunca trata como 0, o que
+ * colaria colunas distintas).
+ */
+function itemWidthEstimate(item: PdfTextItem, fallbackHeight: number): number {
+  const width = positiveNumber(item.width);
+  if (width !== null) return width;
+  const height = positiveNumber(item.height) ?? fallbackHeight;
+  const chars = Array.from(item.str);
+  if (!chars.length) return 0;
+  const spaces = chars.filter((char) => /\s/.test(char)).length;
+  const glyphs = chars.length - spaces;
+  return (
+    glyphs * height * ESTIMATED_GLYPH_WIDTH_RATIO +
+    spaces * height * ESTIMATED_SPACE_WIDTH_RATIO
+  );
 }
 
 /**
  * Detecta duas colunas de transações pelas datas repetidas em faixas de X
  * distintas (faturas Itaú com pagamentos à esquerda e compras à direita).
  */
+function startsWithFragmentedDate(item: PdfTextItem, items: PdfTextItem[]): boolean {
+  // pdfjs pode separar "04/09" em itens "04" + "/09" (kerning). Conta o
+  // primeiro fragmento como âncora de data apenas se o segundo estiver
+  // geometricamente adjacente na mesma linha.
+  if (!/^\s*\d{1,2}\s*$/.test(item.str)) return false;
+  const height = positiveNumber(item.height) ?? DEFAULT_FONT_HEIGHT;
+  const end = item.x + itemWidthEstimate(item, height);
+  return items.some(
+    (other) =>
+      other !== item &&
+      Math.abs(other.y - item.y) <= DEFAULT_TOLERANCE + 0.5 &&
+      other.x >= item.x &&
+      other.x <= end + 2.5 &&
+      /^[/.-]\s*\d{1,2}(?:[/.-]\d{2,4})?\b/.test(other.str),
+  );
+}
+
 function detectDateColumnSplit(items: PdfTextItem[], tolerance = 30): number | null {
-  const dates = items.filter((item) => DATE_START.test(item.str));
+  const dates = items.filter(
+    (item) =>
+      DATE_START.test(normalizeDateSpacing(item.str)) ||
+      startsWithFragmentedDate(item, items),
+  );
   if (dates.length < 8) return null;
 
-  const clusters: Array<{ x: number; total: number; count: number }> = [];
+  const clusters: Array<{ x: number; total: number; count: number; minX: number }> = [];
   for (const item of [...dates].sort((a, b) => a.x - b.x)) {
     const last = clusters[clusters.length - 1];
     if (last && Math.abs(item.x - last.x) <= tolerance) {
       last.total += item.x;
       last.count += 1;
       last.x = last.total / last.count;
+      last.minX = Math.min(last.minX, item.x);
     } else {
-      clusters.push({ x: item.x, total: item.x, count: 1 });
+      clusters.push({ x: item.x, total: item.x, count: 1, minX: item.x });
     }
   }
 
@@ -156,15 +241,16 @@ function detectDateColumnSplit(items: PdfTextItem[], tolerance = 30): number | n
   const right = eligible[eligible.length - 1];
   if (right.x - left.x < 80) return null;
 
-  // A divisa fica imediatamente antes da coluna da direita, preservando
-  // descrições longas da coluna da esquerda.
-  const split = right.x - 8;
+  // A divisa fica imediatamente antes da PRIMEIRA data da coluna da direita
+  // (com 2pt de folga). Assim, descrições longas e valores da coluna da
+  // esquerda que avançam no vão central nunca são empurrados para a direita
+  // nem contaminam as linhas de compra da direita.
+  const split = right.minX - 2;
   const leftItems = items.filter((item) => item.x < split).length;
   const rightItems = items.filter((item) => item.x >= split).length;
   if (leftItems < 6 || rightItems < 6) return null;
   return split;
 }
-
 
 export function groupItemsIntoRows(
   items: PdfTextItem[],
@@ -176,10 +262,20 @@ export function groupItemsIntoRows(
 
   const rows: Row[] = [];
   for (const item of sorted) {
-    const row = rows.find((candidate) => Math.abs(candidate.y - item.y) <= tolerance);
-    if (row) {
-      row.items.push(item);
-      row.y = (row.y * (row.items.length - 1) + item.y) / row.items.length;
+    // Associa à linha candidata mais próxima dentro da tolerância (evita
+    // deriva de média quando há muitos fragmentos na mesma linha).
+    let bestRow: Row | null = null;
+    let bestDistance = Number.POSITIVE_INFINITY;
+    for (const candidate of rows) {
+      const distance = Math.abs(candidate.y - item.y);
+      if (distance <= tolerance && distance < bestDistance) {
+        bestRow = candidate;
+        bestDistance = distance;
+      }
+    }
+    if (bestRow) {
+      bestRow.items.push(item);
+      bestRow.y = (bestRow.y * (bestRow.items.length - 1) + item.y) / bestRow.items.length;
     } else {
       rows.push({ y: item.y, items: [item] });
     }
@@ -189,13 +285,47 @@ export function groupItemsIntoRows(
   return rows.sort((a, b) => b.y - a.y);
 }
 
+/**
+ * Junta itens da mesma linha usando o espaço geométrico real do PDF:
+ * - gap <= limiar de kerning (proporcional à altura da fonte) → concatena sem
+ *   espaço (preserva `14` + `5,91` = `145,91`, `15` + `,33` = `15,33`,
+ *   `04` + `/09` = `04/09`);
+ * - gap maior (espaço de palavra ou coluna) → insere um único espaço;
+ * - `width` ausente/zero → estima pela altura e pelo texto para não colar
+ *   colunas diferentes.
+ */
 function joinRow(items: PdfTextItem[]) {
-  return items
-    .map((item) => item.str.trim())
-    .filter(Boolean)
-    .join(" ")
-    .replace(/\s{2,}/g, " ")
-    .trim();
+  const cleaned = items.filter((item) => item.str && item.str.trim());
+  if (!cleaned.length) return "";
+  const sorted = [...cleaned].sort((a, b) => a.x - b.x || a.y - b.y);
+  const fontHeight = rowFontHeight(sorted);
+  let output = sorted[0]!.str;
+  let previous = sorted[0]!;
+
+  for (let index = 1; index < sorted.length; index += 1) {
+    const current = sorted[index]!;
+    const height =
+      positiveNumber(current.height) ??
+      positiveNumber(previous.height) ??
+      fontHeight;
+    const gap = current.x - (previous.x + itemWidthEstimate(previous, height));
+    const kerningLimit = Math.max(0.75, KERNING_GAP_RATIO * height);
+    // Sobreposição além do ruído de arredondamento (~0,15em) indica itens
+    // distintos/colunas encostadas: nunca concatenar nesse caso.
+    const overlapLimit = Math.max(1, height * 0.15);
+    const explicitWhitespace = /\s$/.test(previous.str) || /^\s/.test(current.str);
+    const glue =
+      !explicitWhitespace &&
+      gap <= kerningLimit &&
+      gap >= -overlapLimit;
+
+    const left = output.replace(/[ \t\u00a0]+$/g, "");
+    const right = current.str.replace(/^[ \t\u00a0]+/g, "");
+    output = glue ? `${left}${right}` : `${left} ${right}`;
+    previous = current;
+  }
+
+  return output.replace(/[ \t\u00a0]+/g, " ").trim();
 }
 
 /**
@@ -218,8 +348,12 @@ export function detectColumnSplit(
   const bins = 24;
   const occupied = new Array<boolean>(bins).fill(false);
   for (const item of clean) {
-    const index = Math.min(bins - 1, Math.max(0, Math.floor((item.x / pageWidth) * bins)));
-    occupied[index] = true;
+    const height = positiveNumber(item.height) ?? DEFAULT_FONT_HEIGHT;
+    const start = item.x;
+    const end = item.x + Math.max(1, itemWidthEstimate(item, height));
+    const startIndex = Math.min(bins - 1, Math.max(0, Math.floor((start / pageWidth) * bins)));
+    const endIndex = Math.min(bins - 1, Math.max(0, Math.floor((end / pageWidth) * bins)));
+    for (let index = startIndex; index <= endIndex; index += 1) occupied[index] = true;
   }
 
   // Coleta todos os vãos vazios na região central e testa cada candidato.
@@ -517,8 +651,8 @@ export function reconstructLayout(
 // Fusão de transações quebradas em várias linhas
 // ---------------------------------------------------------------------------
 
-const DATE_AT_START = /^\s*\d{1,2}[/.-]\d{1,2}(?:[/.-]\d{2,4})?\b/;
-const ANY_DATE = /\b\d{1,2}[/.-]\d{1,2}(?:[/.-]\d{2,4})?\b|\b\d{4}-\d{2}-\d{2}\b/;
+const DATE_AT_START = /^\s*\d{1,2}\s*[/.-]\s*\d{1,2}(?:\s*[/.-]\s*\d{2,4})?\b/;
+const ANY_DATE = /\b\d{1,2}\s*[/.-]\s*\d{1,2}(?:\s*[/.-]\s*\d{2,4})?\b|\b\d{4}-\d{2}-\d{2}\b/;
 const MONEY = /-?(?:R\$\s*)?\d{1,3}(?:\.\d{3})*,\d{2}-?(?:\s*[DC])?/i;
 
 export function hasMoney(line: string) {
@@ -597,7 +731,7 @@ export function inferReferenceDate(text: string, fallback = new Date()): string 
   const lines = text.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
   const header = lines.slice(0, 20);
 
-  const fullDate = /\b(\d{1,2})[/.-](\d{1,2})[/.-](\d{2,4})\b/;
+  const fullDate = /\b(\d{1,2})\s*[/.-]\s*(\d{1,2})\s*[/.-]\s*(\d{2,4})\b/;
   for (const line of header) {
     if (!HEADER_DATE_LABELS.test(line)) continue;
     const match = line.match(fullDate);
@@ -624,7 +758,7 @@ export function inferReferenceDate(text: string, fallback = new Date()): string 
  * janeiro, parcelas de meses anteriores).
  */
 export function parseDateWithReference(raw: string, referenceIso: string): string | null {
-  const value = String(raw ?? "").trim();
+  const value = normalizeDateSpacing(String(raw ?? "").trim());
   if (!value) return null;
 
   const iso = value.match(/\b(\d{4})-(\d{2})-(\d{2})\b/);

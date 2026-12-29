@@ -54,9 +54,27 @@
   `scripts/generate-docs.ts`; não editar manualmente.
 - Mudou comportamento? Atualize o manual e a doc técnica no mesmo PR.
 
+## Registro operacional obrigatório
+
+- Toda implementação (código, correção, documentação, configuração ou CI) deve ser registrada em
+  `docs/IMPLEMENTATION_LOG.md` + `docs/operations-log.json` antes do commit/PR:
+  `npm run log:implementation -- --title "..." --summary "..." --version 1.13 --type feat --status implemented --verify "npm test|passed|..."`.
+- Toda implantação (Vercel produção/preview ou local) deve ser registrada com
+  `npm run log:deploy -- --environment production --status ready --version 1.13 --commit <hash> --url https://myplanejafinance.vercel.app --note "..."`.
+- Mudança apenas de configuração sem implementação pode ser registrada com
+  `npm run log:config -- --note "..."`.
+- A rotina captura automaticamente branch/HEAD, arquivos alterados e um snapshot seguro das
+  configurações (nomes de variáveis do `.env.example`, presença de `.env*` locais, scripts npm,
+  dependências, schema/migrações Prisma, CI, Vercel, Next/middleware e hashes SHA-256).
+- **Nunca** registrar valores de variáveis de ambiente, segredos, tokens, senhas, PII ou conteúdo de
+  `.env`/`.env.local`; a rotina não lê esses arquivos.
+- Rode `npm run log:check` antes do PR/commit e versione `docs/IMPLEMENTATION_LOG.md` e
+  `docs/operations-log.json` junto com a entrega.
+
 ## Testes antes do PR
 
 ```bash
 npm run typecheck
 npm run build
+npm run log:check
 ```

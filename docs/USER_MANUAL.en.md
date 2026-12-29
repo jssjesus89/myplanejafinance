@@ -1,6 +1,6 @@
 # User Manual — Consultor Financeiro
 
-> Version 1.13 - Updated December 2026
+> Version 1.13 - Updated December 28, 2026
 >
 > This manual is the official product usage source in English. The **User manual** page inside the
 > application (when the interface language is **English (US)**) renders exactly this file. In
@@ -519,6 +519,10 @@ distinguishes the original document value from the value corrected by you:
 - **Privacy:** the audit log records only flags (`amountChanged` and `manualAmountOverride`), never
   the amount or description of the transaction.
 
+> **Correcting before import:** you can also fix the amount and type directly in the sanitized preview
+> under `/importar` before submitting. The entry is imported with the **“Manually adjusted amount”**
+> and/or **“Manually adjusted type”** badges — see section 6.17.
+
 ---
 
 ## 6. Statement and document import
@@ -545,7 +549,11 @@ reconstruction (including 7-column statement tables: Data Mov., Nr. Doc, Histór
 Favorecido, CPF/CNPJ, Valor, Saldo), support up to 60 pages; local OCR has a configurable page limit
 (default 12).
 Server-side limits: import payloads up to **2 MB** and **5,000 rows** per batch (larger batches return
-`PAYLOAD_TOO_LARGE`); the smart classifier accepts up to **32 KB** of text and 500 rows.
+`PAYLOAD_TOO_LARGE`); the smart classifier accepts up to **32 KB** of text and 500 rows. Text PDFs are
+reconstructed geometrically: fragments are joined by their real horizontal gap (kerning inside the same
+word/number is concatenated: `14` + `5,91` → `145,91`, `15` + `,33` → `15,33`, `1.234` + `,56` →
+`1.234,56`, `04` + `/09` → `04/09`), while word/column gaps become one space; accidental spaced dates
+such as `04 /09` are normalized, and long left-column descriptions never leak into right-column rows.
 
 ### 6.3 Local reading and OCR
 
@@ -621,8 +629,12 @@ sensitive items were masked and which redactions were applied.
    applies the scope to the visible rows. The **Live summary** bar updates on every click with
    `AmountValue` (Personal/Work Income and Personal/Work Expenses), and the privacy badge shows what was
    removed. After processing (and account selection for statements), the **Check against already
-   imported entries** card shows the status and side-by-side differences — see section 6.16.
+   imported entries** card shows the status and side-by-side differences — see section 6.16. In the
+   table itself you can edit each row's amount and type, follow the invoice **closing proof**, review
+   **ignored lines** and acknowledge divergences — see section 6.17.
 5. Confirm and send only the sanitized payload (with `scope` per row; no file name, PII or free text).
+   Submission stays disabled while there is an unresolved fragmented-amount alert, a typing error, a
+   suspicious ignored line or a closing divergence without conscious confirmation (section 6.17).
    When there are non-payroll `INCOME` `PROFESSIONAL` credits and pending expenses, the final summary
    shows the **Link Received Reimbursements** button → `/dashboard?view=work`.
 6. Optionally save financing contracts identified in the document.
@@ -823,6 +835,71 @@ the wizard checks already imported entries **without saving anything** and shows
 > The comparison is a review only: nothing is saved until you click submit. *Keep current* choices
 > preserve existing entries; only rows set to *Replace* or *Import as new* (and the metadata update, if
 > accepted) change data.
+
+### 6.17 Import integrity, inline editing and closing proof
+
+Since the December 28, 2026 revision, the sanitized preview prevents silent reading errors in invoices
+and documents and lets you correct amounts and types before submitting:
+
+- **Fragmented amounts and Review needed:** geometric PDF reconstruction avoids splitting digits of the
+  same word/number (e.g., `14` + `5,91` becomes `145,91`, not `5,91` with `14` left in the description).
+  If a broken fragment remains (bad OCR, `15 ,33`, stray `,33`, residual `R$` or isolated digits next to
+  the amount), the row is never accepted silently: a red **“Review — possible fragmented amount”** alert
+  explains the exact reason and the row is placed under **Review needed** (the chip shows the live count,
+  e.g., `Review needed (2)`). In **Credit card invoice**, every BRL purchase requires the decimal comma
+  `,XX`; integer amounts are also flagged for review.
+- **Ignored / unrecognized lines (N):** every dated line that could not become a transaction (date
+  without amount, invalid amount, invalid date, incomplete line, limit exceeded or possible
+  noise/balance) appears in an expandable card with the reason, date and a **locally sanitized** excerpt.
+  This content lives only in browser memory and is never sent to the server. Recognized noise/balance
+  lines do not block; suspicious discarded lines (or any dated line without/invalid amount) block
+  submission on transaction documents until the conscious confirmation is checked.
+- **Invoice closing proof:** for credit card invoices the app computes in exact cents (`BigInt`)
+  `(expenses − refunds + declared charges) − declared invoice total`. A seal at the top of the preview
+  shows:
+  - **Invoice reconciled** (green) — zero difference (or up to R$ 0.01, the maximum IOF rounding
+    tolerance), displaying Extracted total × Declared total;
+  - **Divergence detected** (red) — displays Extracted total, Declared total and the **exact difference**
+    (e.g., `Difference of R$ 140,33`);
+  - **Invoice total not verifiable** (amber) — when the document has no recognizable total; the app never
+    shows a misleading “clean data” seal in this case.
+  Charges are included only when declared in the document (the total-minus-purchases residual is never
+  turned into charges). The proof is recalculated in real time on every amount/type edit, restore or row
+  change.
+- **Editing the amount inline:** click the pencil icon in the row's **Amount** column. Type the new
+  amount (`145,91`, `1.234,56`, `R$ 145,91` or `145.91`) and press `Enter` (or click confirm); `Escape`
+  cancels. The sign always comes from **Type** — negative values, zero, empty input, internal spaces,
+  ambiguous formats or values above R$ 1,000,000.00 are rejected with an inline message, and submission
+  stays blocked while there is a typing error or an open edit. On confirming a value different from the
+  original, the row shows the **“Manually changed amount”** badge, the detail
+  `Original read: R$ 5.91 → Adjusted: R$ 145.91` and **“Restore original”** (which restores the read
+  amount and any original alerts). A banner at the top and another next to the button warn:
+  *“X transaction(s) had their amount manually adjusted during review. Check before confirming the
+  import.”*
+- **Editing the type inline:** the **Type** column is now a direct selector with **Income** (`+`),
+  **Expense** (`−`), **Transfer** (`⇄`) and **Refund** (`↩`). Sign, semantic color
+  (green/red/blue), summary and closing proof update immediately. **Category** lists only compatible
+  categories; if the previous category becomes incompatible, the app automatically switches to
+  **Other Income** (Income) or **Others** (Expense/Refund) and warns on the row itself. The row receives
+  the **“Manually changed type”** badge and **“Restore original type”**. **Transfer** is neutral (never
+  counted as a new purchase), **Refund** offsets purchases, and a manual type choice is never
+  overwritten by automatic reconciliations (invoice payments, installments, etc.).
+- **Fail-closed blocking and conscious confirmation:** the submit button stays disabled while there is
+  an unreviewed suspect amount, a typing error, suspicious ignored lines or a closing divergence above
+  R$ 0.01. For a divergence, you must tick **“I checked the divergent values and accept the import even
+  with a difference of R$ X.XX”**; for suspicious ignored lines without divergence, an equivalent
+  confirmation is shown. The checkbox is automatically cleared if the difference/status changes. Fixing
+  the values until the proof becomes **Invoice reconciled** removes the confirmation requirement.
+- **Stealth Mode:** with `Ctrl/Cmd+Shift+H` (or `Cmd+Shift+H` on Mac), all current/original amounts,
+  differences, numeric warnings, ignored-line excerpts, format hints, the edit input and the closing
+  proof are masked (`R$ ••••,••` / `(••••)`).
+- **Persistence and privacy:** on submit, `manualAmountOverride` and `manualTypeOverride` (booleans) are
+  sent in the strict payload, without raw PDF text, ignored lines, PII or local diagnostics; the server
+  validates the amount format/ceiling and stores the flags in demo and PostgreSQL. In **Transactions**
+  (`/transacoes`) and the **Dashboard**, the corrected amount and chosen type show the persistent
+  **“Manually adjusted amount”** and/or **“Manually adjusted type”** badges. Audit records only anonymous
+  counters (override counts and whether a divergence was consciously accepted), never amounts or
+  descriptions.
 
 ---
 

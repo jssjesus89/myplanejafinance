@@ -102,6 +102,10 @@ node -e "console.log(require('crypto').randomBytes(32).toString('base64'))"
 | `npm run db:seed` | Seed anonimizado de referência. |
 | `npm run test:e2e` | Testes E2E com Playwright. |
 | `npm run docs:generate` | Gera `docs/REFERENCE.md` e atualiza a doc técnica. |
+| `npm run log:implementation` | Registra uma implementação (metadados, arquivos alterados, verificações e snapshot de configuração) em `docs/IMPLEMENTATION_LOG.md`/`docs/operations-log.json`. |
+| `npm run log:deploy` | Registra uma implantação (ambiente, status, versão, commit, URL e observação). |
+| `npm run log:config` | Registra um snapshot de configuração sem implementação de código. |
+| `npm run log:render` / `npm run log:check` | Regenera o relatório Markdown a partir do JSON / valida integridade e ausência de segredos no registro. |
 | `npm run tx:dedupe` | Revisão/eliminação segura de duplicidades (`--dry-run` padrão, `--print-sql` somente leitura; `--apply` exige `--i-understand` + `--confirm-group`/`--only-high`). |
 
 ## Estrutura
@@ -118,7 +122,8 @@ prisma              schema + seed
 docs                manual e documentação técnica
 tests               testes unitários (Vitest)
 e2e                 testes de ponta a ponta (Playwright)
-scripts             geração de docs
+scripts             geração de docs e registro operacional (operations-log.mjs)
+docs/IMPLEMENTATION_LOG.md   histórico gerado de implementações, implantações e configurações
 ```
 
 ## Segurança
@@ -146,6 +151,10 @@ Ambiente publicado: [myplanejafinance.vercel.app](https://myplanejafinance.verce
 3. Provisione PostgreSQL pelo Marketplace da Vercel (Neon) e mantenha `DEMO_MODE=false`.
 4. Rode `npm run db:deploy` para aplicar as migrações. O seed é opcional e usa **dados fictícios**.
 5. Publique e use o domínio gratuito `myplanejafinance.vercel.app`; o TLS é emitido automaticamente.
+6. Registre a implantação no histórico operacional:
+   `npm run log:deploy -- --environment production --status ready --version 1.13 --commit <hash> --url https://myplanejafinance.vercel.app --note "Deploy validado"`.
+   Implementações são registradas com `npm run log:implementation -- ...` (veja `.cursorrules` e
+   [`docs/IMPLEMENTATION_LOG.md`](docs/IMPLEMENTATION_LOG.md)).
 
 > Sem `DATABASE_URL`, o app entra em modo demonstração com dados em memória. Com banco, o acesso demo
 > fica oculto e todas as contas são persistentes.
@@ -162,6 +171,7 @@ para gerar links e validar `Origin`.
 - [Manual do usuário](docs/USER_MANUAL.md)
 - [Documentação técnica](docs/TECHNICAL_DOCS.md)
 - [Referência gerada](docs/REFERENCE.md)
+- [Registro de implementações, implantações e configurações](docs/IMPLEMENTATION_LOG.md)
 - [Contribuição](CONTRIBUTING.md)
 
 ## Licença

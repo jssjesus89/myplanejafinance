@@ -1,6 +1,21 @@
 # Documentação Técnica — Consultor Financeiro
 
-> **Versão:** 1.13 · **Atualizado em:** 27/12/2026 · **Escopo desta revisão (v1.13):** **Estúdio BI &
+> **Versão:** 1.13 · **Atualizado em:** 28/12/2026
+>
+> **Revisão P0 — Integridade rígida na importação (28/12/2026):** reconstrução geométrica de PDFs em
+> `src/lib/import/layout.ts` (`joinRow` por gap real com limiar de kerning proporcional à fonte,
+> normalização de datas `04 /09` e divisa de 2 colunas em `minX − 2`), parser monetário estrito com
+> detecção de resíduos/fragmentos (`amountSuspect`, `needsReview`, `parseWarnings`, sem fallback
+> silencioso para inteiro em faturas), `skippedLines` local com card expansível, prova de fechamento de
+> fatura em centavos `BigInt` (`credit-card-reconciliation.ts`, tolerância máxima de R$ 0,01 e
+> `declaredInvoiceTotal`), edição inline de valor (via `tryParseMoney`) e de tipo
+> (`INCOME`/`EXPENSE`/`REFUND`/`TRANSFER`) na pré-visualização com selos e restauração, banner de
+> revisão, `manualAmountOverride`/`manualTypeOverride` persistidos em demo e Prisma, bloqueio
+> fail-closed com checkbox consciente e auditoria apenas de contadores anônimos. Cobertura: **537 testes
+> Vitest em 56 arquivos** e **88 cenários Playwright em 22 arquivos**. Mantém a revisão v1.13 descrita
+> abaixo.
+>
+> **Revisão v1.13 (preservada):** **Estúdio BI &
 > 3D** no Laboratório Visual (`/laboratorio#bi-studio`) e atalho discreto no `/dashboard`. Inclui grade
 > dinâmica (`react-grid-layout` 3.1.0: `useContainerWidth`, `GridLayout`, `validateLayoutInput`, edição
 > travada por padrão, arraste por alça explícita, redimensionamento por mouse/teclado, galeria e Modo de
@@ -885,7 +900,12 @@ neutralização anti-fórmula, sem nome de banco/COMPE/ISPB/fingerprint.
   holerite, reembolsos, parecer, evolução, investimentos, câmbio, simulador, transações e relatório
   imprimível de despesas de trabalho) usam `usePrivacy().formatMoney`/`formatCompactMoney` (ou
   `<AmountValue />`); o `PrivacyPreferencesProvider` limpa resíduos de medição do Recharts
-  (`#recharts_measurement_span`) que poderiam reter um rótulo em R$ após a ativação.
+  (`#recharts_measurement_span`) que poderiam reter um rótulo em R$ após a ativação. Na importação
+  (P0 28/12/2026), o Modo Discreto também mascara detalhe/tooltip de valor original × ajustado, prova de
+  fechamento, diferença no checkbox, fragmentos numéricos de `parseWarnings` (`(••••)`), trecho de
+  `Linhas ignoradas`, dica/exemplos de formato, erro de formato inválido, placeholder e valor do input
+  de edição inline (`type="password"`) e a frase de tolerância de arredondamento; nenhum `R$ <dígito>`
+  permanece no card de prova.
 - **Auto-proteção:** opção em `/configuracoes` (`privacy-autoblur-toggle`) ativa o Modo Discreto em
   `document.visibilitychange` (`hidden`), `window.blur` e inatividade > 3 minutos.
 - **Modo Índice (Base 100):** o servidor já aplica `normalize-index` quando `mode=index` — nenhum
@@ -982,7 +1002,11 @@ HMAC-SHA256 com `IP_HASH_SALT`):
   `transaction.bulk_category`, `transaction.bulk_scope`, `import.confirmed`,
   `refund_pocket.adjust` (todos com flags/contadores; `transaction.update` e `transaction.delete`
   usam `pocketReversed`/`pocketCredited` booleanos, `transaction.bulk_scope` usa `reversedCount` e
-  `refund_pocket.adjust` usa `direction`/`changed`, sem valores monetários)
+  `refund_pocket.adjust` usa `direction`/`changed`, sem valores monetários). `import.confirmed` mantém
+  o contrato histórico `{ documentAlreadyImported, skippedIdenticalCount, replacedCount, keptCount,
+  createdCount, replacedMetadata }` e acrescenta apenas quando relevantes os contadores anônimos
+  `manualAmountOverrideCount`, `manualTypeOverrideCount` e `reconciliationMismatchIgnored` (nunca
+  linhas ignoradas, descrições, valores ou PII)
 - Regras e categorias: `merchant_rule.create`, `merchant_rule.update`, `merchant_rule.delete`,
   `category.create`, `category.update`, `category.delete`, `account.locale_update`
 
@@ -1099,15 +1123,30 @@ Para holerites, o bloco `metadata.payslip` inclui `referenceMonth`, `referenceLa
 `kind`, `isProvisional`, totais, `fgtsMonth`, `fgts13`, `fgtsBase`, `fgts13Base`, `inssBase`,
 `irBase`, `inssTotal`, `irrfTotal`, `consignadoTotal`, `items` (rubricas com `code`, `description`,
 `amount`, `quantity`, `kind`) e `loans` (`bank`, `contractRef`, `totalAmount`, `discountedAmount`,
-`outstandingReported`). O schema `importMetadataSchema` é `.strict()` e rejeita campos extras.
+`outstandingReported`). Para cartões, `metadata.creditCard` inclui também `declaredInvoiceTotal`
+(número ou `null`: total declarado no documento, separado do `invoiceTotal`; `chargesAmount` contém
+somente encargos declarados explicitamente, nunca o resíduo entre total e compras). O schema
+`importMetadataSchema` é `.strict()` e rejeita campos extras.
+
+Cada linha do payload (`importRowSchema`, `.strict()`) contém `date`, `description`, `amount` (número
+estrito, finito, positivo, até `1_000_000`, exatamente representável em centavos — sem coerção de
+string), `type` (`INCOME | EXPENSE | REFUND | TRANSFER`), parcelas, `categorySlug`, `scope`,
+`isReimbursable`, `paymentMethod`, `reconciliationKind`, `source` e, opcionalmente,
+`manualAmountOverride` e `manualTypeOverride` (booleanos). Diagnósticos locais do parser
+(`amountSuspect`, `parseWarnings`, `amountFormat`, `hadDecimalSeparator`, `originalAmount`,
+`originalType`, `skippedLines`, texto bruto do PDF/OCR) nunca são serializados; o `.strict()` rejeita
+campos como `originalRawLine`, `parseWarnings` ou `originalAmount` no payload. O PATCH de lançamentos
+(`PATCH /api/transactions/[id]`) continua aceitando `manualAmountOverride?: boolean` conforme v1.12.
 
 No extrato, `metadata.bank` aceita apenas os campos fechados opcionais `accountId` (id opaco da conta),
 `balanceVerified` (booleano ou `null`), `openingBalance` (número ou `null`) e `parserLayer`
 (`DEDICATED | PROFILE | GENERIC | SMART_PARSE | MANUAL`), além dos agregados numéricos já existentes.
 **Não existem** `adapterId`, `profileId`, `bankCode` ou nome de instituição no contrato. A flag
-`needsReview` (transferência entre contas do mesmo titular) é apenas de interface: marca **A revisar**
-na pré-visualização e não é serializada no payload; o lançamento segue como `TRANSFER` neutro
-(`PERSONAL`, `isReimbursable: false`).
+`needsReview` (transferência entre contas do mesmo titular ou valor potencialmente fragmentado),
+`amountSuspect`, `parseWarnings`, `reviewKind` e `skippedLines` são apenas de interface/memória local:
+marcam **A revisar** ou o card de linhas ignoradas na pré-visualização e não são serializados no
+payload; o lançamento em si segue com o `type`/flags explícitos escolhidos e, em transferência do mesmo
+titular, como `TRANSFER` neutro (`PERSONAL`, `isReimbursable: false`).
 
 **Desambiguação e token efêmero de conta:** para `BANK_STATEMENT`, o wizard exibe um seletor
 obrigatório de conta. O cliente envia `targetAccount: { mode: "EXISTING", accountId }` ou
@@ -1134,7 +1173,10 @@ status `NONE`; `EXPENSE PROFESSIONAL` entra como `PENDING`. O servidor recalcula
 persiste em `metadata.scopeSummary` somente `personalCount`, `professionalCount`,
 `personalExpenseTotal`, `professionalExpenseTotal` e `professionalIncomeTotal` (números; nunca texto
 livre, descrição ou estabelecimento). O servidor re-sanitiza a descrição, recalcula o fingerprint e
-aplica a reconciliação antes de gravar.
+aplica a reconciliação antes de gravar. Quando `manualTypeOverride: true`, a linha não passa por
+`detectReconciliation` nem por `row.reconciliationKind`, preservando o tipo escolhido no preview; as
+flags `manualAmountOverride`/`manualTypeOverride` são gravadas em `Transaction` (demo e Prisma) e
+protegidas contra reversão por reconciliações automáticas e pela substituição assistida do diff.
 
 ### Pipeline de importação (client-side)
 
@@ -1170,7 +1212,9 @@ arquivo → parseDocument
 - `src/lib/import/adapters.ts` define o contrato `DocumentAdapter` (id, tipo, pistas e parser) e o
   registro extensível. `parseWithAdapter` delega `BANK_STATEMENT` ao motor em camadas
   (`statement-engine.ts`); os demais tipos seguem nos adaptadores próprios.
-- `src/lib/import/layout.ts` reconstrói PDFs por coordenadas (X/Y), detecta 1 ou 2 colunas —
+- `src/lib/import/layout.ts` reconstrói PDFs por coordenadas (X/Y) com junção geométrica por gap real
+  (`joinRow`: kerning sem espaço, palavras/colunas com espaço, fallback de largura por altura/texto e
+  normalização de datas `04 /09`), detecta 1 ou 2 colunas com divisa em `minX − 2` da coluna direita —
   inclusive duas listas de lançamentos em faturas Itaú —, une transações quebradas em até 4 linhas,
   infere o ano de datas DD/MM pelo cabeçalho e separa lançamentos futuros/agendados. O
   `reconstructStatementTable` reconstrói tabelas de extrato de 7 colunas por âncoras X
@@ -1230,6 +1274,121 @@ arquivo → parseDocument
   transação no Prisma. Em seguida `rebuildMonthlySnapshots` recalcula os meses afetados.
 - Após a importação, `revalidateFinancialPaths()` invalida `/dashboard`, `/parecer`, `/evolucao` e
   `/transacoes`; o wizard também limpa o cache SWR e faz `router.refresh()`.
+
+### Integridade rígida da importação, edição inline e prova de fechamento (P0 — 28/12/2026)
+
+**Reconstrução geométrica de PDFs (`src/lib/import/layout.ts`).** `joinRow()` deixou de usar
+`.join(" ")` cego: ordena os itens por X, calcula `gap = next.x − (prev.x + larguraEfetiva(prev))` e
+compara com um limiar proporcional à altura da fonte (`fontHeight` = mediana das alturas dos itens da
+linha; fallback `10`). O limiar de kerning é `max(0,75pt, 0,18 × fontHeight)` com sobreposição tolerada
+de `max(1pt, 0,15 × fontHeight)`: dentro da faixa os fragmentos são concatenados sem espaço; acima dela
+entra um único espaço (ou preserva-se whitespace explícito do item). Quando `width` está ausente/zero,
+a largura é estimada por `glifos × altura × 0,52 + espaços × altura × 0,28`, nunca por zero, evitando
+colar colunas diferentes. Isso reconstrói `14` + `5,91` → `145,91`, `15` + `,33` → `15,33`,
+`1.234` + `,56` → `1.234,56` e `04` + `/09` → `04/09`.
+
+- `normalizeDateSpacing()` normaliza espaços acidentais de kerning/OCR ao redor de separadores de data
+  (`04 /09`, `04/ 09`, `04 / 09 / 2026`), aplicada antes de `splitFutureLines`, `mergeTransactionBlocks`
+  e extração; `findDateToken()` prioriza data no início da linha.
+- `detectDateColumnSplit()` aceita âncoras de data fragmentadas (`04` + `/09` adjacentes na mesma
+  linha) e posiciona a divisa em `minX da coluna direita − 2`, impedindo que descrições longas/valores
+  da coluna esquerda contaminem as compras da direita. `groupItemsIntoRows()` associa cada item à linha
+  candidata mais próxima dentro da tolerância; `detectColumnSplit()` calcula ocupação por largura
+  estimada dos itens, não apenas pelo X inicial.
+- `extractRowsFromLines()` registra em `skippedLines` (memória local do navegador, nunca no payload)
+  toda linha datada que não virou lançamento, com motivo `DATA_SEM_VALOR`, `VALOR_INVALIDO`,
+  `POSSIVEL_NOISE`, `LINHA_INCOMPLETA`, `DATA_INVALIDA`, `LIMITE_EXCEDIDO` ou `OUTRO`. Linhas de
+  cabeçalho com taxa/unidade (ex.: `30/07/2026 5.929,94/MÊS` em holerite) entram como `POSSIVEL_NOISE`
+  não bloqueante; o bloqueio fail-closed por `skippedLines` suspeitas vale para documentos transacionais
+  (não holerite/financiamentos).
+
+**Parser monetário estrito e anomalias (`src/lib/import/parse.ts`, `credit-card.ts`,
+`bank-statement.ts`, `smart-parse.ts`).** `auditRowAnomalies()` detecta centavos residuais (`",33"`,
+`14,`), `R$` residual, dígitos isolados no fim da descrição adjacentes ao valor (excluindo ano válido,
+parcela `XX/YY` e loja/unidade numerada óbvia) e ausência de `,XX` (`format === "integer"` ou
+`"grouped-integer"`). Qualquer achado marca `amountSuspect: true`, `needsReview: true`,
+`reviewKind: "AMOUNT"` e `parseWarnings` objetivos (sem PII). Em `CREDIT_CARD`, toda compra BRL exige
+vírgula decimal e inteiro não é aceito silenciosamente; em `BANK_STATEMENT` a ausência de `,XX` também é
+sinalizada para revisão. `parsePdfText`/OCR, `parseTabular`, `parseOfx`, `parseCreditCard`,
+`buildBankStatementOutput` e `smart-parse` (heurística e resposta IA) propagam esses campos; o wizard
+exibe **“A revisar — possível valor fragmentado”** em vermelho com o motivo exato e coloca a linha em
+**A revisar** (contador visível). O card expansível **“Linhas ignoradas / não reconhecidas (N)”**
+mostra motivo, data e trecho sanitizado localmente, sem enviar o texto ao servidor.
+
+**Metadados da fatura e prova de fechamento em `BigInt` (`credit-card-reconciliation.ts`).**
+`parseCreditCard()` passou a separar `declaredInvoiceTotal` (total efetivamente declarado no documento,
+ou `null` quando ausente) de `invoiceTotal`, e `chargesAmount` só recebe encargos declarados
+explicitamente (`total de encargos`, `encargos (financiamento`, `encargos cobrados`,
+`total de juros e encargos`) — nunca o resíduo `total − compras`. `computeCreditCardReconciliation()`
+calcula, em centavos `BigInt` via `src/lib/money.ts`:
+
+```text
+comprasLiquidas = Σ EXPENSE − Σ REFUND        (TRANSFER e INCOME excluídos)
+diferenca       = (comprasLiquidas + encargosDeclarados) − totalDeclarado
+```
+
+O resultado é `RECONCILED` quando `|diferença| <= toleranceCents` (tolerância máxima
+`RECONCILIATION_MAX_TOLERANCE_CENTS = 1n`, R$ 0,01, para arredondamento de IOF; padrão `1n` pode ser
+reduzido a `0n` e é limitado por clamp), `MISMATCH` acima disso e `UNVERIFIABLE` quando não há total
+declarado. O wizard recalcula a prova em tempo real a cada edição de valor/tipo/linha e exibe no topo da
+pré-visualização o selo **Fatura reconciliada** (verde), **Divergência detectada** (vermelho, com Total
+extraído, Total declarado e `Diferença de R$ X,XX`) ou **Total da fatura não verificável** (âmbar); o
+badge de cabeçalho deixa de mostrar “dados limpos” nesses casos. O `declaredInvoiceTotal` é aceito em
+`importMetadataSchema.creditCard` (`.strict()`).
+
+**Edição inline de valor e tipo (`src/app/(app)/importar/import-wizard.tsx`).** Cada linha sanitizada
+guarda em memória `originalAmount`, `originalType`, `manualAmountOverride`, `manualTypeOverride`,
+`amountSuspect`, `parseWarnings`, `originalAmountSuspect`, `originalParseWarnings`,
+`originalCategorySlug/Name` e `amountReviewed`; nada disso vira texto livre no payload.
+
+- **Valor:** botão de lápis acessível abre `Input` com `Enter` para confirmar e `Escape` para cancelar;
+  a validação usa exclusivamente `tryParseMoney()` (`src/lib/money.ts`), aceitando `145,91`,
+  `1.234,56`, `R$ 145,91` e `145.91`, rejeitando negativos (o sinal vem do Tipo), zero, vazio, espaços
+  internos, formatos ambíguos, não finitos e valores acima do teto de R$ 1.000.000,00 com mensagem
+  inline. Enquanto houver erro/edição aberta o envio fica bloqueado. Ao confirmar, `manualAmountOverride`
+  é derivado da comparação `BigInt` de centavos com `originalAmount`; a linha exibe o selo **“Valor
+  alterado manualmente”**, o detalhe `Original lido: R$ ... → Ajustado: R$ ...`, ação **“Restaurar
+  original”** (que restaura valor e eventuais alertas originais) e banner no topo e próximo ao envio:
+  *“X lançamento(s) tiveram o valor ajustado manualmente durante a revisão. Confira antes de confirmar o
+  envio.”*
+- **Tipo:** o badge estático virou `<select>` acessível com os quatro valores do enum
+  `TransactionType` (`INCOME`/Entrada `+`, `EXPENSE`/Saída `−`, `TRANSFER`/Transferência `⇄`,
+  `REFUND`/Estorno `↩`), estilizado com os tokens semânticos (`money-in`, `money-out`,
+  `money-transfer`). A troca atualiza imediatamente sinal/cor via `<AmountValue />`, recalcula resumo e
+  prova de fechamento e usa `categoryKindForTransactionType`/`isCategoryKindCompatible`
+  (`src/lib/finance/type-change.ts`) para filtrar categorias compatíveis: categoria incompatível é
+  ajustada para fallback (`Outras Receitas` para `INCOME`, `Outros` para `EXPENSE`/`REFUND`, ou sem
+  categoria) com aviso na própria linha. Exibe **“Tipo alterado manualmente”** e **“Restaurar tipo
+  original”**; ao voltar ao tipo original a categoria original é restaurada quando aplicável. `TRANSFER`
+  é neutro (`PERSONAL`, `isReimbursable: false`, seletor de categoria desabilitado); `REFUND` abate
+  compras na prova e o total do lote exclui transferências/estornos.
+- **Modo Discreto:** além de valores atuais/originais e prova de fechamento (`formatMoney`/`formatCurrency`),
+  mascara detalhes/tooltips, fragmentos numéricos em `parseWarnings`, trecho de `Linhas ignoradas`,
+  dica/exemplos de formato, erro de formato inválido, placeholder/valor do input de edição
+  (`type="password"`), tolerância e o valor da diferença no texto do checkbox; warnings ficam como
+  `(••••)` e não há `R$ <dígito>` no card de prova.
+
+**Contrato, persistência e fail-closed.** `importRowSchema` (Zod `.strict()`) aceita apenas os novos
+booleanos opcionais `manualAmountOverride` e `manualTypeOverride`, além de `type` validado por
+`transactionTypeSchema`; `amount` é número estrito, finito, positivo, até `1_000_000`, representável em
+centavos (≤ 2 casas decimais, sem coerção de string). Campos de diagnóstico (`originalAmount`,
+`originalRawLine`, `parseWarnings`, `skippedLines`, texto bruto do PDF) são rejeitados pelo `.strict()`
+e nunca saem do navegador. No `POST /api/import` e `POST /api/import/preview-diff`, `manualAmountOverride`
+e `manualTypeOverride` só são enviados quando verdadeiros; o `preview-diff` usa o valor editado no
+`cleanFingerprint`/diff. No servidor, `manualTypeOverride: true` ignora `detectReconciliation` e
+`row.reconciliationKind`, preservando o tipo escolhido; `createTransaction` e
+`replaceImportedTransaction` gravam/restauram as flags em demo e Prisma (`Transaction.manualTypeOverride`
+e `Transaction.manualAmountOverride` já existentes desde v1.8/v1.12 — sem nova migração), protegendo
+overrides manuais existentes de substituição automática. O `AuditLog import.confirmed` recebe, apenas
+quando relevantes, contadores anônimos `manualAmountOverrideCount`, `manualTypeOverrideCount` e
+`reconciliationMismatchIgnored` (nunca valores, descrições, linhas ignoradas ou PII). O envio fica
+desabilitado enquanto houver valor suspeito não revisado (`amountAlertCount`), erro/edição aberta,
+linhas ignoradas suspeitas em documento transacional ou divergência acima da tolerância; nos dois
+últimos casos exige o checkbox **“Conferi os valores divergentes e assumo a importação mesmo com
+diferença de R$ X,XX”** (ou confirmação equivalente para linhas ignoradas quando não há divergência),
+resetado quando status/diferença/linhas mudam. Os selos persistem em `/transacoes` e no Dashboard como
+**“Valor ajustado manualmente”** e **“Tipo ajustado manualmente”** (auditoria existente de
+`transaction.update`/`import.confirmed` continua sem PII).
 
 ### Arquitetura multi-banco em 4 camadas (BANK_STATEMENT)
 
@@ -1597,10 +1756,16 @@ saldo/abertura/data/checksum atuais.
 
 - atualiza apenas os campos de origem `occurredAt`, `amount`, `description`, `cleanFingerprint`,
   `installmentCurrent`, `installmentTotal` e `paymentMethod`;
+- persiste os overrides manuais do preview: `manualAmountOverride: true` mantém o indicador mesmo com
+  valor igual/alterado; sem flag explícita, valor diferente do documento limpa o indicador e valor igual
+  preserva o existente (lançamento `MANUAL` nunca recebe o selo). `manualTypeOverride: true` do preview
+  grava a flag e aplica `type`/curadoria quando o lançamento existente não tem override manual
+  (`!existing.manualTypeOverride`); override manual preexistente continua protegido e nunca é revertido;
 - preserva `categoryId`, `merchant`, `scope`, `isReimbursable`, `reimbursementStatus` e a conciliação
-  (`TRANSFER`, `statementId`, `payslipId`, `transferGroupId`) — `overwriteManualFields: true` permite
-  reaplicar categoria/estabelecimento/escopo/status inferidos, mas nunca altera `type` de ponta
-  conciliada nem o escopo/status de despesa profissional já recebida;
+  (`TRANSFER`, `statementId`, `payslipId`, `transferGroupId`) — `overwriteManualFields: true` (ou
+  `manualTypeOverride: true` vindo do preview) permite reaplicar categoria/estabelecimento/escopo/status
+  inferidos sem override manual existente, mas nunca altera `type` de ponta conciliada nem o
+  escopo/status de despesa profissional já recebida;
 - valida `expectedUpdatedAt` (optimistic locking) → `409 IMPORT_CONFLICT` com `reason`
   `EXPECTED_UPDATED_AT_MISMATCH`; `existingTransactionId` divergente do conflito correlacionado →
   `409 IMPORT_CONFLICT` (`EXISTING_TRANSACTION_MISMATCH`/`NOT_FOUND`) sem mutação; `provisionalBlocked`
@@ -1646,9 +1811,11 @@ counts, items, allUnchangedNoMetadata, targetAccount, targetAccountIsNew }` — 
 A conta é resolvida por `resolvePreviewImportAccount` sem efeitos colaterais (token efêmero
 `accountMatchKey` só em memória). `POST /api/import` mantém o rate limit 10/5 min por usuário, aceita
 `contentHash`, `resolutions`, `replaceDocumentMetadata` e `confirmReversePocket` em
-`importBatchSchema.strict()`, grava `ImportBatch.contentHash` e audita `import.confirmed` apenas com
+`importBatchSchema.strict()`, grava `ImportBatch.contentHash` e audita `import.confirmed` com
 `{ documentAlreadyImported, skippedIdenticalCount, replacedCount, keptCount, createdCount,
-replacedMetadata }` (números/booleanos, nunca descrições, valores, IDs ou PII). A resposta inclui
+replacedMetadata }` e, quando relevantes, os contadores anônimos `manualAmountOverrideCount`,
+`manualTypeOverrideCount` e `reconciliationMismatchIgnored` (números/booleanos, nunca descrições,
+valores, linhas ignoradas, IDs ou PII). A resposta inclui
 `documentStatus`, `documentAlreadyImported`, `previousImportAt`, `skippedIdenticalCount`,
 `replacedCount`, `keptCount`, `createdCount` e `replacedMetadata`.
 
@@ -1670,7 +1837,12 @@ envio fica desabilitado e o painel exibe o aviso com link para o Dashboard. O pa
 consulta de preview. O Modo Discreto (`Ctrl/Cmd+Shift+H`) mascara `before`, `after` e o delta via
 `<AmountValue />`/`PrivacyShieldBar` no DOM e no SSR, e todas as strings usam i18n pt-BR/en-US com
 paridade estrita (`import.diff.*` e `import.diff.field.*`). O componente `ImportDiffReviewPanel`
-continua client-safe e não renderiza `userId`, banco ou PII.
+continua client-safe e não renderiza `userId`, banco ou PII. A pré-visualização sanitizada compartilha
+o mesmo `importBasePayload` com `POST /api/import` e `POST /api/import/preview-diff`: edições inline de
+valor/tipo entram em `rows[].amount`/`rows[].type` (e nas flags `manualAmountOverride`/
+`manualTypeOverride` quando verdadeiras), alteram `previewRequestKey` e o `cleanFingerprint` do diff,
+e disparam novo preview read-only; a prova de fechamento e os resumos são recalculados localmente a
+cada alteração/restauração de linha.
 
 **Migração e retrocompatibilidade.** `prisma/migrations/20261224000000_import_diff_detection/migration.sql`
 é idempotente (`ALTER TABLE "ImportBatch" ADD COLUMN IF NOT EXISTS "contentHash" TEXT` +
@@ -2690,6 +2862,7 @@ Sem as chaves Turnstile, a proteção anti-bot degrada graciosamente (dev/test/E
    campos mesmo antes da limpeza física.
 7. O seed é opcional e cria apenas dados fictícios (`npm run db:seed`, exige `SEED_PASSWORD` forte).
 8. Confirme `npm audit --audit-level=high` limpo (0 vulnerabilidades) antes do deploy.
+9. Registre a implantação no histórico operacional com `npm run log:deploy -- --environment production --status ready --version 1.13 --commit <hash> --note "..."` (ver “Registro operacional”).
 
 `vercel.json` define região, headers e função de health.
 
@@ -2745,6 +2918,24 @@ define `VERCEL_ENV`; o runtime de produção na Vercel (`VERCEL_ENV=production`)
 na porta 3100 com `DEMO_MODE=true` e `ALLOW_LOCAL_DEMO_MODE=true`, allowlist que nunca é aceita em
 `VERCEL_ENV=production`.
 
+### Registro operacional (implementações, implantações e configurações)
+
+Toda entrega deve ser registrada por `scripts/operations-log.mjs` (Node ESM sem dependências
+externas) em `docs/IMPLEMENTATION_LOG.md` (relatório legível gerado) e `docs/operations-log.json`
+(dados estruturados), versionados juntos:
+
+- `npm run log:implementation -- --title "..." --summary "..." --version 1.13 --type feat --status implemented --verify "npm test|passed|..."` — captura automaticamente branch/HEAD, arquivos alterados, verificações informadas e um snapshot de configuração (nomes de variáveis do `.env.example`, presença de `.env*` locais, scripts npm, dependências diretas, modelos/enums/migrações Prisma, Vercel, Next.js, middleware/CSP, workflows de CI/Dependabot e SHA-256 dos arquivos de configuração), com diff em relação ao snapshot anterior.
+- `npm run log:deploy -- --environment production --status ready --version 1.13 --commit <hash> --url https://myplanejafinance.vercel.app --note "..."` — registra a implantação e a vincula à implementação mais recente (ou use `--implementation <id>|none`).
+- `npm run log:config -- --note "..."` — registra apenas um snapshot de configuração, sem implementação de código.
+- `node scripts/operations-log.mjs history --limit 6` — importa commits recentes do Git como linha de base histórica (idempotente por hash).
+- `npm run log:render` — regenera `docs/IMPLEMENTATION_LOG.md` a partir do JSON.
+- `npm run log:check` — valida integridade referencial, IDs únicos e ausência de segredos ou caminhos absolutos de usuário no registro; deve passar antes do PR.
+
+Privacidade: a rotina **nunca** lê `.env`/`.env.local` nem grava valores de variáveis de ambiente,
+tokens, senhas, chaves ou PII. Apenas nomes declarados no `.env.example`, booleanos de presença de
+arquivos locais, metadados públicos e hashes SHA-256 de arquivos de configuração são persistidos.
+`docs/IMPLEMENTATION_LOG.md` é gerado: não editar manualmente.
+
 ## 14. Testes e qualidade
 
 - `npm run typecheck` — TypeScript estrito (`tsc --noEmit`).
@@ -2761,6 +2952,8 @@ na porta 3100 com `DEMO_MODE=true` e `ALLOW_LOCAL_DEMO_MODE=true`, allowlist que
 - `npm run docs:generate` — regenera `docs/REFERENCE.md` e o Apêndice A de `docs/TECHNICAL_DOCS.md`.
 - `npm run docs:pdf` — regenera `docs/Documentacao-Tecnica.pdf` e `docs/Manual-do-Usuario.pdf`
   (Playwright `page.pdf()`, versão 1.13).
+- `npm run log:implementation` / `log:deploy` / `log:config` / `log:render` / `log:check` — registro
+  operacional versionado de implementações, implantações e configurações (ver seção 13).
 - `npm run import:clean-metadata` — limpeza idempotente de `ImportBatch.metadata.bank` legado
   (remove `bankCode`/`profileId`/`adapterId`, preservando `balanceVerified`/`openingBalance`).
 
@@ -2770,7 +2963,20 @@ na porta 3100 com `DEMO_MODE=true` e `ALLOW_LOCAL_DEMO_MODE=true`, allowlist que
 npm test
 ```
 
-A suíte cobre **516 casos em 53 arquivos** em `tests/`, incluindo os novos **4 casos de
+A suíte cobre **537 casos em 56 arquivos** em `tests/`, incluindo os **16 casos de
+`import-integrity.test.ts`** (reconstrução geométrica `14+5,91→145,91`, `15+,33→15,33`, `1.234+,56→1.234,56`,
+`04+/09→04/09`, duas colunas com 34 compras incluindo `02/09`, `03/09` e 6× `04/09`, datas com espaço
+acidental, separação forçada com `amountSuspect/needsReview/parseWarnings`, inteiro sem `,XX` sinalizado,
+`skippedLines` com `DATA_SEM_VALOR`/`DATA_INVALIDA`, `parseCreditCard` sem encargos residuais e
+`declaredInvoiceTotal: null` → `UNVERIFIABLE`, prova de fechamento em `BigInt` detectando R$ 140,33 e
+zerando ao corrigir `5,91→145,91` e `15,00→15,33`, neutralidade de `TRANSFER`/`INCOME` e abatimento de
+`REFUND`, tolerância máxima de 1 centavo com clamp, contrato Zod `.strict()` e persistência demo com
+preservação de overrides), os **3 casos de `import-integrity-api.test.ts`** (`preview-diff` com valor
+editado no `cleanFingerprint`, `POST /api/import` em modo demo persistindo `manualAmountOverride`/
+`manualTypeOverride` e auditoria anônima, rejeição `422` de campos extras/flag inválida/tipo fora do
+enum/valor sub-centavo) e os **2 casos de `import-integrity-prisma.test.ts`** (cliente Prisma
+simulado para `createTransaction` e `replaceImportedTransaction`, incluindo proteção de
+`manualTypeOverride` preexistente), além dos **4 casos de
 `money.test.ts`** (fonte única monetária em centavos, rejeição de espaços internos, formatos BRL/OFX/Excel
 com ponto decimal de 1–2 casas), **4 casos de `caixa-incident.test.ts`** (fixture CAIXA sintética:
 `5,38 D` literal e recuperação de `538 D`/`5 38 D`/`5, 38 D` pela cadeia de saldos, divergência não
@@ -2932,7 +3138,16 @@ npm run test:e2e
 
 A suíte sobe o app em modo demo na porta `3100` (`DEMO_MODE=true`, `ALLOW_LOCAL_DEMO_MODE=true`,
 `E2E_DISABLE_RATE_LIMIT=true`, `NEXT_PUBLIC_APP_URL=http://localhost:3100`). Em CI, o workflow instala o
-Chromium e publica o relatório em caso de falha. São **86 cenários E2E em 21 arquivos**, incluindo o cenário de `e2e/caixa-parsing.spec.ts` (CSV
+Chromium e publica o relatório em caso de falha. São **88 cenários E2E em 22 arquivos**, incluindo os
+**2 cenários de `e2e/import-integrity.spec.ts`** (fixture `e2e/fixtures/credit-card-divergent.csv`:
+fatura com divergência de R$ 140,33, bloqueio fail-closed, alerta vermelho e contador em **A revisar**,
+edição inline de valor com validação/erro e `Enter`, badge **Valor alterado manualmente** + detalhe
+`Original lido → Ajustado`, banner, restauração do original, recálculo da prova em tempo real até
+**Fatura reconciliada**, Modo Discreto mascarando valor/detalhe/warning/prova, troca inline de tipo
+para Estorno/Transferência/Entrada com cor semântica, categoria compatível (`Outras Receitas`),
+badge **Tipo alterado manualmente**, checkbox de confirmação com diferença exata, envio e persistência
+dos selos em `/transacoes` e no Dashboard; e linha datada sem valor no card **Linhas ignoradas / não
+reconhecidas**, bloqueio até o checkbox consciente e liberação após confirmação), o cenário de `e2e/caixa-parsing.spec.ts` (CSV
 sintético CAIXA com `538 D` corrigido para `R$ 5,38`, saldo reconciliado e DOM sem PII), 1 de
 `e2e/manual-amount-override.spec.ts` (correção de valor de lançamento importado com alerta dinâmico,
 selo “Valor ajustado manualmente” persistente na lista/modal/dashboard e preservação após editar a
@@ -3371,6 +3586,11 @@ Próximos passos planejados:
   "Instalar app", dica Android/Chrome/Edge, passo a passo iOS Safari e nota de privacidade LGPD) e
   `offline.*` (status, título, descrição, botão "Tentar novamente" e aviso de privacidade), com
   paridade estrita validada em `tests/pwa.test.ts`.
+- **Integridade da importação (pt-BR/en-US):** `import.reconciliation.*` (selos, totais, diferença,
+  tolerância, confirmação consciente), `import.row.*` (edição inline, selos de valor/tipo alterados,
+  restaurar original, categoria ajustada, aviso de valor fragmentado), `import.amount.*` (dicas e erros
+  de formato, incluindo variantes mascaradas no Modo Discreto) e `import.skipped.*` (título do card,
+  descrição e rótulos de cada motivo), mantendo paridade estrita entre os dicionários.
 
 ### 18.2 Tokens semânticos e fonte única de verdade
 
@@ -3429,7 +3649,7 @@ Próximos passos planejados:
 
 <!-- BEGIN GENERATED -->
 
-<!-- Gerado automaticamente por scripts/generate-docs.ts em 2026-12-27. -->
+<!-- Gerado automaticamente por scripts/generate-docs.ts em 2026-12-28. -->
 
 ### Categorias padrão
 
@@ -3507,6 +3727,7 @@ Próximos passos planejados:
 | Metadados e legado de importação | `ImportBatch.metadata.bank` fechado por Zod `.strict()` com `{ accountId, balanceVerified, openingBalance, parserLayer: DEDICATED|PROFILE|GENERIC|SMART_PARSE|MANUAL }` e agregados numéricos (sem `adapterId`/`profileId`/`bankCode`); `npm run import:clean-metadata` remove identificadores legados de forma idempotente e DTOs de leitura/exportação redigem esses campos |
 | Detecção de documento já importado (diff) | `contentHash` SHA-256 hex (64 caracteres) calculado no navegador via WebCrypto sobre os bytes locais (ou texto normalizado NFC/LF), opcional em `ImportBatch` com índice `(userId, documentType, contentHash)` (migração idempotente `20261224000000_import_diff_detection`); lookup por `(userId, documentType, contentHash)` e, em `BANK_STATEMENT`, também por `accountId`; motor puro `src/lib/import/diff.ts` com pareamento determinístico 1-para-1 (`UNCHANGED`/`DIFF_FOUND`/`NEW`; `NEW_DOCUMENT`/`IDENTICAL_DOCUMENT`/`DOCUMENT_WITH_DIFFS`) para todos os `ImportDocumentType`; `POST /api/import/preview-diff` read-only com rate limit 30/5 min por usuário, 2 MB/5.000 linhas e zero PII/`userId`/`externalRef`/nome de banco; nunca envia arquivo bruto ou nome do arquivo |
 | Substituição assistida de lançamentos | `POST /api/import` retrocompatível com `contentHash`, `resolutions` (`KEEP_EXISTING` padrão, `REPLACE` ou `CREATE_NEW`), `expectedUpdatedAt` (optimistic locking → `409 IMPORT_CONFLICT`), `overwriteManualFields` e `confirmReversePocket` em Zod `.strict()`; `REPLACE` atômico (`SELECT ... FOR UPDATE`) preserva categoria/`MerchantRule`/escopo/status de reembolso/conciliação, exige confirmação e ajuste atômico `GREATEST(0, balance - delta)` do `RefundPocket` em despesa `PROFESSIONAL RECEIVED` (`409 CONFIRM_REVERSE_POCKET_REQUIRED`) e bloqueia provisório sobre definitivo (`409 PROVISIONAL_BLOCKED`); `replaceDocumentMetadata` controla o cabeçalho (campos nulos/ausentes nunca sobrescrevem; `overdraftLimit` preservado; retroatividade mantida); `manualAmountOverride` é limpo quando o valor do documento muda e preservado quando o valor não muda; auditoria `import.confirmed` só com `{ documentAlreadyImported, skippedIdenticalCount, replacedCount, keptCount, createdCount, replacedMetadata }` |
+| Integridade da importação (P0 28/12/2026) | Reconstrução geométrica de PDF em `layout.ts` (`joinRow` por gap real: kerning `max(0,75pt, 0,18×altura)` concatena sem espaço, fallback de largura por altura/texto, normalização de datas `04 /09`, divisa de 2 colunas em `minX−2`); parser monetário estrito (`auditRowAnomalies`: resíduos `,XX`/`R$`/dígitos adjacentes e ausência de `,XX` emitem `amountSuspect`/`needsReview`/`parseWarnings`, sem fallback silencioso para inteiro em `CREDIT_CARD`; `BANK_STATEMENT` também sinaliza); `skippedLines` local apenas em memória com motivos (`DATA_SEM_VALOR`, `VALOR_INVALIDO`, `POSSIVEL_NOISE`, `LINHA_INCOMPLETA`, `DATA_INVALIDA`, `LIMITE_EXCEDIDO`) e card expansível sanitizado; prova de fechamento de fatura em centavos `BigInt` (`credit-card-reconciliation.ts`: `(Σ EXPENSE − Σ REFUND + encargos declarados) − declaredInvoiceTotal`, tolerância máxima de 1 centavo com clamp, `RECONCILED`/`MISMATCH`/`UNVERIFIABLE`, encargos nunca residuais); edição inline de valor via `tryParseMoney` (positivo, até R$ 1.000.000,00, centavos exatos) e de tipo (`INCOME`/`EXPENSE`/`REFUND`/`TRANSFER`) com categoria compatível por `type-change.ts`, fallback e selos/restauração; `manualAmountOverride`/`manualTypeOverride` persistidos em demo/Prisma e respeitados no `POST /api/import` (override manual ignora reconciliação automática) e `preview-diff`; payload Zod `.strict()` só com flags booleanas e `amount` numérico estrito (diagnósticos locais nunca serializados); fail-closed bloqueia valor suspeito/erro/linhas ignoradas suspeitas/divergência > R$ 0,01 até correção ou checkbox consciente; Modo Discreto mascara valores, avisos, trechos, input e prova; auditoria `import.confirmed` só com contadores anônimos |
 | Dependências client-side | SheetJS 0.20.3 (tarball oficial), `pdfjs-dist` com `isEvalSupported: false`, OCR self-hosted em `/ocr/` |
 | Modo demonstração | Fail-closed: `DEMO_MODE=true` proibido em `VERCEL_ENV=production` |
 | Privacidade visual | Modo Discreto (Ctrl/Cmd+Shift+H + auto-blur por aba/foco/inatividade 3 min) com `privacy.formatMoney`/`formatCompactMoney` aplicado a todos os painéis, tabelas, gráficos, tooltips, relatórios e pré-visualizações (inclusive componentes antes server-side convertidos para client components mascarados); Modo Índice Base 100 normalizado no servidor |

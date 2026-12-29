@@ -118,6 +118,8 @@ export async function POST(request: Request) {
       description: row.description,
       amount: row.amount,
       type: row.type,
+      manualAmountOverride: row.manualAmountOverride === true,
+      manualTypeOverride: row.manualTypeOverride === true,
       installmentCurrent: row.installmentCurrent ?? null,
       installmentTotal: row.installmentTotal ?? null,
       paymentMethod: row.paymentMethod ?? null,

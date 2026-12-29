@@ -10,6 +10,7 @@ import {
   Banknote,
   Briefcase,
   CalendarClock,
+  Check,
   CheckCircle2,
   CreditCard,
   FileImage,
@@ -21,7 +22,9 @@ import {
   Link2,
   Loader2,
   LockKeyhole,
+  Pencil,
   ReceiptText,
+  RotateCcw,
   ScanLine,
   ShieldCheck,
   SlidersHorizontal,
@@ -31,6 +34,7 @@ import {
   User,
   Wallet,
   Wand2,
+  X,
 } from "lucide-react";
 import { Alert } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
@@ -50,7 +54,21 @@ import {
 import { categorize, inferScopeWithReason, normalizeMerchantKey } from "@/lib/categorizer";
 import { parseDocument } from "@/lib/import/document";
 import { detectReconciliation } from "@/lib/import/reconcile";
-import { extractInstallment } from "@/lib/import/parse";
+import {
+  MONEY_PARSE_WARNING_INTEGER,
+  extractInstallment,
+} from "@/lib/import/parse";
+import {
+  computeCreditCardReconciliation,
+  RECONCILIATION_DEFAULT_TOLERANCE_CENTS,
+} from "@/lib/import/credit-card-reconciliation";
+import {
+  categoryKindForTransactionType,
+  findFallbackCategory,
+  isCategoryKindCompatible,
+} from "@/lib/finance/type-change";
+import { moneyToCentsBigInt, tryParseMoney } from "@/lib/money";
+import { isSuspiciousSkippedLineReason } from "@/lib/import/types";
 import { countPayslipPII } from "@/lib/import/payslip";
 import { inferPaymentMethod, normalizePaymentMethod } from "@/lib/finance/payment-method";
 import { summarizePayslipItems } from "@/lib/finance/payslip";
@@ -75,6 +93,7 @@ import type { PublicAccountDto } from "@/lib/accounts/consolidated";
 import type {
   BankStatementParseInfo,
   DocumentMetadata,
+  ImportSkippedLine,
   RawRow,
   StatementManualMapping,
   StatementManualTableInfo,
@@ -270,7 +289,16 @@ function withRowScope(
  * combustível, refeição, viagem/hotel (sem regra memorizada/manual) ou
  * créditos Pix/TED não PAYROLL sem regra memorizada.
  */
+function hasAmountAlert(row: SanitizedRow): boolean {
+  return Boolean(
+    row.amountSuspect ||
+      row.reviewKind === "AMOUNT" ||
+      (row.parseWarnings?.length ?? 0) > 0,
+  );
+}
+
 function needsScopeReview(row: SanitizedRow): boolean {
+  if (hasAmountAlert(row)) return true;
   if (row.needsReview) return true;
   if (row.type === "TRANSFER") return false;
   if (row.scopeReason === "merchant_rule" || row.scopeReason === "manual") return false;
@@ -304,7 +332,12 @@ export function ImportWizard({
   const router = useRouter();
   const { mutate: mutateSWR } = useSWRConfig();
   const { t, formatPercent, categoryName } = useI18n();
-  const { formatMoney: formatCurrency } = usePrivacy();
+  const { formatMoney: formatCurrency, maskAmounts, maskedValue } = usePrivacy();
+  const amountEditHint = maskAmounts
+    ? t("import.amount.editHintMasked")
+    : t("import.amount.editHint");
+  const displayParseWarning = (warning: string) =>
+    maskAmounts ? warning.replace(/\([^)]*\)/g, "(••••)") : warning;
   const docTypeLabel = (type: ImportDocumentType) => t(`import.docType.${type}` as MessageKey);
   const docTypeHint = (type: ImportDocumentType) => t(`import.docHint.${type}` as MessageKey);
   // Rótulo 100% neutro: nunca exibe nome/sigla/COMPE/ISPB do banco na UI/DOM.
@@ -396,6 +429,11 @@ export function ImportWizard({
   >({});
   const [replaceDocumentMetadata, setReplaceDocumentMetadata] = React.useState(true);
   const [confirmReversePocket, setConfirmReversePocket] = React.useState(false);
+  const [skippedLines, setSkippedLines] = React.useState<ImportSkippedLine[]>([]);
+  const [editingAmountIndex, setEditingAmountIndex] = React.useState<number | null>(null);
+  const [amountDraft, setAmountDraft] = React.useState("");
+  const [amountErrors, setAmountErrors] = React.useState<Record<number, string>>({});
+  const [confirmIntegrityAccepted, setConfirmIntegrityAccepted] = React.useState(false);
 
   const refreshAccounts = React.useCallback(async (): Promise<PublicAccountDto[]> => {
     const list = await fetchAccountsList();
@@ -456,6 +494,8 @@ export function ImportWizard({
           paymentMethod: row.paymentMethod ?? undefined,
           reconciliationKind: row.reconciliationKind ?? null,
           source,
+          ...(row.manualAmountOverride ? { manualAmountOverride: true } : {}),
+          ...(row.manualTypeOverride ? { manualTypeOverride: true } : {}),
         };
       }),
     };
@@ -528,6 +568,8 @@ export function ImportWizard({
           installmentTotal: row.installmentTotal ?? null,
           paymentMethod: row.paymentMethod ?? null,
           reconciliationKind: row.reconciliationKind ?? null,
+          manualAmountOverride: row.manualAmountOverride === true,
+          manualTypeOverride: row.manualTypeOverride === true,
         })),
       }),
     [documentType, source, contentHash, importBasePayload, rows],
@@ -621,6 +663,11 @@ export function ImportWizard({
     setDiffActions({});
     setReplaceDocumentMetadata(true);
     setConfirmReversePocket(false);
+    setSkippedLines([]);
+    setEditingAmountIndex(null);
+    setAmountDraft("");
+    setAmountErrors({});
+    setConfirmIntegrityAccepted(false);
     if (inputRef.current) inputRef.current.value = "";
   };
 
@@ -659,6 +706,11 @@ export function ImportWizard({
     setDiffActions({});
     setReplaceDocumentMetadata(true);
     setConfirmReversePocket(false);
+    setSkippedLines([]);
+    setEditingAmountIndex(null);
+    setAmountDraft("");
+    setAmountErrors({});
+    setConfirmIntegrityAccepted(false);
     setParsing(true);
     setFileInfo({ name: file.name, size: file.size });
     setPendingFile(file);
@@ -736,7 +788,23 @@ export function ImportWizard({
       const holderName = detectHolderName(parsed.text ?? "");
       const redactionResults: Array<ReturnType<typeof sanitizeDescription>> = [];
       const sanitizedRows: SanitizedRow[] = [];
+      const localSkipped: ImportSkippedLine[] = [];
       let rowsWithPii = 0;
+
+      // Linhas datadas que o parser não conseguiu converter: ficam apenas em
+      // memória local, com trecho sanitizado antes de qualquer exibição.
+      for (const skipped of parsed.skippedLines ?? []) {
+        if (localSkipped.length >= 200) break;
+        const cleanExcerpt = sanitizeDescription(skipped.excerpt ?? "", {
+          holderName,
+          transactionContext: true,
+        }).text.slice(0, 160);
+        localSkipped.push({
+          reason: skipped.reason,
+          excerpt: cleanExcerpt || t("import.skipped.emptyExcerpt"),
+          dateHint: skipped.dateHint ?? null,
+        });
+      }
 
       const sanitizeRows = (rawRows: typeof parsed.rows, allowReconciliation: boolean) => {
         const output: SanitizedRow[] = [];
@@ -747,7 +815,39 @@ export function ImportWizard({
           });
           redactionResults.push(redaction);
           if (redaction.hadPII) rowsWithPii += 1;
-          if (!redaction.text) continue;
+          if (!redaction.text) {
+            if (localSkipped.length < 200) {
+              localSkipped.push({
+                reason: "LINHA_INCOMPLETA",
+                excerpt: t("import.skipped.emptyExcerpt"),
+                dateHint: raw.date,
+              });
+            }
+            continue;
+          }
+
+          const rawHasIntegerFormat =
+            raw.amountFormat === "integer" ||
+            raw.amountFormat === "grouped-integer" ||
+            raw.hadDecimalSeparator === false;
+          const parseWarnings = Array.from(
+            new Set([
+              ...(raw.parseWarnings ?? []),
+              ...(rawHasIntegerFormat &&
+              !(raw.parseWarnings ?? []).some((warning) =>
+                warning.includes("sem centavos"),
+              )
+                ? [MONEY_PARSE_WARNING_INTEGER]
+                : []),
+            ]),
+          );
+          const amountSuspect = Boolean(
+            raw.amountSuspect || rawHasIntegerFormat || parseWarnings.length > 0,
+          );
+          const reviewKind =
+            raw.reviewKind ??
+            (amountSuspect ? ("AMOUNT" as const) : raw.needsReview ? ("OTHER" as const) : undefined);
+          const needsReview = Boolean(raw.needsReview || amountSuspect);
 
           const isPayslipDoc = documentType === "PAYSLIP";
           const installment = extractInstallment(raw.description);
@@ -853,7 +953,19 @@ export function ImportWizard({
             paymentMethod,
             reconciliationKind: (reconciliation?.kind ?? null) as ReconciliationKind | null,
             reconciliationLabel: reconciliation?.label ?? null,
-            ...(raw.needsReview ? { needsReview: true } : {}),
+            originalAmount: raw.amount,
+            originalType: type,
+            manualAmountOverride: false,
+            manualTypeOverride: false,
+            amountSuspect,
+            parseWarnings: parseWarnings.length ? parseWarnings : undefined,
+            originalAmountSuspect: amountSuspect,
+            originalParseWarnings: parseWarnings.length ? [...parseWarnings] : undefined,
+            originalCategorySlug: categorySlug,
+            originalCategoryName: categoryName,
+            categoryAutoAdjusted: false,
+            reviewKind,
+            ...(needsReview ? { needsReview: true } : {}),
           });
         }
         return output;
@@ -890,6 +1002,8 @@ export function ImportWizard({
                 description: string;
                 amount: number;
                 direction?: "credit" | "debit";
+                amountSuspect?: boolean;
+                parseWarnings?: string[];
               }>;
             }>("/api/import/smart-parse", { text: sanitizedSample });
             if (assisted.rows?.length) {
@@ -900,6 +1014,11 @@ export function ImportWizard({
                   description: row.description,
                   amount: row.amount,
                   direction: row.direction,
+                  amountSuspect: row.amountSuspect === true,
+                  parseWarnings: row.parseWarnings,
+                  ...(row.amountSuspect
+                    ? { needsReview: true, reviewKind: "AMOUNT" as const }
+                    : {}),
                 }));
                 sanitizedRows.push(...sanitizeRows(smartRaw, true));
               }
@@ -928,6 +1047,7 @@ export function ImportWizard({
 
       setRows(sanitizedRows);
       setFutureRows(sanitizedFuture);
+      setSkippedLines(localSkipped);
       const mergedFindings = mergeFindings(redactionResults);
       const payslipPii = documentType === "PAYSLIP" ? countPayslipPII(parsed.text ?? "") : 0;
       if (payslipPii > 0) {
@@ -970,11 +1090,218 @@ export function ImportWizard({
     setRows((list) => list.map((row, i) => (i === index ? { ...row, ...patch } : row)));
   };
 
+  const clearAmountError = (index: number) => {
+    setAmountErrors((current) => {
+      if (!(index in current)) return current;
+      const next = { ...current };
+      delete next[index];
+      return next;
+    });
+  };
+
+  const validateAmountDraft = (
+    draft: string,
+  ): { ok: true; amount: number } | { ok: false; error: string } => {
+    const parsed = tryParseMoney(draft);
+    if (!parsed.ok) {
+      if (parsed.issue === "EMPTY") {
+        return { ok: false, error: t("import.amount.error.EMPTY") };
+      }
+      if (parsed.issue === "INTERNAL_WHITESPACE") {
+        return { ok: false, error: t("import.amount.error.INTERNAL_WHITESPACE") };
+      }
+      if (parsed.issue === "TOO_LONG") {
+        return { ok: false, error: t("import.amount.error.TOO_LONG") };
+      }
+      if (parsed.issue === "OVERFLOW") {
+        return { ok: false, error: t("import.amount.error.OVERFLOW") };
+      }
+      if (parsed.issue === "CONFLICTING_SIGN") {
+        return { ok: false, error: t("import.amount.error.CONFLICTING_SIGN") };
+      }
+      return {
+        ok: false,
+        error: maskAmounts
+          ? t("import.amount.error.INVALID_FORMAT_MASKED")
+          : t("import.amount.error.INVALID_FORMAT"),
+      };
+    }
+    if (parsed.negative || parsed.explicitDirection === "debit" || parsed.signedCents < 0) {
+      return { ok: false, error: t("import.amount.error.NEGATIVE") };
+    }
+    if (parsed.amount <= 0) {
+      return { ok: false, error: t("import.amount.error.ZERO") };
+    }
+    if (parsed.amount > 1_000_000) {
+      return { ok: false, error: t("import.amount.error.MAX") };
+    }
+    return { ok: true, amount: Number(parsed.amount.toFixed(2)) };
+  };
+
+  const startAmountEdit = (index: number) => {
+    const row = rows[index];
+    if (!row) return;
+    setEditingAmountIndex(index);
+    setAmountDraft(row.amount.toFixed(2).replace(".", ","));
+    clearAmountError(index);
+  };
+
+  const handleAmountDraftChange = (index: number, value: string) => {
+    setAmountDraft(value);
+    const validation = validateAmountDraft(value);
+    setAmountErrors((current) => {
+      const next = { ...current };
+      if (validation.ok) delete next[index];
+      else next[index] = validation.error;
+      return next;
+    });
+  };
+
+  const cancelAmountEdit = () => {
+    if (editingAmountIndex !== null) clearAmountError(editingAmountIndex);
+    setEditingAmountIndex(null);
+    setAmountDraft("");
+  };
+
+  const confirmAmountEdit = (index: number) => {
+    const row = rows[index];
+    if (!row) return;
+    const validation = validateAmountDraft(amountDraft);
+    if (!validation.ok) {
+      setAmountErrors((current) => ({ ...current, [index]: validation.error }));
+      return;
+    }
+    const original = row.originalAmount ?? row.amount;
+    const nextAmount = validation.amount;
+    const manualAmountOverride =
+      moneyToCentsBigInt(nextAmount) !== moneyToCentsBigInt(original);
+    const keepReview = Boolean(
+      (row.reviewKind && row.reviewKind !== "AMOUNT") ||
+        (row.needsReview && row.reviewKind !== "AMOUNT" && !row.amountSuspect),
+    );
+    const nextRow: SanitizedRow = {
+      ...row,
+      amount: nextAmount,
+      manualAmountOverride,
+      amountSuspect: false,
+      parseWarnings: [],
+      amountReviewed: true,
+      reviewKind: keepReview ? row.reviewKind : undefined,
+      needsReview: keepReview,
+    };
+    updateRow(index, {
+      amount: nextRow.amount,
+      manualAmountOverride: nextRow.manualAmountOverride,
+      amountSuspect: nextRow.amountSuspect,
+      parseWarnings: nextRow.parseWarnings,
+      amountReviewed: nextRow.amountReviewed,
+      reviewKind: nextRow.reviewKind,
+      needsReview: nextRow.needsReview,
+    });
+    clearAmountError(index);
+    setEditingAmountIndex(null);
+    setAmountDraft("");
+    // Se a linha saiu de "A revisar" após a correção, volta para "Todas" para
+    // que o usuário veja o valor corrigido e o selo de alteração manual.
+    if (rowFilter === "REVIEW" && !needsScopeReview(nextRow)) {
+      setRowFilter("ALL");
+    }
+  };
+
+  const restoreOriginalAmount = (index: number) => {
+    const row = rows[index];
+    if (!row) return;
+    const original = row.originalAmount ?? row.amount;
+    const restoreWarnings = row.originalParseWarnings ?? [];
+    const restoreSuspect = Boolean(row.originalAmountSuspect || restoreWarnings.length > 0);
+    const keepOtherReview = Boolean(row.reviewKind && row.reviewKind !== "AMOUNT");
+    updateRow(index, {
+      amount: original,
+      manualAmountOverride: false,
+      amountSuspect: restoreSuspect,
+      parseWarnings: restoreWarnings.length ? [...restoreWarnings] : [],
+      originalAmountSuspect: row.originalAmountSuspect,
+      amountReviewed: false,
+      reviewKind: restoreSuspect ? "AMOUNT" : keepOtherReview ? row.reviewKind : undefined,
+      needsReview: restoreSuspect || keepOtherReview,
+    });
+    clearAmountError(index);
+    if (editingAmountIndex === index) {
+      setEditingAmountIndex(null);
+      setAmountDraft("");
+    }
+  };
+
+  const changeRowType = (index: number, nextType: TransactionType) => {
+    const row = rows[index];
+    if (!row) return;
+    const currentType = row.type ?? "EXPENSE";
+    if (nextType === currentType) return;
+    const originalType = row.originalType ?? currentType;
+    const manualTypeOverride = nextType !== originalType;
+
+    // Compatibilidade de categoria via regras puras de type-change.ts.
+    let baseSlug = row.categorySlug;
+    let baseName = row.categoryName;
+    let baseAuto = row.categoryAutoAdjusted === true;
+    if (nextType === originalType && row.originalCategorySlug && baseAuto) {
+      baseSlug = row.originalCategorySlug;
+      baseName = row.originalCategoryName;
+      baseAuto = false;
+    }
+    const baseCategory = categories.find((item) => item.slug === baseSlug) ?? null;
+    const expectedKind = categoryKindForTransactionType(nextType);
+    const compatible =
+      expectedKind === null
+        ? true
+        : baseCategory
+          ? isCategoryKindCompatible(nextType, baseCategory.kind)
+          : false;
+    let nextSlug = baseSlug;
+    let nextName = baseName;
+    let autoAdjusted = baseAuto;
+    if (!compatible) {
+      const fallback = findFallbackCategory(categories, nextType);
+      nextSlug = fallback?.slug;
+      nextName = fallback?.name;
+      // Mesmo sem categoria fallback cadastrada, a linha fica sem categoria de
+      // despesa incompatível e o aviso continua visível ao usuário.
+      autoAdjusted = true;
+    }
+    if (nextType === "TRANSFER") autoAdjusted = false;
+
+    updateRow(index, {
+      type: nextType,
+      manualTypeOverride,
+      categorySlug: nextSlug,
+      categoryName: nextName,
+      categoryAutoAdjusted: autoAdjusted,
+      autoAdjustedCategorySlug: autoAdjusted ? nextSlug : undefined,
+      scope: nextType === "TRANSFER" ? "PERSONAL" : row.scope,
+      scopeReason: nextType === "TRANSFER" ? "category_default" : row.scopeReason,
+      isReimbursable: nextType === "EXPENSE" ? row.isReimbursable : false,
+      reconciliationKind: manualTypeOverride ? null : row.reconciliationKind,
+      reconciliationLabel: manualTypeOverride ? null : row.reconciliationLabel,
+    });
+    setCategoryEditNotice(null);
+  };
+
+  const restoreOriginalType = (index: number) => {
+    const row = rows[index];
+    if (!row) return;
+    changeRowType(index, row.originalType ?? row.type ?? "EXPENSE");
+  };
+
   const changeRowCategory = (index: number, slug: string) => {
     const row = rows[index];
     if (!row || !slug) return;
     const category = categories.find((item) => item.slug === slug);
-    updateRow(index, { categorySlug: slug, categoryName: category?.name });
+    updateRow(index, {
+      categorySlug: slug,
+      categoryName: category?.name,
+      categoryAutoAdjusted: false,
+      autoAdjustedCategorySlug: undefined,
+    });
     setCategoryEditNotice({
       index,
       description: row.description,
@@ -1091,13 +1418,17 @@ export function ImportWizard({
     setRows((list) =>
       list.map((row) => {
         // Isolamento contábil: categoria de receita só se aplica a entradas;
-        // categoria de saída só se aplica a despesas/estornos.
+        // categoria de saída só se aplica a despesas/estornos (TRANSFER neutro).
         const compatible =
-          category.kind === "INCOME"
-            ? row.type === "INCOME"
-            : row.type !== "INCOME" && row.type !== "TRANSFER";
+          row.type !== "TRANSFER" && isCategoryKindCompatible(row.type, category.kind);
         return compatible
-          ? { ...row, categorySlug: category.slug, categoryName: category.name }
+          ? {
+              ...row,
+              categorySlug: category.slug,
+              categoryName: category.name,
+              categoryAutoAdjusted: false,
+              autoAdjustedCategorySlug: undefined,
+            }
           : row;
       }),
     );
@@ -1126,8 +1457,56 @@ export function ImportWizard({
     setScopeRuleSaveError(null);
   };
 
+  const reconciliation = React.useMemo(
+    () =>
+      documentType === "CREDIT_CARD"
+        ? computeCreditCardReconciliation({
+            rows: rows.map((row) => ({ amount: row.amount, type: row.type })),
+            metadata: metadata ?? null,
+            toleranceCents: RECONCILIATION_DEFAULT_TOLERANCE_CENTS,
+          })
+        : null,
+    [documentType, metadata, rows],
+  );
+  const amountAlertCount = rows.filter(hasAmountAlert).length;
+  const manualAmountOverrideCount = rows.filter(
+    (row) => row.manualAmountOverride === true,
+  ).length;
+  const suspiciousSkippedLines = skippedLines.filter((line) =>
+    isSuspiciousSkippedLineReason(line.reason),
+  );
+  const mismatchBeyondTolerance = reconciliation?.status === "MISMATCH";
+  const skippedBlockingEnabled =
+    documentType !== "PAYSLIP" &&
+    documentType !== "FINANCING_VEHICLE" &&
+    documentType !== "FINANCING_REAL_ESTATE";
+  const needsIntegrityConfirmation = Boolean(
+    mismatchBeyondTolerance ||
+      (skippedBlockingEnabled && suspiciousSkippedLines.length > 0),
+  );
+  const amountErrorsCount = Object.keys(amountErrors).length;
+  const reconciliationSignature = reconciliation
+    ? `${reconciliation.status}:${reconciliation.differenceCents ?? "null"}:${suspiciousSkippedLines.length}`
+    : `none:${suspiciousSkippedLines.length}`;
+
+  React.useEffect(() => {
+    setConfirmIntegrityAccepted(false);
+  }, [reconciliationSignature]);
+
   const submit = async () => {
     if (!rows.length) return;
+    if (
+      editingAmountIndex !== null ||
+      amountErrorsCount > 0 ||
+      amountAlertCount > 0
+    ) {
+      setError(t("import.amountAlertsBlocked"));
+      return;
+    }
+    if (needsIntegrityConfirmation && !confirmIntegrityAccepted) {
+      setError(t("import.integrityBlocked"));
+      return;
+    }
     const existingAccountId = accountSelection.startsWith("existing:")
       ? accountSelection.slice("existing:".length)
       : null;
@@ -1237,6 +1616,11 @@ export function ImportWizard({
       setDiffActions({});
       setReplaceDocumentMetadata(true);
       setConfirmReversePocket(false);
+      setSkippedLines([]);
+      setEditingAmountIndex(null);
+      setAmountDraft("");
+      setAmountErrors({});
+      setConfirmIntegrityAccepted(false);
       setScopeEditNotice(null);
       setCategoryEditNotice(null);
       void refreshAccounts();
@@ -1260,7 +1644,14 @@ export function ImportWizard({
     (row) => row.type === "EXPENSE" && rowScope(row) === "PROFESSIONAL",
   ).length;
   const reconciledCount = rows.filter((row) => row.reconciliationKind).length;
-  const total = rows.reduce((acc, row) => acc + row.amount, 0);
+  // Total do lote: entradas e saídas entram; estornos abatem; transferências
+  // são neutras (não inflam o total como compra nova).
+  const total = rows.reduce((acc, row) => {
+    const amount = Number.isFinite(row.amount) ? row.amount : 0;
+    if (row.type === "INCOME" || row.type === "EXPENSE") return acc + amount;
+    if (row.type === "REFUND") return acc - amount;
+    return acc;
+  }, 0);
   const activeAccounts = accounts.filter((account) => account.isActive !== false);
   const selectedExistingAccountId = accountSelection.startsWith("existing:")
     ? accountSelection.slice("existing:".length)
@@ -1275,17 +1666,22 @@ export function ImportWizard({
       ? nextAliasForNewAccount
       : selectedExistingAccount?.displayAlias ?? "";
 
+  const rowMatchesFilter = React.useCallback(
+    (row: SanitizedRow, filter: typeof rowFilter) => {
+      if (filter === "ALL") return true;
+      if (filter === "REVIEW") return needsScopeReview(row);
+      if (row.type === "TRANSFER") return false;
+      return rowScope(row) === filter;
+    },
+    [],
+  );
+
   const visibleRows = React.useMemo(
     () =>
       rows
         .map((row, index) => ({ row, index }))
-        .filter(({ row }) => {
-          if (rowFilter === "ALL") return true;
-          if (rowFilter === "REVIEW") return needsScopeReview(row);
-          if (row.type === "TRANSFER") return false;
-          return rowScope(row) === rowFilter;
-        }),
-    [rows, rowFilter],
+        .filter(({ row }) => rowMatchesFilter(row, rowFilter)),
+    [rows, rowFilter, rowMatchesFilter],
   );
 
   const batchScopeEligible = visibleRows.some(({ row }) => row.type !== "TRANSFER");
@@ -1301,13 +1697,17 @@ export function ImportWizard({
       if (row.type === "INCOME") {
         if (scope === "PROFESSIONAL") incomeProfessional += row.amount;
         else incomePersonal += row.amount;
-      } else if (row.type === "EXPENSE") {
-        if (scope === "PROFESSIONAL") expenseProfessional += row.amount;
-        else expensePersonal += row.amount;
+      } else if (row.type === "EXPENSE" || row.type === "REFUND") {
+        // Estorno abate a despesa do mesmo escopo (compras líquidas).
+        const signed = row.type === "REFUND" ? -row.amount : row.amount;
+        if (scope === "PROFESSIONAL") expenseProfessional += signed;
+        else expensePersonal += signed;
       }
     }
     return { incomePersonal, incomeProfessional, expensePersonal, expenseProfessional };
   }, [rows]);
+
+  const reviewCount = rows.filter((row) => needsScopeReview(row)).length;
 
   const sameScopeCount = React.useMemo(() => {
     if (!scopeEditNotice) return 0;
@@ -1340,6 +1740,10 @@ export function ImportWizard({
     !diffPreview ||
     Boolean(diffError) ||
     duplicateBlocked ||
+    editingAmountIndex !== null ||
+    amountErrorsCount > 0 ||
+    amountAlertCount > 0 ||
+    (needsIntegrityConfirmation && !confirmIntegrityAccepted) ||
     (pocketConfirmationNeeded && !confirmReversePocket);
 
   const handleDiffAction = (rowIndex: number, action: ImportResolutionAction) => {
@@ -1762,6 +2166,73 @@ export function ImportWizard({
             ))}
           </ul>
         </Alert>
+      ) : null}
+
+      {skippedLines.length > 0 ? (
+        <Card
+          data-testid="import-skipped-lines-card"
+          className={cn(
+            suspiciousSkippedLines.length > 0
+              ? "border-amber-500/50"
+              : "border-border/70",
+          )}
+        >
+          <CardContent className="p-4">
+            <details open data-testid="import-skipped-lines">
+              <summary className="flex cursor-pointer flex-wrap items-center gap-2 text-sm font-semibold">
+                <AlertTriangle
+                  className={cn(
+                    "size-4",
+                    suspiciousSkippedLines.length > 0
+                      ? "text-amber-600 dark:text-amber-400"
+                      : "text-muted-foreground",
+                  )}
+                />
+                <span>{t("import.skipped.title", { count: skippedLines.length })}</span>
+                {suspiciousSkippedLines.length > 0 ? (
+                  <Badge variant="warning" data-testid="import-skipped-suspicious-count">
+                    {t("import.skipped.suspiciousBadge")}: {suspiciousSkippedLines.length}
+                  </Badge>
+                ) : null}
+              </summary>
+              <p className="mt-1 text-[11px] text-muted-foreground">
+                {t("import.skipped.description")}
+              </p>
+              <ul
+                className="scroll-thin mt-2 max-h-44 space-y-1.5 overflow-auto rounded-lg border bg-muted/20 p-2 text-[11px]"
+                data-testid="import-skipped-lines-list"
+              >
+                {skippedLines.map((line, index) => {
+                  const suspicious = isSuspiciousSkippedLineReason(line.reason);
+                  return (
+                    <li
+                      key={`${line.reason}-${index}`}
+                      className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5"
+                      data-testid={`import-skipped-line-${index}`}
+                    >
+                      <span
+                        className={cn(
+                          "font-semibold",
+                          suspicious
+                            ? "text-red-600 dark:text-red-400"
+                            : "text-muted-foreground",
+                        )}
+                      >
+                        {t(`import.skipped.reason.${line.reason}` as MessageKey)}
+                      </span>
+                      {line.dateHint ? (
+                        <span className="text-muted-foreground">{line.dateHint}</span>
+                      ) : null}
+                      <span className="min-w-0 break-words font-mono text-[10px] text-muted-foreground">
+                        {maskAmounts ? maskedValue : line.excerpt}
+                      </span>
+                    </li>
+                  );
+                })}
+              </ul>
+            </details>
+          </CardContent>
+        </Card>
       ) : null}
 
       {documentType === "BANK_STATEMENT" && statementInfo ? (
@@ -2404,11 +2875,141 @@ export function ImportWizard({
                   {t("import.previewDesc", { type: docTypeLabel(documentType) })}
                 </CardDescription>
               </div>
-              <Badge variant="success">
-                <LockKeyhole className="size-3" /> {t("import.cleanDataBadge")}
-              </Badge>
+              {reconciliation ? (
+                <Badge
+                  variant={
+                    reconciliation.status === "RECONCILED"
+                      ? "success"
+                      : reconciliation.status === "MISMATCH"
+                        ? "destructive"
+                        : "warning"
+                  }
+                  data-testid="import-reconciliation-header-badge"
+                >
+                  <LockKeyhole className="size-3" />{" "}
+                  {reconciliation.status === "RECONCILED"
+                    ? t("import.reconciliation.reconciled")
+                    : reconciliation.status === "MISMATCH"
+                      ? t("import.reconciliation.mismatch")
+                      : t("import.reconciliation.unverifiable")}
+                </Badge>
+              ) : (
+                <Badge variant="success">
+                  <LockKeyhole className="size-3" /> {t("import.cleanDataBadge")}
+                </Badge>
+              )}
             </CardHeader>
             <CardContent>
+              {reconciliation ? (
+                <div
+                  className={cn(
+                    "mb-3 rounded-xl border p-3",
+                    reconciliation.status === "RECONCILED"
+                      ? "border-emerald-500/40 bg-emerald-500/5"
+                      : reconciliation.status === "MISMATCH"
+                        ? "border-red-500/50 bg-red-500/5"
+                        : "border-amber-500/50 bg-amber-500/5",
+                  )}
+                  data-testid="import-reconciliation-card"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Badge
+                        variant={
+                          reconciliation.status === "RECONCILED"
+                            ? "success"
+                            : reconciliation.status === "MISMATCH"
+                              ? "destructive"
+                              : "warning"
+                        }
+                        data-testid="import-reconciliation-seal"
+                      >
+                        {reconciliation.status === "RECONCILED"
+                          ? t("import.reconciliation.reconciled")
+                          : reconciliation.status === "MISMATCH"
+                            ? t("import.reconciliation.mismatch")
+                            : t("import.reconciliation.unverifiable")}
+                      </Badge>
+                      {reconciliation.status === "RECONCILED" ? (
+                        <span
+                          className="text-[11px] text-muted-foreground"
+                          data-testid="import-reconciliation-hint"
+                        >
+                          {t("import.reconciliation.reconciledHint")}
+                        </span>
+                      ) : null}
+                    </div>
+                    {reconciliation.status !== "UNVERIFIABLE" ? (
+                      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px]">
+                        <span>
+                          <span className="text-muted-foreground">
+                            {t("import.reconciliation.extractedTotal")}:{" "}
+                          </span>
+                          <strong
+                            className="tabular-nums"
+                            data-testid="import-reconciliation-extracted"
+                          >
+                            {formatCurrency(reconciliation.extractedTotal)}
+                          </strong>
+                        </span>
+                        <span>
+                          <span className="text-muted-foreground">
+                            {t("import.reconciliation.declaredTotal")}:{" "}
+                          </span>
+                          <strong
+                            className="tabular-nums"
+                            data-testid="import-reconciliation-declared"
+                          >
+                            {formatCurrency(reconciliation.declaredTotal ?? 0)}
+                          </strong>
+                        </span>
+                      </div>
+                    ) : null}
+                  </div>
+                  {reconciliation.status === "UNVERIFIABLE" ? (
+                    <p
+                      className="mt-2 text-[11px] text-amber-800 dark:text-amber-200"
+                      data-testid="import-reconciliation-unverifiable-hint"
+                    >
+                      {t("import.reconciliation.unverifiableHint")}
+                    </p>
+                  ) : null}
+                  {reconciliation.status === "MISMATCH" &&
+                  reconciliation.differenceAbs !== null ? (
+                    <p
+                      className="mt-2 text-xs font-semibold tabular-nums text-red-700 dark:text-red-300"
+                      data-testid="import-reconciliation-difference"
+                    >
+                      {t("import.reconciliation.difference", {
+                        value: formatCurrency(reconciliation.differenceAbs),
+                      })}
+                    </p>
+                  ) : null}
+                  {reconciliation.chargesTotal > 0 || !maskAmounts ? (
+                    <p
+                      className="mt-1 text-[10px] text-muted-foreground"
+                      data-testid="import-reconciliation-meta"
+                    >
+                      {reconciliation.chargesTotal > 0 ? (
+                        <>
+                          {t("import.reconciliation.charges")}:{" "}
+                          {formatCurrency(reconciliation.chargesTotal)} ·{" "}
+                        </>
+                      ) : null}
+                      {!maskAmounts ? t("import.reconciliation.tolerance") : null}
+                    </p>
+                  ) : null}
+                </div>
+              ) : null}
+              {manualAmountOverrideCount > 0 ? (
+                <div
+                  role="status"
+                  className="mb-3 rounded-xl border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs font-medium text-amber-800 dark:text-amber-200"
+                  data-testid="import-manual-amount-summary"
+                >
+                  {t("import.manualAmountBanner", { count: manualAmountOverrideCount })}
+                </div>
+              ) : null}
               <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
                 <div
                   role="group"
@@ -2425,7 +3026,7 @@ export function ImportWizard({
                           ? t("scope.filter.personal")
                           : option === "PROFESSIONAL"
                             ? t("scope.filter.professional")
-                            : t("scope.filter.review");
+                            : `${t("scope.filter.review")} (${reviewCount})`;
                     return (
                       <button
                         key={option}
@@ -2479,16 +3080,34 @@ export function ImportWizard({
                   </thead>
                   <tbody>
                     {visibleRows.map(({ row, index }) => {
+                      const rowType = row.type ?? "EXPENSE";
+                      const originalType = row.originalType ?? rowType;
+                      // Isolamento contábil: categoria compatível com o tipo via type-change.ts.
                       const rowCategories = categories.filter((category) =>
-                        row.type === "INCOME"
-                          ? category.kind === "INCOME"
-                          : category.kind !== "INCOME",
+                        isCategoryKindCompatible(rowType, category.kind),
                       );
                       const scope = rowScope(row);
+                      const isEditingAmount = editingAmountIndex === index;
+                      const originalAmount = row.originalAmount ?? row.amount;
+                      const amountDetail = t("import.row.manualAmountDetail", {
+                        original: formatCurrency(originalAmount),
+                        adjusted: formatCurrency(row.amount),
+                      });
+                      const typeDetail = t("import.row.manualTypeDetail", {
+                        original: t(`transactionType.${originalType}` as MessageKey),
+                        current: t(`transactionType.${rowType}` as MessageKey),
+                      });
+                      const amountAlert = hasAmountAlert(row);
+                      const adjustedCategory = row.autoAdjustedCategorySlug
+                        ? categories.find((category) => category.slug === row.autoAdjustedCategorySlug) ?? null
+                        : null;
+                      const adjustedCategoryLabel = adjustedCategory
+                        ? categoryName(adjustedCategory)
+                        : row.categoryName ?? row.autoAdjustedCategorySlug ?? t("import.notIdentified");
                       return (
-                      <tr key={`${row.date}-${index}`} className="border-t" data-testid={`import-row-${index}`}>
+                      <tr key={`${row.date}-${index}`} className="border-t align-top" data-testid={`import-row-${index}`}>
                         <td className="whitespace-nowrap px-3 py-2.5 text-muted-foreground">{row.date}</td>
-                        <td className="max-w-[300px] px-3 py-2.5">
+                        <td className="max-w-[320px] px-3 py-2.5">
                           <p className="truncate font-medium">{row.description}</p>
                           {row.installmentTotal ? (
                             <p className="text-[10px] text-muted-foreground">
@@ -2506,7 +3125,7 @@ export function ImportWizard({
                                 : row.reconciliationLabel}
                             </p>
                           ) : null}
-                          {row.needsReview ? (
+                          {row.needsReview && !amountAlert ? (
                             <p
                               className="mt-0.5 inline-flex items-center gap-1 text-[10px] text-amber-600 dark:text-amber-400"
                               data-testid={`import-review-flag-${index}`}
@@ -2515,34 +3134,96 @@ export function ImportWizard({
                               {t("import.reviewSelfTransfer")}
                             </p>
                           ) : null}
-                        </td>
-                        <td className="px-3 py-2.5">
-                          <Badge
-                            variant={
-                              row.type === "INCOME"
-                                ? "success"
-                                : row.type === "TRANSFER"
-                                  ? "secondary"
-                                  : "outline"
-                            }
-                          >
-                            {row.type === "INCOME"
-                              ? t("transactionType.INCOME")
-                              : row.type === "TRANSFER"
-                                ? t("transactionType.TRANSFER")
-                                : row.type === "REFUND"
-                                  ? t("transactionType.REFUND")
-                                  : t("transactionType.EXPENSE")}
-                          </Badge>
+                          {amountAlert ? (
+                            <div
+                              className="mt-1 space-y-0.5 text-[10px] text-red-600 dark:text-red-400"
+                              data-testid={`import-amount-suspect-${index}`}
+                            >
+                              <p className="inline-flex items-center gap-1 font-medium">
+                                <AlertTriangle className="size-2.5 shrink-0" />{" "}
+                                {t("import.row.possibleFragmentedAmount")}
+                              </p>
+                              {(row.parseWarnings ?? []).map((warning) => (
+                                <p key={warning} className="pl-3.5 leading-snug">
+                                  {displayParseWarning(warning)}
+                                </p>
+                              ))}
+                            </div>
+                          ) : null}
+                          {row.categoryAutoAdjusted ? (
+                            <p
+                              className="mt-0.5 text-[10px] text-amber-600 dark:text-amber-400"
+                              data-testid={`import-category-adjusted-${index}`}
+                            >
+                              {t("import.row.categoryAdjusted", {
+                                category: adjustedCategoryLabel,
+                                type: t(`transactionType.${rowType}` as MessageKey),
+                              })}
+                            </p>
+                          ) : null}
                         </td>
                         <td className="px-3 py-2.5">
                           <Select
-                            value={row.categorySlug}
+                            value={rowType}
+                            onChange={(event) =>
+                              changeRowType(index, event.target.value as TransactionType)
+                            }
+                            aria-label={t("import.row.typeSelectAria", {
+                              description: row.description,
+                            })}
+                            className={cn(
+                              "h-8 min-w-[132px] text-[11px] font-semibold",
+                              rowType === "INCOME"
+                                ? "money-in border-emerald-500/40 bg-emerald-500/5"
+                                : rowType === "REFUND"
+                                  ? "money-in border-dashed border-emerald-500/40 bg-emerald-500/5"
+                                  : rowType === "TRANSFER"
+                                    ? "money-transfer border-blue-500/40 bg-blue-500/5"
+                                    : "money-out border-red-500/40 bg-red-500/5",
+                            )}
+                            data-testid={`import-row-type-${index}`}
+                          >
+                            <option value="INCOME">+ {t("transactionType.INCOME")}</option>
+                            <option value="EXPENSE">− {t("transactionType.EXPENSE")}</option>
+                            <option value="TRANSFER">⇄ {t("transactionType.TRANSFER")}</option>
+                            <option value="REFUND">↩ {t("transactionType.REFUND")}</option>
+                          </Select>
+                          {row.manualTypeOverride ? (
+                            <div className="mt-1 flex flex-col items-start gap-0.5">
+                              <span
+                                className="inline-flex items-center gap-1 rounded-full border border-amber-500/40 bg-amber-500/10 px-2 py-0.5 text-[10px] font-medium text-amber-700 dark:text-amber-300"
+                                title={typeDetail}
+                                data-testid={`import-manual-type-badge-${index}`}
+                              >
+                                <AlertTriangle className="size-2.5" />{" "}
+                                {t("import.row.manualTypeBadge")}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => restoreOriginalType(index)}
+                                className="inline-flex items-center gap-1 text-[10px] text-muted-foreground underline-offset-2 hover:text-foreground hover:underline"
+                                data-testid={`import-manual-type-restore-${index}`}
+                              >
+                                <RotateCcw className="size-2.5" />{" "}
+                                {t("import.row.restoreOriginalType")}
+                              </button>
+                            </div>
+                          ) : null}
+                        </td>
+                        <td className="px-3 py-2.5">
+                          <Select
+                            value={row.categorySlug ?? ""}
                             onChange={(event) => changeRowCategory(index, event.target.value)}
                             className="h-8 min-w-[150px] text-[11px]"
-                            disabled={row.type === "TRANSFER"}
+                            disabled={rowType === "TRANSFER"}
+                            aria-label={t("common.category")}
                             data-testid={`import-row-category-${index}`}
                           >
+                            {!rowCategories.some((category) => category.slug === row.categorySlug) ? (
+                              <option value={row.categorySlug ?? ""}>
+                                {row.categoryName ?? t("import.notIdentified")}
+                              </option>
+                            ) : null}
                             {rowCategories.map((category) => (
                               <option key={category.id} value={category.slug}>
                                 {categoryName(category)}
@@ -2551,14 +3232,125 @@ export function ImportWizard({
                           </Select>
                         </td>
                         <td className="whitespace-nowrap px-3 py-2.5 text-right">
-                          <AmountValue
-                            value={row.amount}
-                            transactionType={row.type ?? "EXPENSE"}
-                            className="justify-end text-xs"
-                          />
+                          <div className="flex flex-col items-end gap-1">
+                            {isEditingAmount ? (
+                              <div className="flex flex-col items-end gap-1">
+                                <div className="flex items-center justify-end gap-1">
+                                  <Input
+                                    value={amountDraft}
+                                    onChange={(event) =>
+                                      handleAmountDraftChange(index, event.target.value)
+                                    }
+                                    onKeyDown={(event) => {
+                                      if (event.key === "Enter") {
+                                        event.preventDefault();
+                                        confirmAmountEdit(index);
+                                      } else if (event.key === "Escape") {
+                                        event.preventDefault();
+                                        cancelAmountEdit();
+                                      }
+                                    }}
+                                    type={maskAmounts ? "password" : "text"}
+                                    inputMode="decimal"
+                                    autoComplete="off"
+                                    autoFocus
+                                    aria-label={t("import.row.editAmountAria", {
+                                      description: row.description,
+                                    })}
+                                    aria-invalid={amountErrors[index] ? true : undefined}
+                                    placeholder={maskAmounts ? "••••" : "145,91"}
+                                    title={amountEditHint}
+                                    className="h-7 w-24 px-2 text-right text-[11px] tabular-nums"
+                                    data-testid={`import-row-amount-input-${index}`}
+                                  />
+                                  <button
+                                    type="button"
+                                    onClick={() => confirmAmountEdit(index)}
+                                    aria-label={t("import.row.confirmAmountAria")}
+                                    title={t("import.row.confirmAmountAria")}
+                                    className="inline-flex size-7 items-center justify-center rounded-md border border-emerald-500/40 text-emerald-700 hover:bg-emerald-500/10 dark:text-emerald-300"
+                                    data-testid={`import-row-amount-confirm-${index}`}
+                                  >
+                                    <Check className="size-3.5" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={cancelAmountEdit}
+                                    aria-label={t("import.row.cancelAmountAria")}
+                                    title={t("import.row.cancelAmountAria")}
+                                    className="inline-flex size-7 items-center justify-center rounded-md border text-muted-foreground hover:bg-muted"
+                                    data-testid={`import-row-amount-cancel-${index}`}
+                                  >
+                                    <X className="size-3.5" />
+                                  </button>
+                                </div>
+                                {amountErrors[index] ? (
+                                  <p
+                                    role="alert"
+                                    className="max-w-[190px] whitespace-normal text-right text-[10px] font-medium text-red-600 dark:text-red-400"
+                                    data-testid={`import-row-amount-error-${index}`}
+                                  >
+                                    {amountErrors[index]}
+                                  </p>
+                                ) : (
+                                  <p className="max-w-[200px] whitespace-normal text-right text-[9px] text-muted-foreground">
+                                    {amountEditHint}
+                                  </p>
+                                )}
+                              </div>
+                            ) : (
+                              <div className="flex items-center justify-end gap-1">
+                                <AmountValue
+                                  value={row.amount}
+                                  transactionType={rowType}
+                                  className="justify-end text-xs"
+                                  testId={`import-row-amount-${index}`}
+                                />
+                                <button
+                                  type="button"
+                                  onClick={() => startAmountEdit(index)}
+                                  aria-label={t("import.row.editAmountAria", {
+                                    description: row.description,
+                                  })}
+                                  title={amountEditHint}
+                                  className="inline-flex size-6 items-center justify-center rounded-md text-muted-foreground transition hover:bg-muted hover:text-foreground"
+                                  data-testid={`import-row-amount-edit-${index}`}
+                                >
+                                  <Pencil className="size-3" />
+                                </button>
+                              </div>
+                            )}
+                            {row.manualAmountOverride ? (
+                              <div className="flex flex-col items-end gap-0.5">
+                                <span
+                                  className="inline-flex items-center gap-1 rounded-full border border-amber-500/40 bg-amber-500/10 px-2 py-0.5 text-[10px] font-medium text-amber-700 dark:text-amber-300"
+                                  title={amountDetail}
+                                  data-testid={`import-manual-amount-badge-${index}`}
+                                >
+                                  <AlertTriangle className="size-2.5" />{" "}
+                                  {t("import.row.manualAmountBadge")}
+                                </span>
+                                <span
+                                  className="max-w-[210px] whitespace-normal text-right text-[9px] leading-snug text-muted-foreground"
+                                  data-testid={`import-manual-amount-detail-${index}`}
+                                >
+                                  {amountDetail}
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() => restoreOriginalAmount(index)}
+                                  className="inline-flex items-center gap-1 text-[10px] text-muted-foreground underline-offset-2 hover:text-foreground hover:underline"
+                                  data-testid={`import-manual-amount-restore-${index}`}
+                                >
+                                  <RotateCcw className="size-2.5" />{" "}
+                                  {t("import.row.restoreOriginalAmount")}
+                                </button>
+                              </div>
+                            ) : null}
+                          </div>
                         </td>
                         <td className="px-3 py-2.5">
-                          {row.type === "TRANSFER" ? (
+                          {rowType === "TRANSFER" ? (
                             <ScopeToggle
                               value="PERSONAL"
                               type="TRANSFER"
@@ -2572,7 +3364,7 @@ export function ImportWizard({
                             <div className="flex flex-col items-start gap-1">
                               <ScopeToggle
                                 value={scope}
-                                type={row.type}
+                                type={rowType}
                                 onChange={(next) => changeRowScope(index, next)}
                                 size="sm"
                                 description={row.description}
@@ -2709,23 +3501,72 @@ export function ImportWizard({
                 </div>
               ) : null}
 
+              {manualAmountOverrideCount > 0 ? (
+                <div
+                  role="status"
+                  className="mt-4 rounded-xl border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs font-medium text-amber-800 dark:text-amber-200"
+                  data-testid="import-manual-amount-summary-submit"
+                >
+                  {t("import.manualAmountBanner", { count: manualAmountOverrideCount })}
+                </div>
+              ) : null}
+              {needsIntegrityConfirmation ? (
+                <label
+                  className={cn(
+                    "mt-3 flex cursor-pointer items-start gap-2 rounded-xl border px-3 py-2.5 text-xs",
+                    mismatchBeyondTolerance
+                      ? "border-red-500/40 bg-red-500/5 text-red-800 dark:text-red-200"
+                      : "border-amber-500/40 bg-amber-500/5 text-amber-800 dark:text-amber-200",
+                  )}
+                  data-testid="import-integrity-confirm-label"
+                >
+                  <input
+                    type="checkbox"
+                    checked={confirmIntegrityAccepted}
+                    onChange={(event) => setConfirmIntegrityAccepted(event.target.checked)}
+                    className="mt-0.5 size-4 shrink-0 rounded border-input"
+                    data-testid="import-integrity-confirm"
+                  />
+                  <span>
+                    {mismatchBeyondTolerance && reconciliation?.differenceAbs != null
+                      ? t("import.reconciliation.confirmDifference", {
+                          value: formatCurrency(reconciliation.differenceAbs),
+                        })
+                      : t("import.reconciliation.confirmSkipped", {
+                          count: suspiciousSkippedLines.length,
+                        })}
+                  </span>
+                </label>
+              ) : null}
               <div className="mt-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
                 <Button variant="ghost" onClick={reset} className="text-muted-foreground">
                   <Trash2 className="size-4" /> {t("import.discardFile")}
                 </Button>
-                <Button
-                  size="lg"
-                  onClick={submit}
-                  disabled={submitDisabled}
-                  data-testid="import-submit"
-                >
-                  {sending ? <Loader2 className="size-4 animate-spin" /> : <ShieldCheck className="size-4" />}
-                  {sending
-                    ? t("import.sendingClean")
-                    : duplicateBlocked
-                      ? t("import.diff.noChangesToSend")
-                      : t("import.preview.send", { count: rows.length })}
-                </Button>
+                <div className="flex flex-col items-end gap-1">
+                  <Button
+                    size="lg"
+                    onClick={submit}
+                    disabled={submitDisabled}
+                    data-testid="import-submit"
+                  >
+                    {sending ? <Loader2 className="size-4 animate-spin" /> : <ShieldCheck className="size-4" />}
+                    {sending
+                      ? t("import.sendingClean")
+                      : duplicateBlocked
+                        ? t("import.diff.noChangesToSend")
+                        : t("import.preview.send", { count: rows.length })}
+                  </Button>
+                  {amountAlertCount > 0 || amountErrorsCount > 0 || editingAmountIndex !== null ? (
+                    <p
+                      className="max-w-[320px] text-right text-[10px] font-medium text-red-600 dark:text-red-400"
+                      data-testid="import-submit-blocked-reason"
+                    >
+                      {amountErrorsCount > 0 || editingAmountIndex !== null
+                        ? t("import.amountAlertsBlocked")
+                        : `${amountAlertCount} ${t("import.row.possibleFragmentedAmount")}`}
+                    </p>
+                  ) : null}
+                </div>
               </div>
             </CardContent>
           </Card>

@@ -10,6 +10,41 @@ export type RawDirection = "credit" | "debit";
 
 export type RawRowKind = "CHARGE" | "REFUND" | "PAYMENT" | "INSTALLMENT" | "TRANSFER";
 
+export type RawAmountFormat =
+  | "decimal-comma"
+  | "dot-decimal"
+  | "grouped-integer"
+  | "integer";
+
+export type RawReviewKind = "AMOUNT" | "SELF_TRANSFER" | "OTHER";
+
+export const SKIPPED_LINE_REASONS = [
+  "DATA_SEM_VALOR",
+  "VALOR_INVALIDO",
+  "POSSIVEL_NOISE",
+  "LINHA_INCOMPLETA",
+  "DATA_INVALIDA",
+  "LIMITE_EXCEDIDO",
+  "OUTRO",
+] as const;
+
+export type SkippedLineReason = (typeof SKIPPED_LINE_REASONS)[number];
+
+/**
+ * Linha com data que não virou lançamento. Existe apenas em memória local do
+ * navegador (nunca é enviada no payload) e tem o trecho sanitizado na UI.
+ */
+export type ImportSkippedLine = {
+  reason: SkippedLineReason;
+  /** Trecho local da linha; a UI aplica sanitização antes de exibir. */
+  excerpt: string;
+  dateHint?: string | null;
+};
+
+export function isSuspiciousSkippedLineReason(reason: SkippedLineReason): boolean {
+  return reason !== "POSSIVEL_NOISE";
+}
+
 export type RawRow = {
   date: string;
   description: string;
@@ -30,6 +65,20 @@ export type RawRow = {
   paymentMethod?: PaymentMethod;
   /** Linha marcada para revisão manual ("A revisar") no wizard (ex.: transferência própria). */
   needsReview?: boolean;
+  /** Origem do alerta de revisão (valor fragmentado vs. transferência própria). */
+  reviewKind?: RawReviewKind;
+  /** Formato monetário detectado na origem (apenas em memória local). */
+  amountFormat?: RawAmountFormat;
+  hadDecimalSeparator?: boolean;
+  /** Token monetário bruto detectado na linha (não sai do navegador). */
+  amountRaw?: string;
+  /** Valor potencialmente fragmentado/ambíguo: exige revisão antes do envio. */
+  amountSuspect?: boolean;
+  /** Motivos objetivos de suspeita de fragmentação (sem PII). */
+  parseWarnings?: string[];
+  /** Overrides manuais já aplicados na pré-visualização (vindos do wizard). */
+  manualAmountOverride?: boolean;
+  manualTypeOverride?: boolean;
 };
 
 export type ParsedFile = {
@@ -55,6 +104,8 @@ export type ParsedFile = {
   statementTable?: string[][];
   /** Matrizes brutas (CSV/TSV/Excel/ODS) mantidas em memória para mapeamento manual. */
   rawTables?: Array<{ name?: string; matrix: string[][] }>;
+  /** Linhas datadas ignoradas/não reconhecidas (somente memória local). */
+  skippedLines?: ImportSkippedLine[];
 };
 
 export type BankStatementMetadata = {
@@ -169,8 +220,15 @@ export type PayslipMetadata = {
 
 export type CreditCardMetadata = {
   invoiceTotal: number;
+  /**
+   * Total da fatura efetivamente declarado no documento (null/ausente quando
+   * o parser não encontrou o total; distinto de `invoiceTotal`, que pode ser
+   * apenas a soma das compras extraídas).
+   */
+  declaredInvoiceTotal?: number | null;
   /** Soma das compras efetivadas no ciclo. */
   totalPurchasesAmount?: number;
+  /** Encargos declarados explicitamente no documento (0 quando não há). */
   chargesAmount?: number;
   installmentTotal: number;
   futureCommitted: number;

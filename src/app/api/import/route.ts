@@ -18,6 +18,7 @@ import {
 import { inferPaymentMethod } from "@/lib/finance/payment-method";
 import { resolveScopeFields } from "@/lib/finance/scope";
 import { detectReconciliation } from "@/lib/import/reconcile";
+import { computeCreditCardReconciliation } from "@/lib/import/credit-card-reconciliation";
 import { sanitizeDescription } from "@/lib/sanitizer";
 import { AccountPepperUnavailableError } from "@/lib/accounts/privacy";
 import {
@@ -193,6 +194,8 @@ export async function POST(request: Request) {
       description: row.description,
       amount: row.amount,
       type: row.type,
+      manualAmountOverride: row.manualAmountOverride === true,
+      manualTypeOverride: row.manualTypeOverride === true,
       installmentCurrent: row.installmentCurrent ?? null,
       installmentTotal: row.installmentTotal ?? null,
       paymentMethod: row.paymentMethod ?? null,
@@ -677,13 +680,20 @@ export async function POST(request: Request) {
     }
 
     // Reconciliação cruzada: pagamento de fatura/parcela já cadastrada vira
-    // TRANSFER para não duplicar despesa no fluxo de caixa.
-    const reconciliation = row.reconciliationKind
-      ? { kind: row.reconciliationKind, label: "Lançamento conciliado com dívida cadastrada" }
-      : detectReconciliation({ description: sanitized.text, amount: row.amount }, debts);
+    // TRANSFER para não duplicar despesa no fluxo de caixa. Quando o usuário
+    // alterou o tipo manualmente na pré-visualização, nenhuma regra automática
+    // (dívida, holerite, fatura ou transferência entre contas) sobrescreve a
+    // escolha explícita.
+    const manualTypeOverride = row.manualTypeOverride === true;
+    const manualAmountOverride = row.manualAmountOverride === true;
+    const reconciliation = manualTypeOverride
+      ? null
+      : row.reconciliationKind
+        ? { kind: row.reconciliationKind, label: "Lançamento conciliado com dívida cadastrada" }
+        : detectReconciliation({ description: sanitized.text, amount: row.amount }, debts);
 
     let type: TransactionType = row.type ?? "EXPENSE";
-    if (reconciliation) {
+    if (!manualTypeOverride && reconciliation) {
       type = "TRANSFER";
     }
 
@@ -791,6 +801,8 @@ export async function POST(request: Request) {
         paymentMethod: inferredPaymentMethod,
         cleanFingerprint,
         overwriteManualFields: resolution?.overwriteManualFields === true,
+        manualAmountOverride,
+        manualTypeOverride,
         curation: {
           categoryId: category?.id ?? null,
           merchant: merchantKey || null,
@@ -862,6 +874,8 @@ export async function POST(request: Request) {
         accountId: targetAccountId,
         city: detectCity(sanitized.text),
         notes: reconciliation ? reconciliation.label : null,
+        manualAmountOverride,
+        manualTypeOverride,
       });
       if (reconciliation) reconciled += 1;
       createdCount += 1;
@@ -1065,7 +1079,23 @@ export async function POST(request: Request) {
   }
 
   // Auditoria import.confirmed: apenas contadores numéricos e flags booleanas
-  // (nunca descrições before/after, valores individuais ou nome de arquivo).
+  // (nunca descrições before/after, valores individuais, linhas ignoradas ou
+  // nome de arquivo). A divergência de fechamento é recalculada no servidor.
+  const manualAmountOverrideCount = rowsToProcess.filter(
+    (row) => row.manualAmountOverride === true,
+  ).length;
+  const manualTypeOverrideCount = rowsToProcess.filter(
+    (row) => row.manualTypeOverride === true,
+  ).length;
+  const reconciliationMismatchIgnored =
+    documentType === "CREDIT_CARD" &&
+    computeCreditCardReconciliation({
+      rows: rowsToProcess.map((row) => ({
+        amount: row.amount,
+        type: row.type ?? "EXPENSE",
+      })),
+      metadata: safeMetadata ?? null,
+    }).mismatchBeyondTolerance;
   await addAuditLog({
     userId: auth.user.id,
     action: "import.confirmed",
@@ -1077,6 +1107,17 @@ export async function POST(request: Request) {
       keptCount,
       createdCount,
       replacedMetadata: metadataReplaced,
+      // Contadores anônimos de revisão manual só aparecem quando relevantes,
+      // preservando o contrato histórico de `import.confirmed` em lotes normais.
+      ...(manualAmountOverrideCount > 0 ||
+      manualTypeOverrideCount > 0 ||
+      reconciliationMismatchIgnored
+        ? {
+            manualAmountOverrideCount,
+            manualTypeOverrideCount,
+            reconciliationMismatchIgnored,
+          }
+        : {}),
     },
   });
 

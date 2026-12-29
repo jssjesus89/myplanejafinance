@@ -19,12 +19,18 @@
     "db:seed": "tsx prisma/seed.ts",
     "docs:generate": "tsx scripts/generate-docs.ts",
     "docs:pdf": "node scripts/generate-pdf.mjs",
+    "docs:tools-pdf": "node scripts/generate-tools-pdf.mjs",
     "postinstall": "prisma generate",
     "ocr:vendor": "node scripts/vendor-ocr.mjs",
     "pwa:icons": "node scripts/generate-pwa-icons.mjs",
     "auth:unlock": "tsx scripts/unlock-login.ts",
     "import:clean-metadata": "tsx scripts/sanitize-import-metadata.ts",
-    "tx:dedupe": "tsx scripts/dedupe-transactions.ts"
+    "tx:dedupe": "tsx scripts/dedupe-transactions.ts",
+    "log:implementation": "node scripts/operations-log.mjs implementation",
+    "log:deploy": "node scripts/operations-log.mjs deploy",
+    "log:config": "node scripts/operations-log.mjs config",
+    "log:render": "node scripts/operations-log.mjs render",
+    "log:check": "node scripts/operations-log.mjs check"
   },
   "prisma": {
     "seed": "tsx prisma/seed.ts"

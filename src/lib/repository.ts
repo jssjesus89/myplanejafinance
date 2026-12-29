@@ -2025,11 +2025,17 @@ export type TransactionInput = {
   notes?: string | null;
   /** Parâmetro explícito para marcar/desmarcar valor ajustado manualmente. */
   manualAmountOverride?: boolean;
+  /** Tipo escolhido manualmente na revisão (não é revertido por conciliação). */
+  manualTypeOverride?: boolean;
 };
 
 export async function createTransaction(userId: string, input: TransactionInput): Promise<Transaction> {
   const occurredAt = input.occurredAt ? civilDateToNoonUtc(input.occurredAt) : new Date();
   const type = (input.type ?? "EXPENSE") as TransactionType;
+  const source = input.source ?? "MANUAL";
+  const isManualSource = source === "MANUAL";
+  const manualAmountOverride = !isManualSource && input.manualAmountOverride === true;
+  const manualTypeOverride = !isManualSource && input.manualTypeOverride === true;
   const resolved = resolveScopeFields({
     type,
     scope: input.scope ?? null,
@@ -2060,7 +2066,7 @@ export async function createTransaction(userId: string, input: TransactionInput)
       scope: resolved.scope,
       installmentCurrent: input.installmentCurrent ?? null,
       installmentTotal: input.installmentTotal ?? null,
-      source: input.source ?? "MANUAL",
+      source,
       paymentMethod: normalizePaymentMethod(input.paymentMethod),
       statementId: input.statementId ?? null,
       payslipId: input.payslipId ?? null,
@@ -2069,8 +2075,8 @@ export async function createTransaction(userId: string, input: TransactionInput)
       city: input.city ?? null,
       notes: input.notes ?? null,
       cleanFingerprint,
-      manualTypeOverride: false,
-      manualAmountOverride: false,
+      manualTypeOverride,
+      manualAmountOverride,
       updatedAt: nowIso,
       createdAt: nowIso,
     };
@@ -2091,7 +2097,7 @@ export async function createTransaction(userId: string, input: TransactionInput)
       reimbursementStatus: resolved.reimbursementStatus as any,
       installmentCurrent: input.installmentCurrent ?? null,
       installmentTotal: input.installmentTotal ?? null,
-      source: (input.source ?? "MANUAL") as any,
+      source: source as any,
       paymentMethod: (normalizePaymentMethod(input.paymentMethod) ?? null) as any,
       statementId: input.statementId ?? null,
       payslipId: input.payslipId ?? null,
@@ -2099,6 +2105,8 @@ export async function createTransaction(userId: string, input: TransactionInput)
       transferGroupId: input.transferGroupId ?? null,
       city: input.city ?? null,
       cleanFingerprint,
+      manualTypeOverride,
+      manualAmountOverride,
       notesEncrypted: input.notes ? encryptSensitive(input.notes) : null,
     },
     include: { category: true },
@@ -6089,6 +6097,8 @@ export type ImportDiffPreviewInput = {
     description: string;
     amount: number;
     type?: TransactionType;
+    manualAmountOverride?: boolean;
+    manualTypeOverride?: boolean;
     installmentCurrent?: number | null;
     installmentTotal?: number | null;
     paymentMethod?: PaymentMethod | null;
@@ -7084,6 +7094,9 @@ export type ReplaceImportedTransactionInput = {
   installmentTotal: number | null;
   paymentMethod: PaymentMethod | null;
   cleanFingerprint: string;
+  /** Marcações manuais do preview de importação (v1.12/v1.8). */
+  manualAmountOverride?: boolean;
+  manualTypeOverride?: boolean;
   overwriteManualFields?: boolean;
   curation?: {
     categoryId?: string | null;
@@ -7139,6 +7152,7 @@ export async function replaceImportedTransaction(
     const previousAmount = roundDiffMoney(tx.amount);
     const amountChanged = roundDiffMoney(previousAmount) !== newAmount;
     const previousManualAmountOverride = tx.manualAmountOverride === true;
+    const previousManualTypeOverride = tx.manualTypeOverride === true;
     const pocketBalanceBefore = roundDiffMoney(state.refundPockets.get(userId) ?? 0);
     if (receivedProfessional && amountChanged && !input.confirmReversePocket) {
       const delta = roundDiffMoney(newAmount - previousAmount);
@@ -7166,12 +7180,24 @@ export async function replaceImportedTransaction(
     tx.cleanFingerprint = input.cleanFingerprint;
     // Substituição pelo documento: se o valor mudou, volta a ser valor
     // importado; se o valor não mudou, preserva o indicador manual existente
-    // (lançamento de origem manual nunca carrega o indicador).
+    // (lançamento de origem manual nunca carrega o indicador). Um override
+    // manual explícito vindo do preview de importação é sempre preservado.
     tx.manualAmountOverride =
-      amountChanged || (tx.source ?? "MANUAL") === "MANUAL" ? false : previousManualAmountOverride;
+      (tx.source ?? "MANUAL") === "MANUAL"
+        ? false
+        : input.manualAmountOverride === true
+          ? true
+          : amountChanged
+            ? false
+            : previousManualAmountOverride;
+    tx.manualTypeOverride = previousManualTypeOverride || input.manualTypeOverride === true;
     // Override manual do tipo protege também a curadoria (categoria/escopo):
     // a substituição assistida nunca reverte um lançamento ajustado à mão.
-    if (input.overwriteManualFields && input.curation && !tx.manualTypeOverride) {
+    if (
+      (input.overwriteManualFields || input.manualTypeOverride === true) &&
+      input.curation &&
+      !previousManualTypeOverride
+    ) {
       if (input.curation.categoryId !== undefined) {
         tx.categoryId = input.curation.categoryId;
         tx.category = state.categories.find((category) => category.id === input.curation!.categoryId) ?? null;
@@ -7253,14 +7279,23 @@ export async function replaceImportedTransaction(
       paymentMethod: normalizedMethod as any,
       cleanFingerprint: input.cleanFingerprint,
       manualAmountOverride:
-        amountChanged || (existing.source ?? "MANUAL") === "MANUAL"
+        (existing.source ?? "MANUAL") === "MANUAL"
           ? false
-          : Boolean(existing.manualAmountOverride),
+          : input.manualAmountOverride === true
+            ? true
+            : amountChanged
+              ? false
+              : Boolean(existing.manualAmountOverride),
+      manualTypeOverride: Boolean(existing.manualTypeOverride) || input.manualTypeOverride === true,
       updatedAt: new Date(nextUpdatedAt(currentUpdatedAt)),
     };
     // Override manual do tipo protege também a curadoria (categoria/escopo):
     // a substituição assistida nunca reverte um lançamento ajustado à mão.
-    if (input.overwriteManualFields && input.curation && !existing.manualTypeOverride) {
+    if (
+      (input.overwriteManualFields || input.manualTypeOverride === true) &&
+      input.curation &&
+      !existing.manualTypeOverride
+    ) {
       if (input.curation.categoryId !== undefined) data.categoryId = input.curation.categoryId;
       if (input.curation.merchant !== undefined) data.merchant = input.curation.merchant;
       if (!receivedProfessional && input.curation.scope) {

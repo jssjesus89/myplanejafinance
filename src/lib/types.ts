@@ -455,6 +455,31 @@ export type SanitizedRow = {
   rawPreview?: string;
   /** Sinalizado para revisão manual no wizard (ex.: transferência própria). */
   needsReview?: boolean;
+  /** Origem do alerta de revisão (valor suspeito x transferência própria). */
+  reviewKind?: "AMOUNT" | "SELF_TRANSFER" | "OTHER";
+  /** Valor originalmente lido pelo parser (em reais), mantido só no cliente. */
+  originalAmount?: number;
+  /** Tipo originalmente sugerido pelo parser. */
+  originalType?: TransactionType;
+  /** Verdadeiro sempre que o valor atual difere do `originalAmount`. */
+  manualAmountOverride?: boolean;
+  /** Verdadeiro quando o tipo foi alterado manualmente na pré-visualização. */
+  manualTypeOverride?: boolean;
+  /** Valor potencialmente fragmentado/ambíguo: bloqueia envio até revisão. */
+  amountSuspect?: boolean;
+  /** Mensagens objetivas do detector de anomalia (sem PII). */
+  parseWarnings?: string[];
+  /** Snapshot do alerta original para a ação "Restaurar original". */
+  originalAmountSuspect?: boolean;
+  originalParseWarnings?: string[];
+  /** Categoria original para restauração ao voltar ao tipo original. */
+  originalCategorySlug?: string;
+  originalCategoryName?: string;
+  /** Categoria foi ajustada automaticamente por incompatibilidade de tipo. */
+  categoryAutoAdjusted?: boolean;
+  autoAdjustedCategorySlug?: string;
+  /** Usuário já confirmou/revisou o valor na edição inline. */
+  amountReviewed?: boolean;
 };
 
 export type DebtClassificationLevel = 1 | 2 | 3 | 4;

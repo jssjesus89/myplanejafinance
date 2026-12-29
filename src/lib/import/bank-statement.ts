@@ -1,4 +1,6 @@
 import {
+  MONEY_PARSE_WARNING_INTEGER,
+  auditRowAnomalies,
   extractLabeledMoney,
   normalizeImportText,
   parseAmount,
@@ -116,10 +118,37 @@ export function buildBankStatementOutput(
   context: ParserContext,
   options: BankStatementOutputOptions = {},
 ): ParserOutput {
-  const rows = context.rows.map((row) => ({
-    ...row,
-    direction: row.direction ?? directionFor(row),
-  }));
+  const rows = context.rows.map((row) => {
+    const anomaly = auditRowAnomalies({
+      description: row.description,
+      amountFormat: row.amountFormat,
+      hadDecimalSeparator: row.hadDecimalSeparator,
+    });
+    const parseWarnings = Array.from(
+      new Set([...(row.parseWarnings ?? []), ...anomaly.warnings]),
+    );
+    const missingCents =
+      row.amountFormat === "integer" ||
+      row.amountFormat === "grouped-integer" ||
+      row.hadDecimalSeparator === false;
+    const amountSuspect = Boolean(
+      row.amountSuspect || anomaly.amountSuspect || missingCents || parseWarnings.length > 0,
+    );
+    return {
+      ...row,
+      direction: row.direction ?? directionFor(row),
+      ...(amountSuspect
+        ? {
+            amountSuspect: true,
+            needsReview: true,
+            reviewKind: "AMOUNT" as const,
+            parseWarnings: parseWarnings.length
+              ? parseWarnings
+              : [MONEY_PARSE_WARNING_INTEGER],
+          }
+        : {}),
+    };
+  });
   const text = context.text;
   const warnings: string[] = [];
 

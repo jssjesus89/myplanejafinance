@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "project": "Consultor Financeiro (myplanejafinance)",
   "createdAt": "2026-12-28T22:33:53.469Z",
-  "updatedAt": "2026-12-30T17:18:45.110Z",
+  "updatedAt": "2026-12-30T23:40:57.504Z",
   "implementations": [
     {
       "id": "impl-20261230-141844",
@@ -1117,6 +1117,25 @@
     }
   ],
   "deployments": [
+    {
+      "id": "dep-20261230-204050",
+      "recordedAt": "2026-12-30T23:40:50.353Z",
+      "recordedAtLocal": "30/12/2026 20:40:50",
+      "environment": "production",
+      "status": "success",
+      "provider": "Vercel",
+      "url": "https://myplanejafinance.vercel.app",
+      "version": "1.13",
+      "commit": {
+        "hash": "ceb8e36c74baf682f59076e8ecc2c5b1f5599161",
+        "short": "ceb8e36"
+      },
+      "implementationId": null,
+      "note": "Deploy automático Vercel via push em main (commit ceb8e36). Migrations aplicadas em duas fases: expand (faturas + LoginFailureLock hash) antes do deploy e contract após o deploy; prisma migrate status 21/21 aplicadas. Produção validada: /api/health 200, /privacidade e /login com novo build (24h/LoginFailureLock), /api/account 401 sem sessão.",
+      "branch": "main",
+      "workingTreeDirty": false,
+      "source": "manual"
+    },
     {
       "id": "dep-20261228-223300",
       "recordedAt": "2026-12-29T01:33:00.096Z",

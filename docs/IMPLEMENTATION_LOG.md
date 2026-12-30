@@ -1,6 +1,6 @@
 # Registro de Implementações, Implantações e Configurações — Consultor Financeiro
 
-> **Projeto:** Consultor Financeiro (myplanejafinance) · **Atualizado em:** 30/12/2026 14:18:45 · **Última versão registrada:** 1.13
+> **Projeto:** Consultor Financeiro (myplanejafinance) · **Atualizado em:** 30/12/2026 20:40:57 · **Última versão registrada:** 1.13
 >
 > Arquivo gerado automaticamente por `scripts/operations-log.mjs` a partir de `docs/operations-log.json`. Não edite manualmente: use os comandos `npm run log:*` e versione os dois arquivos juntos.
 
@@ -19,10 +19,10 @@ npm run log:check    # valida integridade e ausência de segredos
 ## Resumo
 
 - **Implementações registradas:** 13
-- **Implantações registradas:** 3
+- **Implantações registradas:** 4
 - **Snapshots de configuração:** 3
 - **Última implementação:** Importação de faturas de cartão 100% local, encargos reais e resumo informativo (30/12/2026 14:18:44)
-- **Última implantação:** Produção · Concluída · 28/12/2026 22:33:00
+- **Última implantação:** Produção · Concluída · 30/12/2026 20:40:50
 
 ## Última configuração registrada
 
@@ -442,6 +442,7 @@ Motor puro em centavos/data UTC, DuplicateDismissal (migração 20261225000000),
 
 | Data | Ambiente | Status | Versão | Commit | URL | Implementação | Observação |
 | --- | --- | --- | --- | --- | --- | --- | --- |
+| 30/12/2026 20:40:50 | Produção | Concluída | 1.13 | `ceb8e36` | https://myplanejafinance.vercel.app | — | Deploy automático Vercel via push em main (commit ceb8e36). Migrations aplicadas em duas fases: expand (faturas + LoginFailureLock hash) antes do deploy e contract após o deploy; prisma migrate status 21/21 aplicadas. Produção validada: /api/health 200, /privacidade e /login com novo build (24h/LoginFailureLock), /api/account 401 sem sessão. |
 | 28/12/2026 22:33:00 | Produção | Concluída | 1.13 | `eb57982` | https://myplanejafinance.vercel.app | `impl-20261228-222513` | Deploy automático Vercel via push em main; produção validada (health 200 e nova build). CI 52425038593 verde: typecheck, lint, unit-tests (539), build, security-audit (0 vulnerabilidades) e e2e (88/88 em 3,9 min). |
 | 28/12/2026 21:16:07 | Produção | Concluída | 1.13 | `00ab5ef` | https://myplanejafinance.vercel.app | `impl-20261228-195641` | Deploy automático Vercel via push em main; produção validada (health 200 e nova build). CI: typecheck, lint, unit-tests e build OK; e2e (2 testes pré-existentes em insights-studio) e security-audit (resend/domutils) falharam como no commit base 696ec71. |
 | 28/12/2026 19:56:43 | Produção | Pronta/Ready | 1.13 | `696ec71` | https://myplanejafinance.vercel.app | — | Linha de base v1.13 publicada em produção; confirmar no painel Vercel. |

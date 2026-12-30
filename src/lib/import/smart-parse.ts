@@ -1,3 +1,4 @@
+import { logFailure } from "@/lib/logger";
 import { z } from "zod";
 import { detectDocumentType } from "@/lib/import/adapters";
 import { auditRowAnomalies, parseDate, parsePdfText } from "@/lib/import/parse";
@@ -222,9 +223,9 @@ async function runGemini(input: SmartParseInput, sanitizedText: string): Promise
 }
 
 /**
- * Classificação multi-instituição: usa Gemini 2.5 Flash quando
- * `GEMINI_API_KEY` está configurada; caso contrário (ou em qualquer falha),
- * cai automaticamente no classificador heurístico universal.
+ * Classificação multi-instituição: usa Gemini 2.5 Flash somente com opt-in
+ * explícito (`SMART_PARSE_AI_ENABLED=true` E `GEMINI_API_KEY`); caso contrário
+ * (ou em qualquer falha), cai automaticamente no classificador heurístico local.
  */
 export async function smartParse(input: SmartParseInput): Promise<SmartParseResult> {
   const sanitizedText = input.text
@@ -239,17 +240,14 @@ export async function smartParse(input: SmartParseInput): Promise<SmartParseResu
   });
   const safeInput: SmartParseInput = safeRows ? { ...input, rows: safeRows } : input;
 
-  if (!env.geminiApiKey) {
+  if (!env.smartParseAiEnabled || !env.geminiApiKey) {
     return heuristicSmartParse(safeInput);
   }
 
   try {
     return await runGemini(safeInput, sanitizedText);
   } catch (error) {
-    console.warn(
-      "[smart-parse] IA indisponível, usando heurística:",
-      error instanceof Error ? error.message : error,
-    );
+    logFailure("warn", "smart_parse.ai_unavailable", error);
     return {
       ...heuristicSmartParse(safeInput),
       warnings: ["Classificação por IA indisponível; resultado heurístico aplicado."],

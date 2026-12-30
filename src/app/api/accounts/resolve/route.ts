@@ -1,3 +1,4 @@
+import { logFailure } from "@/lib/logger";
 import { z } from "zod";
 import { apiError, guardRequest, json, readJson, requireApiUser } from "@/lib/api";
 import { AccountPepperUnavailableError } from "@/lib/accounts/privacy";
@@ -40,7 +41,7 @@ export async function POST(request: Request) {
     return json({ ok: true, accountId: match?.accountId ?? null });
   } catch (error) {
     if (error instanceof AccountPepperUnavailableError) {
-      console.error("[accounts.resolve] account pepper unavailable");
+      logFailure("error", "accounts.resolve_pepper_unavailable", new Error("unavailable"));
       return apiError(
         "Serviço de importação temporariamente indisponível. Tente novamente em instantes.",
         503,

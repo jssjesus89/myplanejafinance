@@ -33,9 +33,30 @@ export type DocumentLayout = {
   entries: LayoutEntry[];
 };
 
+export type LayoutColumnMode = "auto" | "single" | "anchor";
+export type LayoutOptions = {
+  pageWidth?: number;
+  tolerance?: number;
+  columnMode?: LayoutColumnMode;
+};
+
 type Row = { y: number; items: PdfTextItem[] };
 
 const DEFAULT_TOLERANCE = 3;
+
+/**
+ * Texto compacto para comparação de rótulos/seções: sem acentos, minúsculo e
+ * sem espaços/pontuação. Necessário porque alguns emissores (Itaú) entregam
+ * palavras fragmentadas por kerning (`Li mite to tal de cr édit o`,
+ * `En car go s co b rad o s nest a fa tu r a`).
+ */
+export function compactMatchText(value: string): string {
+  return String(value ?? "")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]/g, "");
+}
 
 // ---------------------------------------------------------------------------
 // Reparo de mojibake CP437/CP850 → UTF-8
@@ -129,16 +150,29 @@ export function repairMojibake(input: string): string {
  * Não toca em valores monetários BRL (`1.234,56`) nem em datas ISO.
  */
 export function normalizeDateSpacing(value: string): string {
+  const validDayMonth = (day: string, month: string): boolean => {
+    const d = Number(day);
+    const m = Number(month);
+    return Number.isFinite(d) && Number.isFinite(m) && d >= 1 && d <= 31 && m >= 1 && m <= 12;
+  };
   return String(value ?? "")
     .replace(
-      /(?<![\d.,])(\d{1,2})\s*\/\s*(\d{1,2})(?:\s*\/\s*(\d{2,4}))?(?!\d)/g,
+      /(?<![\d.,/])(\d{1,2})\s*\/\s*(\d{1,2})(?:\s*\/\s*(\d{2,4}))?(?!\d)/g,
       (_match, day: string, month: string, year?: string) =>
-        year ? `${day}/${month}/${year}` : `${day}/${month}`,
+        validDayMonth(day, month)
+          ? year
+            ? `${day}/${month}/${year}`
+            : `${day}/${month}`
+          : _match,
     )
     .replace(
-      /(?<![\d.,])(\d{1,2})\s*([.-])\s*(\d{1,2})(?:\s*\2\s*(\d{2,4}))?(?!\d)/g,
+      /(?<![\d.,/])(\d{1,2})\s*([.-])\s*(\d{1,2})(?:\s*\2\s*(\d{2,4}))?(?!\d)/g,
       (_match, day: string, separator: string, month: string, year?: string) =>
-        year ? `${day}${separator}${month}${separator}${year}` : `${day}${separator}${month}`,
+        validDayMonth(day, month)
+          ? year
+            ? `${day}${separator}${month}${separator}${year}`
+            : `${day}${separator}${month}`
+          : _match,
     );
 }
 
@@ -252,6 +286,57 @@ function detectDateColumnSplit(items: PdfTextItem[], tolerance = 30): number | n
   return split;
 }
 
+const COMPACT_MONEY_ITEM_RE =
+  /^(-?)(R\$)?(\d{1,3}(?:\.\d{3})*|\d+),(\d{2})(-?)([CD]?)$/i;
+const COMPACT_RATE_ITEM_RE = /^\d{1,3}(?:\.\d{3})?(?:,\d+)?%$/;
+const COMPACT_DATE_ITEM_RE = /^\d{1,2}\/\d{1,2}(?:\/\d{2,4})?$/;
+
+function repairSpacedDatesInText(value: string): string {
+  return value.replace(
+    /(?<![\d/])(\d(?:[ \t]?\d)?)\s*\/\s*(\d(?:[ \t]?\d)?)(?:\s*\/\s*(\d(?:[ \t]?\d){1,3}))?(?![\d/])/g,
+    (match, dayRaw: string, monthRaw: string, yearRaw?: string) => {
+      const day = dayRaw.replace(/\s+/g, "");
+      const month = monthRaw.replace(/\s+/g, "");
+      const year = yearRaw?.replace(/\s+/g, "");
+      if (!day || day.length > 2 || !month || month.length > 2) return match;
+      if (year && year.length !== 2 && year.length !== 4) return match;
+      const d = Number(day);
+      const m = Number(month);
+      if (!Number.isFinite(d) || d < 1 || d > 31 || m < 1 || m > 12) return match;
+      if (year && year.length === 4 && Number(year) < 1900) return match;
+      return `${day}/${month}${year ? `/${year}` : ""}`;
+    },
+  );
+}
+
+/**
+ * Repara os espaços espúrios inseridos por alguns geradores de PDF (Itaú) em
+ * itens de texto: `129, 95` → `129,95`, `17 2,30` → `172,30`,
+ * `3.8 94,54` → `3.894,54`, `R$ 4.05 9,14` → `R$ 4.059,14`,
+ * `15,10 %` → `15,10%` e `03/0 7/2 026` → `03/07/2026`.
+ *
+ * Só atua quando o item inteiro é um token numérico/data (ou contém datas),
+ * preservando descrições e demais palavras como estão.
+ */
+export function repairPdfItemText(value: string): string {
+  const raw = String(value ?? "");
+  const trimmed = raw.trim();
+  if (!trimmed) return raw;
+  const compact = trimmed.replace(/\s+/g, "");
+  const money = compact.match(COMPACT_MONEY_ITEM_RE);
+  if (money) {
+    const [, sign, currency, integerPart, cents, tailMinus, suffix] = money;
+    if (sign && tailMinus) return trimmed;
+    const body = `${integerPart},${cents}`;
+    return currency
+      ? `${sign}${currency} ${body}${suffix}${tailMinus}`
+      : `${sign}${body}${suffix}${tailMinus}`;
+  }
+  if (COMPACT_RATE_ITEM_RE.test(compact)) return compact;
+  if (COMPACT_DATE_ITEM_RE.test(compact)) return compact;
+  return repairSpacedDatesInText(trimmed);
+}
+
 export function groupItemsIntoRows(
   items: PdfTextItem[],
   tolerance = DEFAULT_TOLERANCE,
@@ -314,13 +399,15 @@ function joinRow(items: PdfTextItem[]) {
     // distintos/colunas encostadas: nunca concatenar nesse caso.
     const overlapLimit = Math.max(1, height * 0.15);
     const explicitWhitespace = /\s$/.test(previous.str) || /^\s/.test(current.str);
-    const glue =
-      !explicitWhitespace &&
-      gap <= kerningLimit &&
-      gap >= -overlapLimit;
-
     const left = output.replace(/[ \t\u00a0]+$/g, "");
     const right = current.str.replace(/^[ \t\u00a0]+/g, "");
+    const startsSignedToken = /^[-+]\s*/.test(right);
+    const previousEndsDigit = /\d$/.test(left);
+    const glue =
+      !explicitWhitespace &&
+      !(startsSignedToken && previousEndsDigit) &&
+      gap <= kerningLimit &&
+      gap >= -overlapLimit;
     output = glue ? `${left}${right}` : `${left} ${right}`;
     previous = current;
   }
@@ -425,7 +512,7 @@ export function detectColumnSplit(
     if (
       leftDateCount >= 6 &&
       rightDateCount <= 2 &&
-      rightWordCount >= 20 &&
+      rightWordCount >= 6 &&
       leftMoneyCount >= 10 &&
       rightWords >= 0.3
     ) {
@@ -606,19 +693,80 @@ export function reconstructStatementTable(
   return table.length ? table : null;
 }
 
+function detectAnchorColumnSplit(items: PdfTextItem[]): number | null {
+  const dateItems = items.filter(
+    (item) =>
+      DATE_START.test(normalizeDateSpacing(item.str)) ||
+      startsWithFragmentedDate(item, items),
+  );
+  if (dateItems.length < 2) return null;
+  const clusters: Array<{ x: number; total: number; count: number; minX: number }> = [];
+  for (const item of [...dateItems].sort((a, b) => a.x - b.x)) {
+    const last = clusters[clusters.length - 1];
+    if (last && Math.abs(item.x - last.x) <= 30) {
+      last.total += item.x;
+      last.count += 1;
+      last.x = last.total / last.count;
+      last.minX = Math.min(last.minX, item.x);
+    } else {
+      clusters.push({ x: item.x, total: item.x, count: 1, minX: item.x });
+    }
+  }
+  if (clusters.length < 2) return null;
+  const left = clusters[0]!;
+  const right = clusters[clusters.length - 1]!;
+  if (right.x - left.x < 80) return null;
+  const split = right.minX - 2;
+  const leftCount = items.filter((item) => item.x < split).length;
+  const rightCount = items.filter((item) => item.x >= split).length;
+  if (leftCount < 2 || rightCount < 2) return null;
+  return split;
+}
+
+function detectAlternativeColumnSplit(
+  items: PdfTextItem[],
+  pageWidth: number,
+): number | null {
+  if (items.length < 8 || pageWidth <= 0) return null;
+  const xs = Array.from(new Set(items.map((item) => item.x))).sort((a, b) => a - b);
+  let best: { gap: number; split: number } | null = null;
+  for (let index = 1; index < xs.length; index += 1) {
+    const previous = xs[index - 1]!;
+    const next = xs[index]!;
+    const gap = next - previous;
+    if (gap < 18) continue;
+    const split = (previous + next) / 2;
+    if (split < pageWidth * 0.28 || split > pageWidth * 0.78) continue;
+    const leftCount = items.filter((item) => item.x < split).length;
+    const rightCount = items.filter((item) => item.x >= split).length;
+    if (leftCount < 4 || rightCount < 4) continue;
+    if (!best || gap > best.gap) best = { gap, split };
+  }
+  return best?.split ?? null;
+}
+
 export function reconstructLayout(
   items: PdfTextItem[],
-  options?: { pageWidth?: number; tolerance?: number },
+  options?: LayoutOptions,
 ): DocumentLayout {
-  const clean = items.filter((item) => item.str && item.str.trim());
+  const clean = items
+    .map((item) => ({ ...item, str: repairPdfItemText(item.str) }))
+    .filter((item) => item.str && item.str.trim());
   if (!clean.length) return { columns: 1, lines: [], entries: [] };
 
   const tolerance = options?.tolerance ?? DEFAULT_TOLERANCE;
   const pageWidth =
     options?.pageWidth ??
     Math.max(...clean.map((item) => item.x + (item.width ?? 0)), 1);
+  const columnMode = options?.columnMode ?? "auto";
 
-  const split = detectColumnSplit(clean, pageWidth, tolerance);
+  const split =
+    columnMode === "single"
+      ? null
+      : columnMode === "anchor"
+        ? (detectAnchorColumnSplit(clean) ??
+          detectAlternativeColumnSplit(clean, pageWidth))
+        : detectColumnSplit(clean, pageWidth, tolerance);
 
   if (split === null) {
     const rows = groupItemsIntoRows(clean, tolerance);
@@ -879,6 +1027,10 @@ const NOISE_PHRASES = [
   "encargos (financiamento",
 ];
 
+const NOISE_COMPACT_PHRASES = NOISE_PHRASES.filter((phrase) => phrase.includes(" ")).map(
+  (phrase) => phrase.replace(/\s+/g, ""),
+);
+
 /** Blocos legais, institucionais e simulações não viram lançamentos. */
 export function isNoiseLine(line: string): boolean {
   const normalized = line
@@ -886,14 +1038,64 @@ export function isNoiseLine(line: string): boolean {
     .replace(/[\u0300-\u036f]/g, "")
     .toLowerCase();
   if (!normalized.trim()) return true;
-  return NOISE_PHRASES.some((phrase) => normalized.includes(phrase));
+  if (NOISE_PHRASES.some((phrase) => normalized.includes(phrase))) return true;
+  const compact = normalized.replace(/[^a-z0-9]/g, "");
+  return NOISE_COMPACT_PHRASES.some((phrase) => compact.includes(phrase));
 }
 
 const FUTURE_HEADING =
   /^(?:lan[cç]amentos?\s+futuros?|sa[ií]das?\s+agendadas?|agendamentos?|pr[oó]ximas?\s+faturas?|parcelas?\s+futuras?|compras?\s+parceladas?|demais\s+lan[cç]amentos?)/i;
 
+const FUTURE_HEADING_COMPACT = [
+  "lancamentosfuturos",
+  "saidasagendadas",
+  "agendamentos",
+  "proximasfaturas",
+  "parcelasfuturas",
+  "comprasparceladas",
+  "demaislancamentos",
+] as const;
+
 const SECTION_END =
   /^(?:total|totais|lan[cç]amentos?|compras?|pagamentos?|saldos?|limites?|resumo|encargos|movimenta[cç][oõ]es|legenda|aten[cç][aã]o|outras\s+informa[cç][oõ]es)\b/i;
+
+const SECTION_END_COMPACT = [
+  "total",
+  "totais",
+  "lancamentos",
+  "compras",
+  "pagamentos",
+  "saldos",
+  "limites",
+  "resumo",
+  "encargos",
+  "movimentacoes",
+  "legenda",
+  "atencao",
+  "outrasinformacoes",
+  "proximafatura",
+  "demaisfaturas",
+  "totalparaproximasfaturas",
+  "totalparaproximafatura",
+  "limitetotaldecredito",
+  "limitetotalutilizado",
+  "limitedisponivel",
+  "totaldeencargos",
+] as const;
+
+function isFutureHeading(line: string): boolean {
+  const trimmed = line.trim();
+  if (FUTURE_HEADING.test(trimmed)) return true;
+  const compact = compactMatchText(trimmed);
+  return FUTURE_HEADING_COMPACT.some((prefix) => compact.startsWith(prefix));
+}
+
+function isSectionEnd(line: string): boolean {
+  const trimmed = line.trim();
+  if (SECTION_END.test(trimmed)) return true;
+  const compact = compactMatchText(trimmed);
+  return SECTION_END_COMPACT.some((prefix) => compact.startsWith(prefix));
+}
 
 /**
  * Separa os lançamentos efetivados das seções de lançamentos futuros,
@@ -905,11 +1107,11 @@ export function splitFutureLines(lines: string[]): { effective: string[]; future
   let futureMode = false;
 
   for (const line of lines) {
-    if (FUTURE_HEADING.test(line.trim())) {
+    if (isFutureHeading(line)) {
       futureMode = true;
       continue;
     }
-    if (futureMode && SECTION_END.test(line.trim())) {
+    if (futureMode && isSectionEnd(line)) {
       futureMode = false;
       continue;
     }

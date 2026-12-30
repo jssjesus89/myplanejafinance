@@ -82,12 +82,8 @@ jobs:
       - run: npm ci
       - name: npm audit (high/critical fail)
         run: npm audit --audit-level=high
-      - name: Verificação de segredos acidentalmente versionados
-        run: |
-          if git grep -nEI "(postgres(ql)?://[^\"'[:space:]]+:[^\"'[:space:]]+@|sk_live_[A-Za-z0-9]+|-----BEGIN (RSA |EC )?PRIVATE KEY-----|npg_[A-Za-z0-9]{12,})" -- . ':!docs' ':!tests' ':!e2e' ':!.env.example'; then
-            echo "Possível segredo encontrado no repositório." >&2
-            exit 1
-          fi
+      - name: Varredura de segredos e PII em código, testes, fixtures e docs
+        run: node scripts/scan-sensitive-fixtures.mjs
 
   e2e:
     # Chromium/Playwright 1.56 ainda não é suportado no ubuntu26.04 (ubuntu-latest);

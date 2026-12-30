@@ -159,7 +159,7 @@ import { POST as loginRoute } from "@/app/api/auth/login/route";
 import { POST as registerRoute } from "@/app/api/auth/register/route";
 import { POST as resetPasswordRoute } from "@/app/api/auth/reset-password/route";
 import { GET as securityEventsRoute } from "@/app/api/account/security-events/route";
-import { GET as accountExportRoute } from "@/app/api/account/route";
+import { POST as accountExportRoute } from "@/app/api/account/export/route";
 import {
   DELETE as deleteMerchantRuleRoute,
   POST as merchantRuleRoute,
@@ -169,6 +169,9 @@ import { POST as smartParseRoute } from "@/app/api/import/smart-parse/route";
 import { POST as reconcileRoute } from "@/app/api/transactions/reconcile/route";
 import { POST as importRoute } from "@/app/api/import/route";
 import { hashPassword } from "@/lib/auth/password";
+import { hashLoginEmail } from "@/lib/auth/login-lock-hash";
+import { generateTotp } from "@/lib/auth/totp";
+import { encryptSensitive } from "@/lib/crypto";
 import { clearRateLimitMemory, rateLimit } from "@/lib/auth/rate-limit";
 import { verifyTurnstileToken } from "@/lib/auth/turnstile";
 import { resetDemoState, getDemoState } from "@/lib/demo-store";
@@ -711,10 +714,27 @@ describe("segurança de eventos, auditoria e exportação", () => {
     const userId = state.users[0]!.id;
     h.user = { id: userId };
 
+    const denied = await accountExportRoute(
+      jsonRequest(
+        "/api/account/export",
+        "POST",
+        { password: "SenhaErrada@123" },
+        { ip: "203.0.113.30" },
+      ),
+    );
+    expect(denied.status).toBe(401);
+    expect(state.auditLogs.some((log) => log.action === "privacy.account_export_denied")).toBe(true);
+
     const exported = await accountExportRoute(
-      jsonRequest("/api/account", "GET", undefined, { ip: "203.0.113.30" }),
+      jsonRequest(
+        "/api/account/export",
+        "POST",
+        { password: "Demo@12345" },
+        { ip: "203.0.113.30" },
+      ),
     );
     expect(exported.status).toBe(200);
+    expect(exported.headers.get("content-disposition")).toContain("attachment");
     expect(state.auditLogs.some((log) => log.action === "privacy.account_exported")).toBe(true);
 
     const create = await merchantRuleRoute(
@@ -753,6 +773,27 @@ describe("segurança de eventos, auditoria e exportação", () => {
       expect(log?.ipHash).toBeTruthy();
       expect(JSON.stringify(log?.metadata ?? {})).not.toContain("padaria audit");
     }
+  });
+
+  it("exportação LGPD aplica rate limit de 5 tentativas/15 min por usuário", async () => {
+    const state = await getDemoState();
+    h.user = { id: state.users[0]!.id };
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      const response = await accountExportRoute(
+        jsonRequest("/api/account/export", "POST", {}, { ip: "203.0.113.31" }),
+      );
+      expect(response.status).toBe(422);
+    }
+    const limited = await accountExportRoute(
+      jsonRequest(
+        "/api/account/export",
+        "POST",
+        { password: "Demo@12345" },
+        { ip: "203.0.113.31" },
+      ),
+    );
+    expect(limited.status).toBe(429);
+    expect(((await limited.json()) as { code?: string }).code).toBe("RATE_LIMITED");
   });
 });
 
@@ -991,7 +1032,7 @@ describe("regressão de bloqueio de login, falha de Redis e hard cap", () => {
     const state = await getDemoState();
     state.loginFailureLocks.push({
       id: "lfl-corrompido",
-      email,
+      emailHash: hashLoginEmail(email),
       ipHash: `ip-${ip}`,
       failedAttempts: 5,
       lockedUntil: new Date(now + 365 * 24 * 60 * 60 * 1000).toISOString(),
@@ -1035,7 +1076,7 @@ describe("regressão de bloqueio de login, falha de Redis e hard cap", () => {
       expect(logged).not.toContain(ip);
 
       const row = state.loginFailureLocks.find(
-        (item) => item.email === email && item.ipHash === `ip-${ip}`,
+        (item) => item.emailHash === hashLoginEmail(email) && item.ipHash === `ip-${ip}`,
       );
       expect(row?.lockedUntil).toBeTruthy();
       const rowMs = new Date(row!.lockedUntil!).getTime();
@@ -1108,7 +1149,7 @@ describe("2FA — não rebaixa 2FA ativo e aplica rate limit na reautenticação
     await setTwoFactor(userId, true, "segredo-cifrado-existente");
 
     const first = await twoFactorRoute(
-      jsonRequest("/api/auth/2fa", "POST", { action: "start" }),
+      jsonRequest("/api/auth/2fa", "POST", { action: "start", password: "Demo@12345" }),
     );
     expect(first.status).toBe(409);
     expect(((await first.json()) as { code?: string }).code).toBe("TWO_FACTOR_ALREADY_ENABLED");
@@ -1119,14 +1160,79 @@ describe("2FA — não rebaixa 2FA ativo e aplica rate limit na reautenticação
     // A rota permite 10 tentativas/15min por usuário; a 11ª deve ser 429.
     for (let attempt = 1; attempt < 10; attempt += 1) {
       const response = await twoFactorRoute(
-        jsonRequest("/api/auth/2fa", "POST", { action: "start" }),
+        jsonRequest("/api/auth/2fa", "POST", { action: "start", password: "Demo@12345" }),
       );
       expect(response.status).toBe(409);
     }
     const limited = await twoFactorRoute(
-      jsonRequest("/api/auth/2fa", "POST", { action: "start" }),
+      jsonRequest("/api/auth/2fa", "POST", { action: "start", password: "Demo@12345" }),
     );
     expect(limited.status).toBe(429);
     expect(((await limited.json()) as { code?: string }).code).toBe("RATE_LIMITED");
+  });
+
+  it("exige confirmação da senha atual para iniciar e habilitar 2FA", async () => {
+    const missing = await twoFactorRoute(
+      jsonRequest("/api/auth/2fa", "POST", { action: "start" }),
+    );
+    expect(missing.status).toBe(400);
+    expect(((await missing.json()) as { code?: string }).code).toBe("PASSWORD_REQUIRED");
+
+    const wrong = await twoFactorRoute(
+      jsonRequest("/api/auth/2fa", "POST", { action: "start", password: "SenhaErrada@123" }),
+    );
+    expect(wrong.status).toBe(401);
+    expect(((await wrong.json()) as { code?: string }).code).toBe("INVALID_PASSWORD");
+
+    const start = await twoFactorRoute(
+      jsonRequest("/api/auth/2fa", "POST", { action: "start", password: "Demo@12345" }),
+    );
+    expect(start.status).toBe(200);
+    const { secret } = (await start.json()) as { secret: string };
+
+    const enableWithoutPassword = await twoFactorRoute(
+      jsonRequest("/api/auth/2fa", "POST", {
+        action: "enable",
+        code: generateTotp(secret),
+      }),
+    );
+    expect(enableWithoutPassword.status).toBe(400);
+    expect(((await enableWithoutPassword.json()) as { code?: string }).code).toBe(
+      "PASSWORD_REQUIRED",
+    );
+
+    const enable = await twoFactorRoute(
+      jsonRequest("/api/auth/2fa", "POST", {
+        action: "enable",
+        code: generateTotp(secret),
+        password: "Demo@12345",
+      }),
+    );
+    expect(enable.status).toBe(200);
+    expect(((await enable.json()) as { twoFactorEnabled?: boolean }).twoFactorEnabled).toBe(true);
+  });
+
+  it("bloqueia replay do mesmo código TOTP no login", async () => {
+    const email = "totp-replay@example.com";
+    const password = "Replay@12345";
+    const secret = "JBSWY3DPEHPK3PXP";
+    const user = await createUser({
+      firstName: "Replay",
+      email,
+      passwordHash: await hashPassword(password),
+    });
+    await setTwoFactor(user.id, true, encryptSensitive(secret));
+    const totp = generateTotp(secret);
+
+    const first = await loginRoute(
+      jsonRequest("/api/auth/login", "POST", { email, password, totp }),
+    );
+    expect(first.status).toBe(200);
+
+    const replay = await loginRoute(
+      jsonRequest("/api/auth/login", "POST", { email, password, totp }),
+    );
+    expect(replay.status).toBe(401);
+    expect(((await replay.json()) as { code?: string }).code).toBe("TOTP_INVALID");
   });
 });

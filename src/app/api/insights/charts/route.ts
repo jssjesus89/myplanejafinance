@@ -1,3 +1,4 @@
+import { logFailure } from "@/lib/logger";
 import { apiError, json, rateLimitError, requireApiUser } from "@/lib/api";
 import { rateLimit } from "@/lib/auth/rate-limit";
 import { formatRetryAfterPtBr } from "@/lib/retry-after";
@@ -53,7 +54,7 @@ export async function GET(request: Request) {
     try {
       bi = await getBiDatasetForUser(auth.user.id, { mode: parsed.data.mode });
     } catch (error) {
-      console.warn("[insights/charts] bi", error instanceof Error ? error.message : "unavailable");
+      logFailure("warn", "insights.charts_bi_unavailable", error);
     }
     return json({
       ok: true,
@@ -61,7 +62,7 @@ export async function GET(request: Request) {
       bi,
     });
   } catch (error) {
-    console.error("[insights/charts]", error);
+    logFailure("error", "insights.charts_failed", error);
     return apiError(
       "Não foi possível carregar as visualizações agora.",
       500,

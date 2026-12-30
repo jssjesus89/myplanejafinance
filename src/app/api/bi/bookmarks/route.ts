@@ -1,3 +1,4 @@
+import { logFailure } from "@/lib/logger";
 import {
   apiError,
   clientIpHash,
@@ -55,7 +56,7 @@ export async function GET() {
     const bookmarks = await listBiBookmarks(auth.user.id);
     return json({ ok: true, bookmarks });
   } catch (error) {
-    console.error("[bi/bookmarks:get]", error);
+    logFailure("error", "bi.bookmarks.get_failed", error);
     return apiError("Não foi possível carregar os bookmarks.", 500, "INTERNAL_ERROR");
   }
 }
@@ -97,7 +98,7 @@ export async function POST(request: Request) {
     });
     return json({ ok: true, bookmark }, { status: 201 });
   } catch (error) {
-    console.error("[bi/bookmarks:post]", error);
+    logFailure("error", "bi.bookmarks.create_failed", error);
     return apiError("Não foi possível salvar o bookmark.", 500, "INTERNAL_ERROR");
   }
 }
@@ -139,7 +140,7 @@ export async function PATCH(request: Request) {
     });
     return json({ ok: true, bookmark });
   } catch (error) {
-    console.error("[bi/bookmarks:patch]", error);
+    logFailure("error", "bi.bookmarks.update_failed", error);
     return apiError("Não foi possível atualizar o bookmark.", 500, "INTERNAL_ERROR");
   }
 }
@@ -173,7 +174,7 @@ export async function DELETE(request: Request) {
     });
     return json({ ok: true });
   } catch (error) {
-    console.error("[bi/bookmarks:delete]", error);
+    logFailure("error", "bi.bookmarks.delete_failed", error);
     return apiError("Não foi possível excluir o bookmark.", 500, "INTERNAL_ERROR");
   }
 }

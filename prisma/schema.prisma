@@ -137,7 +137,7 @@ model User {
 /// Substitui o bloqueio global da conta (anti-DoS de terceiros contra um e-mail).
 model LoginFailureLock {
   id             String    @id @default(cuid())
-  email          String
+  emailHash      String
   ipHash         String
   failedAttempts Int       @default(0)
   lockedUntil    DateTime?
@@ -145,8 +145,8 @@ model LoginFailureLock {
   createdAt      DateTime  @default(now())
   updatedAt      DateTime  @updatedAt
 
-  @@unique([email, ipHash])
-  @@index([email, lastFailedAt])
+  @@unique([emailHash, ipHash])
+  @@index([emailHash, lastFailedAt])
 }
 
 /// DEPRECIADO/INATIVO: mantido apenas por compatibilidade de migrations.
@@ -437,6 +437,14 @@ model CreditCardStatement {
   creditLimitUsed         Decimal?      @db.Decimal(14, 2)
   creditLimitAvailable    Decimal?      @db.Decimal(14, 2)
   futureInstallmentsTotal Decimal?      @db.Decimal(14, 2)
+  // Resumo informativo da fatura (nunca entra nas despesas do mês).
+  declaredPurchasesTotal  Decimal?      @db.Decimal(14, 2)
+  nextInvoiceAmount       Decimal?      @db.Decimal(14, 2)
+  otherInvoicesAmount     Decimal?      @db.Decimal(14, 2)
+  previousInvoiceTotal    Decimal?      @db.Decimal(14, 2)
+  lastPaymentAmount       Decimal?      @db.Decimal(14, 2)
+  lastPaymentDate         DateTime?
+  financedBalance         Decimal?      @db.Decimal(14, 2)
   createdAt               DateTime      @default(now())
   updatedAt               DateTime      @updatedAt
   user                    User          @relation(fields: [userId], references: [id], onDelete: Cascade)

@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import { redirect } from "next/navigation";
 import { getAuthenticatedUser } from "@/lib/auth/session";
+import { getSessionMaxAgeHours } from "@/lib/auth/session-policy";
 import { passwordAgeDays } from "@/lib/finance";
 import { PASSWORD_MAX_AGE_DAYS } from "@/lib/constants";
 import { env } from "@/lib/env";
@@ -37,6 +38,7 @@ export default async function SettingsPage() {
         }}
         passwordAgeDays={age}
         passwordExpiresInDays={expiresIn}
+        sessionMaxAgeHours={getSessionMaxAgeHours()}
         isDemo={env.demoMode}
       />
       <DuplicatesBanner variant="settings" />

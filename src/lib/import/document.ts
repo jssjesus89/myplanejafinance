@@ -1,4 +1,8 @@
 import { detectDocumentType, parseWithAdapter } from "@/lib/import/adapters";
+import {
+  runCreditCardPdfCascade,
+  type CreditCardExtractionInfo,
+} from "@/lib/import/credit-card-cascade";
 import { inspectManualTable } from "@/lib/import/generic-bank-statement";
 import { inferReferenceDate } from "@/lib/import/layout";
 import { extractImageText, extractPdfOcr, type OcrProgress } from "@/lib/import/ocr";
@@ -30,6 +34,11 @@ export type ParsedDocument = ParsedFile & {
   statementInfo?: BankStatementParseInfo;
   /** Metadados da primeira tabela bruta para o mapeamento manual assistido. */
   manualTable?: StatementManualTableInfo | null;
+  /**
+   * Passagem vencedora da cascata local (somente faturas de cartão em PDF).
+   * Exibida no preview; nunca é enviada ao servidor.
+   */
+  extraction?: CreditCardExtractionInfo;
 };
 
 export type ParseDocumentOptions = {
@@ -79,6 +88,8 @@ export async function parseDocument(
   let ocrUsed = false;
   const extraWarnings: string[] = [];
   let sheets: SheetMatrix[] | undefined;
+  let creditCardOutput: ParserOutput | null = null;
+  let creditCardExtraction: CreditCardExtractionInfo | undefined;
 
   if (extension === "csv") {
     base = parseCsv(await file.text());
@@ -98,7 +109,45 @@ export async function parseDocument(
       );
     }
   } else if (extension === "pdf") {
-    base = await parsePdf(file);
+    if (documentType === "CREDIT_CARD") {
+      // Cascata local: Passagem 1 geométrica → Passagem 2 (estratégias
+      // alternativas + OCR local) somente quando a prova real/suspeitas exigem.
+      const cascade = await runCreditCardPdfCascade({
+        extractLayout: (layout) =>
+          parsePdf(file, { layout, maxPages: options?.maxPdfPages }),
+        extractOcr: async () => {
+          options?.onProgress?.("OCR do PDF escaneado", 0.05);
+          const ocr = await extractPdfOcr(file, options?.onProgress, options?.ocrPageLimit ?? 12);
+          const parsedOcr = parsePdfText(ocr.text, "PDF", {
+            referenceDate: inferReferenceDate(ocr.text),
+          });
+          const ocrWarnings: string[] = [];
+          if (!ocr.text.trim()) {
+            ocrWarnings.push(
+              "OCR local não reconheceu texto legível no PDF. Verifique a nitidez do arquivo e tente novamente.",
+            );
+          }
+          return {
+            ...parsedOcr,
+            source: "PDF",
+            text: ocr.text,
+            meta: { ...parsedOcr.meta, ocr: true, pages: ocr.pages },
+            warnings: [
+              ...ocrWarnings,
+              ...parsedOcr.warnings,
+              "PDF escaneado lido por OCR local.",
+            ],
+          };
+        },
+      });
+      base = cascade.winner.parsed;
+      creditCardOutput = cascade.winner.output;
+      creditCardExtraction = cascade.extraction;
+      extraWarnings.push(...cascade.warnings);
+      ocrUsed = base.meta.ocr === true;
+    } else {
+      base = await parsePdf(file, { maxPages: options?.maxPdfPages });
+    }
     if (base.meta.pages && base.meta.pages > (options?.maxPdfPages ?? 60)) {
       extraWarnings.push(
         `PDF com ${base.meta.pages} páginas: apenas as ${options?.maxPdfPages ?? 60} primeiras foram lidas.`,
@@ -107,8 +156,12 @@ export async function parseDocument(
     if (base.meta.columns === 2) {
       extraWarnings.push("Layout de 2 colunas detectado e reconstruído espacialmente.");
     }
-    // PDF escaneado: sem texto útil e sem linhas → OCR local do documento.
-    if (base.rows.length === 0 && (base.text?.trim().length ?? 0) < 400) {
+    // PDF escaneado (demais documentos): sem texto útil e sem linhas → OCR local.
+    if (
+      documentType !== "CREDIT_CARD" &&
+      base.rows.length === 0 &&
+      (base.text?.trim().length ?? 0) < 400
+    ) {
       try {
         options?.onProgress?.("OCR do PDF escaneado", 0.05);
         const ocr = await extractPdfOcr(file, options?.onProgress, options?.ocrPageLimit ?? 12);
@@ -172,12 +225,13 @@ export async function parseDocument(
     referenceDate: inferReferenceDate(text),
   };
   const specialized: ParserOutput =
-    documentType === "BANK_STATEMENT"
+    creditCardOutput ??
+    (documentType === "BANK_STATEMENT"
       ? parseWithAdapter(documentType, context, {
           adapterId: options?.adapterId ?? null,
           manualMapping: options?.manualMapping ?? null,
         })
-      : parseWithAdapter(documentType, context);
+      : parseWithAdapter(documentType, context));
 
   // Extratos bancários usam somente as linhas do motor em camadas (já
   // filtradas/ordenadas); os demais parsers preservam o fallback histórico.
@@ -203,6 +257,7 @@ export async function parseDocument(
     meta: { ...base.meta, ocr: base.meta.ocr ?? ocrUsed, sheets: base.meta.sheets },
     ...(specialized.statementInfo ? { statementInfo: specialized.statementInfo } : {}),
     manualTable,
+    ...(creditCardExtraction ? { extraction: creditCardExtraction } : {}),
   };
 }
 

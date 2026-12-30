@@ -1,3 +1,4 @@
+import { logFailure } from "@/lib/logger";
 import {
   apiError,
   clientIpHash,
@@ -154,7 +155,7 @@ export async function POST(request: Request) {
     });
   } catch (error) {
     if (error instanceof AccountPepperUnavailableError) {
-      console.error("[import] account pepper unavailable");
+      logFailure("error", "import.account_pepper_unavailable", new Error("unavailable"));
       return apiError(
         "Serviço de importação temporariamente indisponível. Tente novamente em instantes.",
         503,
@@ -639,7 +640,7 @@ export async function POST(request: Request) {
       }
     } catch (error) {
       errors.push("Falha ao salvar contrato importado.");
-      console.error("[import] contract", error);
+      logFailure("error", "import.contract_save_failed", error);
     }
   }
 
@@ -902,7 +903,7 @@ export async function POST(request: Request) {
     } catch (error) {
       skipped += 1;
       errors.push(`Linha ${index + 1}: falha ao gravar.`);
-      console.error("[import] linha", index, error);
+      logFailure("error", "import.row_save_failed", error, { rowIndex: index });
     }
   }
 
@@ -963,7 +964,7 @@ export async function POST(request: Request) {
   try {
     cardDuplicatesReconciled = await reconcileExistingUserDuplicates(auth.user.id);
   } catch (error) {
-    console.warn("[import] reconciliacao fatura", error);
+    logFailure("warn", "import.card_reconcile_failed", error);
   }
 
   // Reconciliação Holerite ↔ Extrato: TEDs salariais (adiantamento, líquido e
@@ -976,7 +977,7 @@ export async function POST(request: Request) {
     try {
       bankReconciled = await reconcilePayslipBankTransactions(auth.user.id);
     } catch (error) {
-      console.warn("[import] reconciliacao holerite/extrato", error);
+      logFailure("warn", "import.payslip_reconcile_failed", error);
     }
   }
   const sync: ImportSyncResult = {
@@ -994,7 +995,7 @@ export async function POST(request: Request) {
   try {
     crossAccountPairs = await reconcileCrossAccountTransfers(auth.user.id);
   } catch (error) {
-    console.warn("[import] reconciliacao entre contas", error);
+    logFailure("warn", "import.cross_account_reconcile_failed", error);
   }
   const cardReconciledTotal = (sync.cardPaymentsReconciled ?? 0) + cardDuplicatesReconciled;
   const crossAccountConverted = crossAccountPairs * 2;
@@ -1039,7 +1040,7 @@ export async function POST(request: Request) {
       }),
     });
     await rebuildMonthlySnapshots(auth.user.id).catch((error) => {
-      console.warn("[import] snapshots", error);
+      logFailure("warn", "import.snapshots_failed", error);
     });
   }
 
@@ -1093,6 +1094,7 @@ export async function POST(request: Request) {
       rows: rowsToProcess.map((row) => ({
         amount: row.amount,
         type: row.type ?? "EXPENSE",
+        statementCharge: row.statementCharge === true,
       })),
       metadata: safeMetadata ?? null,
     }).mismatchBeyondTolerance;

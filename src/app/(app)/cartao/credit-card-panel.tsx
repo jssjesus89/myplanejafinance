@@ -220,6 +220,86 @@ export function CreditCardPanel({
         </Card>
       </div>
 
+      <Card data-testid="card-statement-info">
+        <CardHeader className="pb-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <CardTitle className="text-base">{t("card.infoTitle")}</CardTitle>
+            <Badge variant="outline" className="text-[9px]">
+              {t("card.infoBadge")}
+            </Badge>
+          </div>
+          <CardDescription>{t("card.infoDesc")}</CardDescription>
+        </CardHeader>
+        <CardContent className="grid gap-x-6 gap-y-2 text-[11px] sm:grid-cols-2 lg:grid-cols-4">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-muted-foreground">{t("card.infoNextInvoice")}</span>
+            <strong className="tabular-nums" data-testid="card-info-next-invoice">
+              {selected.nextInvoiceAmount == null ? "—" : formatMoney(selected.nextInvoiceAmount)}
+            </strong>
+          </div>
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-muted-foreground">{t("card.infoOtherInvoices")}</span>
+            <strong className="tabular-nums" data-testid="card-info-other-invoices">
+              {selected.otherInvoicesAmount == null
+                ? "—"
+                : formatMoney(selected.otherInvoicesAmount)}
+            </strong>
+          </div>
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-muted-foreground">{t("card.infoFutureTotal")}</span>
+            <strong className="tabular-nums" data-testid="card-info-future-total">
+              {selected.futureInstallmentsTotal == null
+                ? "—"
+                : formatMoney(selected.futureInstallmentsTotal)}
+            </strong>
+          </div>
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-muted-foreground">{t("card.infoDeclaredPurchases")}</span>
+            <strong className="tabular-nums" data-testid="card-info-declared-purchases">
+              {selected.declaredPurchasesTotal == null
+                ? "—"
+                : formatMoney(selected.declaredPurchasesTotal)}
+            </strong>
+          </div>
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-muted-foreground">{t("card.infoPreviousInvoice")}</span>
+            <strong className="tabular-nums" data-testid="card-info-previous-invoice">
+              {selected.previousInvoiceTotal == null
+                ? "—"
+                : formatMoney(selected.previousInvoiceTotal)}
+            </strong>
+          </div>
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-muted-foreground">{t("card.infoLastPayment")}</span>
+            <strong className="tabular-nums" data-testid="card-info-last-payment">
+              {selected.lastPaymentAmount == null
+                ? "—"
+                : `${formatMoney(selected.lastPaymentAmount)}${
+                    selected.lastPaymentDate
+                      ? ` · ${formatDate(
+                          /^\d{4}-\d{2}-\d{2}$/.test(selected.lastPaymentDate)
+                            ? `${selected.lastPaymentDate}T12:00:00.000Z`
+                            : selected.lastPaymentDate,
+                        )}`
+                      : ""
+                  }`}
+            </strong>
+          </div>
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-muted-foreground">{t("card.infoFinancedBalance")}</span>
+            <strong className="tabular-nums" data-testid="card-info-financed">
+              {selected.financedBalance == null ? "—" : formatMoney(selected.financedBalance)}
+            </strong>
+          </div>
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-muted-foreground">{t("card.infoCharges")}</span>
+            <strong className="tabular-nums" data-testid="card-info-charges">
+              {formatMoney(selected.chargesAmount)}
+            </strong>
+          </div>
+        </CardContent>
+      </Card>
+
       <div className="grid gap-4 lg:grid-cols-[1fr_1fr]">
         <Card>
           <CardHeader className="pb-2">

@@ -119,6 +119,38 @@ describe("sanitizador de PII", () => {
     expect(empresa.text).not.toContain("[PESSOA REMOVIDA]");
   });
 
+  it("anonimiza nome em Title Case sem partícula em Pix/TED sem quebrar estabelecimentos legítimos", () => {
+    const titlePerson = sanitizeDescription("PIX ENVIADO DE Maria Souza", {
+      transactionContext: true,
+    });
+    expect(titlePerson.text).not.toContain("Maria Souza");
+    expect(titlePerson.text).toContain("[PESSOA REMOVIDA]");
+    expect(titlePerson.hadPII).toBe(true);
+
+    const accentedPerson = sanitizeDescription("PIX RECEBIDO DE João Pedro", {
+      transactionContext: true,
+    });
+    expect(accentedPerson.text).not.toContain("João Pedro");
+    expect(accentedPerson.text).toContain("[PESSOA REMOVIDA]");
+
+    const bakery = sanitizeDescription("PIX ENVIADO PARA Padaria Central", {
+      transactionContext: true,
+    });
+    expect(bakery.text).toContain("Padaria Central");
+    expect(bakery.text).not.toContain("[PESSOA REMOVIDA]");
+
+    const market = sanitizeDescription("PIX ENVIADO PARA Mercado Livre", {
+      transactionContext: true,
+    });
+    expect(market.text).toContain("Mercado Livre");
+    expect(market.text).not.toContain("[PESSOA REMOVIDA]");
+
+    const category = sanitizeDescription("Compra Farmácia Popular", {
+      transactionContext: true,
+    });
+    expect(category.text).toContain("Farmácia Popular");
+  });
+
   it("remove cartão mascarado", () => {
     expect(sanitizeDescription("4831.XXXX.XXXX.2688").text).toContain("[CARTAO REMOVIDO]");
     expect(sanitizeDescription("final **** 2688").text).toContain("[CARTAO REMOVIDO]");

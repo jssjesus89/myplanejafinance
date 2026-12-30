@@ -1,3 +1,4 @@
+import { logFailure } from "@/lib/logger";
 import { apiError, json, requireApiUser } from "@/lib/api";
 import { buildEvolutionReport } from "@/lib/finance/evolution";
 import { getServerLocale } from "@/lib/i18n/server";
@@ -45,7 +46,7 @@ export async function GET(request: Request) {
 
     return json({ ok: true, report });
   } catch (error) {
-    console.error("[evolution]", error);
+    logFailure("error", "evolution.load_failed", error);
     return apiError("Não foi possível calcular a evolução mensal agora.", 500, "INTERNAL_ERROR");
   }
 }

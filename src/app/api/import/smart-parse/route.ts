@@ -23,7 +23,8 @@ export const dynamic = "force-dynamic";
 /**
  * Reconhecimento multi-instituição: recebe somente texto/linhas já
  * sanitizados no navegador e devolve o tipo de documento + lançamentos
- * estruturados. Usa Gemini quando configurado; heurística como fallback.
+ * estruturados. Usa Gemini somente com SMART_PARSE_AI_ENABLED=true e chave;
+ * caso contrário, heurística 100% local.
  */
 export async function POST(request: Request) {
   const guard = await guardRequest(request);

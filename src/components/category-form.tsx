@@ -321,6 +321,9 @@ export function CategoryCreateForm({
           autoFocus={autoFocusName}
         />
         <p className="text-[10px] leading-snug text-muted-foreground">{t(KIND_EXAMPLES[kind].helperKey)}</p>
+        <p className="text-[10px] leading-snug text-muted-foreground" data-testid="free-text-pii-notice">
+          {t("privacy.freeTextPiiNotice")}
+        </p>
       </div>
 
       <div className="space-y-2">

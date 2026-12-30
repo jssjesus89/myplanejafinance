@@ -53,7 +53,7 @@
 
 | Política | Valor |
 | --- | --- |
-| Duração da sessão | 15 dias |
+| Duração da sessão | 24 horas (padrão; configurável por SESSION_MAX_AGE_HOURS entre 1 e 168) |
 | Validade da senha | 15 dias |
 | Histórico de senhas | 3 últimas |
 | Tentativas de login | 5 por (e-mail + dispositivo/IP) antes do bloqueio |

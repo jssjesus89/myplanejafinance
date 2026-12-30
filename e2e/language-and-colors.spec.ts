@@ -52,7 +52,7 @@ test.describe("idioma e cores semânticas", () => {
     await expect(page.getByLabel("Email")).toBeVisible();
     await expect(page.getByLabel("Password")).toBeVisible();
     await expect(page.getByRole("button", { name: "Sign in", exact: true })).toBeVisible();
-    await expect(page.getByText("15-day session · password renewed every 15 days.")).toBeVisible();
+    await expect(page.getByText("24-hour session · password renewed every 15 days.")).toBeVisible();
 
     const cookies = await page.context().cookies();
     expect(cookies.find((cookie) => cookie.name === "cf_locale")?.value).toBe("en-US");

@@ -174,7 +174,16 @@ describe("parser de fatura de cartão", () => {
     });
 
     const card = output.metadata.creditCard!;
-    expect(output.rows).toHaveLength(2);
+    // Compra 300 + Notebook 400 + estorno sem compra correspondente como
+    // linha REFUND explícita (sem resíduo fantasma): 650 líquido.
+    expect(output.rows).toHaveLength(3);
+    expect(output.rows.find((item) => item.type === "REFUND")).toMatchObject({
+      amount: 50,
+      direction: "credit",
+      kind: "REFUND",
+      description: "ESTORNO COMPRA CANCELADA",
+    });
+    expect(card.totalPurchasesAmount).toBeCloseTo(650, 2);
     expect(card.invoiceTotal).toBeCloseTo(1500, 2);
     expect(card.installmentCount).toBe(1);
     expect(card.installmentTotal).toBeCloseTo(400, 2);

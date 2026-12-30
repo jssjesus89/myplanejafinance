@@ -467,6 +467,9 @@ export function CategoriesManager({
               required
               data-testid="edit-category-name"
             />
+            <p className="text-[10px] leading-snug text-muted-foreground" data-testid="free-text-pii-notice">
+              {t("privacy.freeTextPiiNotice")}
+            </p>
           </div>
 
           <div className="space-y-2">

@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { buildDemoSeed, type DemoState, type DemoUserRecord } from "@/lib/demo-data";
+import { assertSharedDemoScope } from "@/lib/env";
 import type { AppUser } from "@/lib/types";
 
 const globalForDemo = globalThis as unknown as {
@@ -7,7 +8,13 @@ const globalForDemo = globalThis as unknown as {
   __consultorDemoSeed?: Promise<DemoState>;
 };
 
+/**
+ * AVISO: o estado demo é single-tenant e compartilhado em memória entre todos os
+ * usuários desta instância. Uso permitido somente em dev/test ou E2E local
+ * explícito (DEMO_MODE=true + ALLOW_LOCAL_DEMO_MODE=true, fora da Vercel).
+ */
 export async function getDemoState(): Promise<DemoState> {
+  assertSharedDemoScope();
   if (!globalForDemo.__consultorDemoState) {
     if (!globalForDemo.__consultorDemoSeed) {
       globalForDemo.__consultorDemoSeed = buildDemoSeed();

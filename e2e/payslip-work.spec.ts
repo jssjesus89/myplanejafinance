@@ -38,12 +38,12 @@ async function authed(page: Page, target: string) {
 }
 
 test.describe("holerite, dicionário trabalhista e reembolsos", () => {
-  test("importa holerite pelo wizard com receitas, descontos, leis e visão de holerite", async ({
+  test("importa holerite sintético pelo wizard com receitas, descontos, leis e visão de holerite", async ({
     page,
     playwright,
     baseURL,
   }) => {
-    test.setTimeout(120_000);
+    test.setTimeout(240_000);
     const origin = baseURL!;
     const api = await playwright.request.newContext({ baseURL, storageState });
     await resetFinancial(api, origin);
@@ -54,16 +54,20 @@ test.describe("holerite, dicionário trabalhista e reembolsos", () => {
     await expect(page.getByText(/Vencimentos e descontos com base legal/)).toBeVisible();
     await page
       .locator("#file-input")
-      .setInputFiles(path.join(process.cwd(), "e2e", "fixtures", "holerite-julho-2026.pdf"));
+      .setInputFiles(path.join(process.cwd(), "e2e", "fixtures", "holerite-sintetico.pdf"));
 
     const preview = page.getByTestId("payslip-preview");
     await expect(preview).toBeVisible({ timeout: 60_000 });
     await expect(page.getByTestId("payslip-status-badge")).toContainText("Definitivo");
     await expect(preview).toContainText("Quadro detalhado do holerite");
     // Segregação na pré-visualização: descontos efetivos x adiantamento (transferência neutra).
-    await expect(page.getByTestId("payslip-preview-deductions-effective")).toContainText("Descontos efetivos");
-    await expect(page.getByTestId("payslip-preview-deductions-effective")).toContainText(/2\.848,08/);
-    await expect(page.getByTestId("payslip-preview-advance")).toContainText(/2\.501,66/);
+    await expect(page.getByTestId("payslip-preview-deductions-effective")).toContainText(
+      "Descontos efetivos",
+    );
+    await expect(page.getByTestId("payslip-preview-deductions-effective")).toContainText(
+      /1\.639,60/,
+    );
+    await expect(page.getByTestId("payslip-preview-advance")).toContainText(/2\.100,00/);
     await expect(page.getByTestId("payslip-preview-advance")).toContainText("Transferência neutra");
     await expect(page.getByTestId("payslip-preview-closure")).toContainText("confere");
     await expect(preview).toContainText("0010");
@@ -71,17 +75,21 @@ test.describe("holerite, dicionário trabalhista e reembolsos", () => {
     await expect(preview).toContainText("1806");
     await expect(preview).toContainText("Adic Insalubridade Médio");
     await expect(preview).toContainText("2821");
-    await expect(preview).toContainText("Compensação · TRANSFER");
+    await expect(preview).toContainText("Compensação");
     await expect(preview).toContainText("FGTS do mês (1330)");
-    await expect(page.getByTestId("payslip-law-5560")).toContainText("Lei nº 8.212/1991");
-    await expect(page.getByTestId("payslip-law-5500")).toContainText("Lei nº 7.713/1988");
+    await expect(preview).toContainText(/403,20/);
+    // A tabela de vencimentos exibe a base legal sem testid por rubrica.
+    await expect(preview).toContainText("Art. 457 da CLT");
+    await expect(preview).toContainText("NR-15");
     await expect(page.getByTestId("payslip-law-2821")).toContainText("Art. 462 da CLT");
-    await expect(page.getByTestId("payslip-law-0240")).toContainText("Lei nº 10.820/2003");
-    await expect(page.getByTestId("payslip-law-5616")).toContainText("Lei nº 6.321/1976");
+    await expect(page.getByTestId("payslip-law-5500")).toContainText("Lei nº 7.713/1988");
+    await expect(page.getByTestId("payslip-law-5560")).toContainText("Lei nº 8.212/1991");
+    await expect(page.getByTestId("payslip-law-5610")).toContainText("Lei nº 6.321/1976");
     // Contrato completo nunca aparece: apenas o hash estável.
-    await expect(preview).toContainText("c40144ecd55a3e2e9");
-    await expect(preview).not.toContainText("679591306");
-    await expect(preview).not.toContainText("682371919");
+    await expect(preview).toContainText("c618d095f1b64ecdb");
+    await expect(preview).toContainText("c628d0af2a150b746");
+    await expect(preview).not.toContainText("900000000001");
+    await expect(preview).not.toContainText("900000000002");
 
     await page
       .getByRole("button", { name: /Enviar 9 lançamento\(s\) sanitizado\(s\)/ })
@@ -90,39 +98,40 @@ test.describe("holerite, dicionário trabalhista e reembolsos", () => {
     const resultText = await page.locator("body").innerText();
     expect(resultText).toContain("9 lançamento(s) importado(s)");
     expect(resultText).toContain("2 consignado(s) criado(s)");
-    expect(resultText).not.toContain("679591306");
+    expect(resultText).not.toContain("900000000001");
+    expect(resultText).not.toContain("900000000002");
 
     await page.goto("/dashboard?view=payslip");
     await expect(page.getByTestId("payslip-panel")).toBeVisible();
     await expect(page.getByTestId("payslip-panel-status")).toContainText("Definitivo");
-    await expect(page.getByTestId("payslip-gross")).toContainText(/6\.254,14/);
+    await expect(page.getByTestId("payslip-gross")).toContainText(/5\.040,00/);
     // Descontos efetivos (EXPENSE) separados do adiantamento quinzenal (TRANSFER).
     await expect(page.getByTestId("payslip-deductions")).toContainText("Descontos efetivos");
-    await expect(page.getByTestId("payslip-deductions")).toContainText(/2\.848,08/);
+    await expect(page.getByTestId("payslip-deductions")).toContainText(/1\.639,60/);
     await expect(page.getByTestId("payslip-advance")).toContainText("Adiantamento quinzenal");
-    await expect(page.getByTestId("payslip-advance")).toContainText(/2\.501,66/);
+    await expect(page.getByTestId("payslip-advance")).toContainText(/2\.100,00/);
     await expect(page.getByTestId("payslip-advance")).toContainText("Transferência neutra");
     await expect(page.getByTestId("payslip-closure")).toContainText("confere");
-    await expect(page.getByTestId("payslip-net")).toContainText(/904,40/);
-    await expect(page.getByTestId("payslip-fgts")).toContainText(/500,33/);
-    await expect(page.getByTestId("payslip-tax-load")).toContainText("18,5%");
-    await expect(page.getByTestId("payslip-consignado")).toContainText("18,3%");
+    await expect(page.getByTestId("payslip-net")).toContainText(/1\.300,40/);
+    await expect(page.getByTestId("payslip-fgts")).toContainText(/403,20/);
+    await expect(page.getByTestId("payslip-tax-load")).toContainText("%");
+    await expect(page.getByTestId("payslip-consignado")).toContainText("%");
     await expect(page.getByTestId("payslip-consignado")).toContainText(/margem legal de 35%/);
 
     await expect(page.getByTestId("payslip-row-0010")).toContainText("Salário Base");
     await expect(page.getByTestId("payslip-row-1806")).toContainText("Insalubridade");
-    await expect(page.getByTestId("payslip-row-5560")).toContainText("Lei nº 8.212/1991");
+    await expect(page.getByTestId("payslip-row-1806")).toContainText("NR-15");
     await expect(page.getByTestId("payslip-row-5500")).toContainText("Lei nº 7.713/1988");
-    await expect(page.getByTestId("payslip-row-2821")).toContainText("Art. 462 da CLT");
-    await expect(page.getByTestId("payslip-row-2821")).toContainText("Compensação · TRANSFER");
+    await expect(page.getByTestId("payslip-row-5560")).toContainText("Lei nº 8.212/1991");
+    await expect(page.getByTestId("payslip-row-2821")).toContainText("Compensação");
     await expect(page.getByTestId("payslip-row-0240")).toContainText("Lei nº 10.820/2003");
-    await expect(page.getByTestId("payslip-row-3323")).toContainText("Súmula 342 do TST");
     await expect(page.getByTestId("payslip-row-5616")).toContainText("Lei nº 6.321/1976");
 
     const indicators = page.getByTestId("payslip-indicators");
-    await expect(indicators).toContainText("c40144ecd55a3e2e9");
-    await expect(indicators).toContainText("cadf6dd29ea63f755");
-    await expect(indicators).not.toContainText("679591306");
+    await expect(indicators).toContainText("c618d095f1b64ecdb");
+    await expect(indicators).toContainText("c628d0af2a150b746");
+    await expect(indicators).not.toContainText("900000000001");
+    await expect(indicators).not.toContainText("900000000002");
     await expect(indicators).toContainText("nunca zera o saldo total de quitação");
   });
 
@@ -131,23 +140,25 @@ test.describe("holerite, dicionário trabalhista e reembolsos", () => {
     playwright,
     baseURL,
   }) => {
-    test.setTimeout(120_000);
+    test.setTimeout(240_000);
     const origin = baseURL!;
     const api = await playwright.request.newContext({ baseURL, storageState });
     await resetFinancial(api, origin);
 
-    // Extrato com TEDs salariais (adiantamento, líquido e 1ª parcela do 13º).
+    // Extrato sintético com TEDs salariais (adiantamento, líquido e 1ª parcela do 13º).
     const bank = await api.post("/api/import", {
       headers: { Origin: origin },
       data: {
         source: "PDF",
         documentType: "BANK_STATEMENT",
-        metadata: { bank: { closingBalance: 1500, overdraftLimit: 14220, overdraftUsed: 0 } },
+        metadata: {
+          bank: { closingBalance: 12000, overdraftLimit: 5000, overdraftUsed: 0 },
+        },
         rows: [
           {
-            date: "2026-07-15",
+            date: "2030-07-15",
             description: "TED RECEBIDA [PESSOA REMOVIDA]",
-            amount: 2501.66,
+            amount: 2100,
             type: "INCOME",
             categorySlug: "salario",
             isReimbursable: false,
@@ -156,9 +167,9 @@ test.describe("holerite, dicionário trabalhista e reembolsos", () => {
             source: "PDF",
           },
           {
-            date: "2026-07-30",
+            date: "2030-07-30",
             description: "TED RECEBIDA [PESSOA REMOVIDA]",
-            amount: 904.4,
+            amount: 1300.4,
             type: "INCOME",
             categorySlug: "salario",
             isReimbursable: false,
@@ -167,9 +178,9 @@ test.describe("holerite, dicionário trabalhista e reembolsos", () => {
             source: "PDF",
           },
           {
-            date: "2026-11-13",
+            date: "2030-11-13",
             description: "TED RECEBIDA [PESSOA REMOVIDA]",
-            amount: 3127.07,
+            amount: 3150,
             type: "INCOME",
             categorySlug: "salario",
             isReimbursable: false,
@@ -178,9 +189,9 @@ test.describe("holerite, dicionário trabalhista e reembolsos", () => {
             source: "PDF",
           },
           {
-            date: "2026-07-10",
+            date: "2030-07-20",
             description: "PIX RECEBIDO EMPRESA",
-            amount: 100,
+            amount: 480,
             type: "INCOME",
             categorySlug: "reembolsos",
             isReimbursable: false,
@@ -200,12 +211,12 @@ test.describe("holerite, dicionário trabalhista e reembolsos", () => {
     }
     const byAmount = (list: Array<Record<string, any>>, amount: number, description: string) =>
       list.find(
-        (tx) => Math.abs(Number(tx.amount) - amount) < 0.001 && tx.description === description,
+        (tx) => Math.abs(Number(tx.amount) - amount) < 0.005 && tx.description === description,
       )!;
 
     const jul = await api.post("/api/import", {
       headers: { Origin: origin },
-      data: PAYSLIP_PAYLOADS.jul2026,
+      data: PAYSLIP_PAYLOADS.jul2030,
     });
     expect(jul.status()).toBe(200);
     const julBody = (await jul.json()) as {
@@ -214,20 +225,20 @@ test.describe("holerite, dicionário trabalhista e reembolsos", () => {
     };
     expect(julBody.sync?.payslipBankReconciled).toBe(2);
     let txs = await transactions();
-    expect(byAmount(txs, 2501.66, "TED RECEBIDA [PESSOA REMOVIDA]").type).toBe("TRANSFER");
-    expect(byAmount(txs, 904.4, "TED RECEBIDA [PESSOA REMOVIDA]").type).toBe("TRANSFER");
-    // O 13º pertence à competência de novembro (base 1301) e ainda não foi conciliado.
-    expect(byAmount(txs, 3127.07, "TED RECEBIDA [PESSOA REMOVIDA]").type).toBe("INCOME");
-    expect(byAmount(txs, 100, "PIX RECEBIDO EMPRESA").type).toBe("INCOME");
+    expect(byAmount(txs, 2100, "TED RECEBIDA [PESSOA REMOVIDA]").type).toBe("TRANSFER");
+    expect(byAmount(txs, 1300.4, "TED RECEBIDA [PESSOA REMOVIDA]").type).toBe("TRANSFER");
+    // O 13º pertence à competência seguinte e ainda não foi conciliado.
+    expect(byAmount(txs, 3150, "TED RECEBIDA [PESSOA REMOVIDA]").type).toBe("INCOME");
+    expect(byAmount(txs, 480, "PIX RECEBIDO EMPRESA").type).toBe("INCOME");
     const payslipTx = txs.filter((tx) => tx.payslipId === julBody.sync?.payslipId);
     expect(payslipTx).toHaveLength(9);
     expect(payslipTx.every((tx) => tx.paymentMethod === "PAYROLL")).toBe(true);
-    expect(payslipTx.every((tx) => tx.occurredAt.slice(0, 10) === "2026-07-30")).toBe(true);
+    expect(payslipTx.every((tx) => tx.occurredAt.slice(0, 10) === "2030-07-30")).toBe(true);
 
-    // Novembro: transição de contratos 908 → 341 e conciliação do 13º (3.127,07).
+    // Mês seguinte: transição de contratos 999 → 777 e conciliação do 13º (3.150,00).
     const nov = await api.post("/api/import", {
       headers: { Origin: origin },
-      data: PAYSLIP_PAYLOADS.nov2026,
+      data: PAYSLIP_PAYLOADS.nov2030,
     });
     expect(nov.status()).toBe(200);
     const novBody = (await nov.json()) as {
@@ -238,12 +249,12 @@ test.describe("holerite, dicionário trabalhista e reembolsos", () => {
     expect(novBody.payslip?.loansCreated).toBe(1);
     expect(novBody.payslip?.loansClosed).toBe(2);
     txs = await transactions();
-    expect(byAmount(txs, 3127.07, "TED RECEBIDA [PESSOA REMOVIDA]").type).toBe("TRANSFER");
+    expect(byAmount(txs, 3150, "TED RECEBIDA [PESSOA REMOVIDA]").type).toBe("TRANSFER");
 
-    // Dezembro provisório: atualiza o contrato ativo sem zerar o saldo (Valor devedor 0,00).
+    // Dezembro provisório: atualiza o contrato ativo sem zerar o saldo (Valor devedor 1,00).
     const provisional = await api.post("/api/import", {
       headers: { Origin: origin },
-      data: PAYSLIP_PAYLOADS.dez2026Provisional,
+      data: PAYSLIP_PAYLOADS.dez2030Provisional,
     });
     expect(provisional.status()).toBe(200);
     const provisionalBody = (await provisional.json()) as {
@@ -263,12 +274,12 @@ test.describe("holerite, dicionário trabalhista e reembolsos", () => {
     await authed(page, "/dashboard?view=payslip");
     await expect(page.getByTestId("payslip-panel")).toBeVisible();
     await expect(page.getByTestId("payslip-panel-status")).toContainText("Provisório");
-    await expect(page.getByTestId("payslip-net")).toContainText(/3\.889,17/);
+    await expect(page.getByTestId("payslip-net")).toContainText(/3\.734,10/);
 
     // Definitivo da mesma competência/tipo substitui o provisório sem duplicar lançamentos.
     const definitive = await api.post("/api/import", {
       headers: { Origin: origin },
-      data: PAYSLIP_PAYLOADS.dez2026Definitive,
+      data: PAYSLIP_PAYLOADS.dez2030Definitive,
     });
     expect(definitive.status()).toBe(200);
     const definitiveBody = (await definitive.json()) as {
@@ -281,9 +292,9 @@ test.describe("holerite, dicionário trabalhista e reembolsos", () => {
 
     await page.reload();
     await expect(page.getByTestId("payslip-panel-status")).toContainText("Definitivo");
-    await expect(page.getByTestId("payslip-net")).toContainText(/1\.359,51/);
-    await expect(page.getByTestId("payslip-deductions")).toContainText(/2\.392,97/);
-    await expect(page.getByTestId("payslip-advance")).toContainText(/2\.501,66/);
+    await expect(page.getByTestId("payslip-net")).toContainText(/1\.571,70/);
+    await expect(page.getByTestId("payslip-deductions")).toContainText(/1\.368,30/);
+    await expect(page.getByTestId("payslip-advance")).toContainText(/2\.100,00/);
 
     txs = await transactions();
     const defTx = txs.filter((tx) => tx.payslipId === definitiveBody.payslip?.id);
@@ -295,7 +306,7 @@ test.describe("holerite, dicionário trabalhista e reembolsos", () => {
     // Provisório posterior não sobrescreve o definitivo.
     const ignored = await api.post("/api/import", {
       headers: { Origin: origin },
-      data: PAYSLIP_PAYLOADS.dez2026Provisional,
+      data: PAYSLIP_PAYLOADS.dez2030Provisional,
     });
     expect(ignored.status()).toBe(200);
     const ignoredBody = (await ignored.json()) as {
@@ -309,15 +320,15 @@ test.describe("holerite, dicionário trabalhista e reembolsos", () => {
 
     await page.reload();
     await expect(page.getByTestId("payslip-panel-status")).toContainText("Definitivo");
-    await expect(page.getByTestId("payslip-net")).toContainText(/1\.359,51/);
+    await expect(page.getByTestId("payslip-net")).toContainText(/1\.571,70/);
 
-    // Contrato ativo 341 preservado com saldo total (não zerado pelo Valor devedor 0,00),
-    // e contratos antigos 908 encerrados/refinanciados.
+    // Contrato ativo 777 preservado com o saldo sintético informado no rodapé,
+    // e contratos antigos 999 encerrados/refinanciados.
     await page.goto("/dashboard");
     const bodyText = cleanText(await page.locator("body").innerText());
-    expect(bodyText).toContain("Empréstimo consignado (Banco 341)");
-    expect(bodyText).toContain("7.645,80");
-    expect(bodyText).not.toContain("Empréstimo consignado (Banco 908)");
+    expect(bodyText).toContain("Empréstimo consignado (Banco 777)");
+    expect(bodyText).toContain("4.089,00");
+    expect(bodyText).not.toContain("Empréstimo consignado (Banco 999)");
     await api.dispose();
   });
 

@@ -1,3 +1,4 @@
+import { logFailure } from "@/lib/logger";
 import { cookies } from "next/headers";
 import {
   AUTH_SERVICE_UNAVAILABLE_MESSAGE,
@@ -123,7 +124,7 @@ export async function POST(request: Request) {
       { status: 201 },
     );
   } catch (error) {
-    console.error("[register]", error);
+    logFailure("error", "auth.register_failed", error);
     return apiError("Não foi possível concluir o cadastro agora.", 500, "INTERNAL_ERROR");
   }
 }

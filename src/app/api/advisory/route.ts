@@ -1,3 +1,4 @@
+import { logFailure } from "@/lib/logger";
 import { apiError, json, requireApiUser } from "@/lib/api";
 import { buildAdvisoryReport, type AdvisoryImportSummary } from "@/lib/advisory";
 import { getIndicators } from "@/lib/market";
@@ -120,7 +121,7 @@ export async function GET() {
 
     return json({ ok: true, report });
   } catch (error) {
-    console.error("[advisory]", error);
+    logFailure("error", "advisory.load_failed", error);
     return apiError("Não foi possível gerar o parecer agora.", 500, "INTERNAL_ERROR");
   }
 }

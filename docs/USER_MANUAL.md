@@ -92,7 +92,7 @@ dívidas, patrimônio, câmbio e investimentos. O diferencial é a **privacidade
 
 1. Informe e-mail e senha.
 2. Se o 2FA estiver ativo, digite o código de 6 dígitos do aplicativo autenticador.
-3. A sessão dura **exatamente 15 dias**, em cookie reforçado `__Host-cf_session` no ambiente oficial
+3. A sessão dura **24 horas por padrão** (configurável por `SESSION_MAX_AGE_HOURS`, entre 1 e 168 horas), em cookie reforçado `__Host-cf_session` no ambiente oficial
    (HttpOnly, Secure, SameSite=Strict, Path=/, sem Domain), e é renovada apenas em um novo login.
 
 O bloqueio é feito por **e-mail + dispositivo/IP**: após **5 tentativas inválidas** do mesmo
@@ -152,18 +152,18 @@ Reiniciar o servidor restaura os dados de exemplo; nenhuma informação é persi
 | --- | --- |
 | Senha | Hash bcrypt com custo 12; nunca armazenada em texto puro. |
 | Histórico | As 3 últimas senhas são comparadas para impedir reutilização. |
-| Sessão | JWT assinado em cookie `__Host-cf_session` (`HttpOnly`, `Secure`, `SameSite=Strict`, `Path=/`, sem `Domain`), com 15 dias. |
+| Sessão | JWT assinado em cookie `__Host-cf_session` (`HttpOnly`, `Secure`, `SameSite=Strict`, `Path=/`, sem `Domain`), com 24 horas por padrão (configurável por `SESSION_MAX_AGE_HOURS`) e revogação do `jti` no logout via Upstash Redis (fail-closed em produção). |
 | Rate limit | 5 tentativas por (e-mail + dispositivo/IP) com bloqueio de 15 min que expira automaticamente; limites por IP/e-mail e freio global distribuído (Upstash Redis) em produção. |
 | Anti-bot | Cloudflare Turnstile opcional no cadastro, recuperação e login após falhas repetidas. |
 | E-mail | Apenas identificador de login; sem verificação e sem envio de mensagens. |
 | Códigos de recuperação | 10 códigos de uso único gerados no cadastro; hashes SHA-256 no servidor. |
-| 2FA | TOTP opcional (Google Authenticator, Authy, 1Password). |
+| 2FA | TOTP opcional (Google Authenticator, Authy, 1Password); iniciar/ativar/desativar exige senha atual e o login aplica anti-replay do contador TOTP de 30s. |
 | CSRF | Validação de `Origin` + `Sec-Fetch-Site` em todas as requisições mutantes. |
 | IDOR | Toda consulta e alteração é escopada pelo usuário autenticado. |
 | Criptografia | Campos sensíveis usam AES-256-GCM com chave dedicada. |
 | Privacidade local | Parsers, OCR e sanitização rodam no navegador; os arquivos de OCR são servidos pelo próprio site (`/ocr/`), sem CDNs de terceiros. |
 | Alertas | Banner no Dashboard e cartão **Atividade recente de segurança** em Configurações registram logins, falhas, senhas, 2FA e exportações. |
-| Privacidade visual | **Barra de Privacidade** global com Modo Discreto (`Ctrl+Shift+H` + auto-proteção por aba/foco/inatividade), mascarando valores em todos os painéis, tabelas, gráficos, tooltips, pré-visualizações e relatórios; Modo Índice Base 100, Raio-X de Privacidade e exportações sanitizadas (CWE-1236/SVG). |
+| Privacidade visual | **Barra de Privacidade** global com Modo Discreto (`Ctrl+Shift+H` + auto-proteção por aba/foco/inatividade), mascarando valores em todos os painéis, tabelas, gráficos, tooltips, pré-visualizações e relatórios; Modo Índice Base 100, Raio-X de Privacidade e exportações sanitizadas (CWE-1236/SVG). O Modo Discreto é proteção visual (anti-shoulder surfing), não remove dados do payload RSC/estado em memória. |
 | Sessão compartilhada | Cache SWR em memória é limpo no logout, logout-all, exclusão de conta e reset financeiro. |
 
 ### 3.2 LGPD
@@ -175,6 +175,15 @@ Reiniciar o servidor restaura os dados de exemplo; nenhuma informação é persi
 - **Transparência:** o selo de privacidade mostra exatamente o que foi removido e o que será enviado.
 - **Exclusão:** você pode excluir a conta por autoatendimento em **Configurações → Privacidade e dados (LGPD) → Excluir conta**, informando a senha e a palavra de confirmação; os registros vinculados são removidos em cascata e as sessões são encerradas.
 - **Auditoria:** eventos sensíveis (login, tentativas falhas, troca/reset de senha, 2FA, regeneração de códigos, logout-all, reset financeiro e exportação) são registrados com IP em hash e visíveis a você em **Atividade recente de segurança**, sem expor o IP bruto.
+
+### 3.2.1 Hardening de privacidade e sessão (30/12/2026)
+
+- **Exportação LGPD com step-up:** o JSON completo é gerado apenas por `POST /api/account/export`, com senha atual no corpo (nunca em URL), CSRF/Origin e rate limit fail-closed de 5 tentativas/15 min; `GET /api/account` devolve apenas metadados mínimos do perfil.
+- **2FA com senha atual:** iniciar, ativar e desativar o TOTP exige confirmação da senha; o login rejeita a reutilização do mesmo código TOTP de 30s (anti-replay).
+- **Sessão de 24h e logout revogável:** JWT padrão de 24h (configurável por `SESSION_MAX_AGE_HOURS`), logout individual revoga o `jti` no Upstash Redis (fail-closed em produção) e `logout-all` incrementa `sessionVersion`.
+- **Bloqueio de login pseudonimizado:** `LoginFailureLock` guarda apenas hash SHA-256 determinístico do e-mail normalizado, com TTL de 60 min e remoção ao excluir a conta.
+- **IA externa opt-in:** o smart-parse com Google Gemini fica desativado por padrão; só é acionado com `SMART_PARSE_AI_ENABLED=true` e `GEMINI_API_KEY`, enviando apenas texto/linhas sanitizados (até 14.000 caracteres e 200 linhas estruturadas; o endpoint aceita 32 KB / 500 linhas).
+- **Campos livres e privacidade visual:** não informe nome completo, CPF, cartão, conta ou outros dados pessoais em nomes de investimentos, categorias, descrições ou observações; o Modo Discreto é proteção visual e o `contentHash` é SHA-256 determinístico do documento local, usado apenas para deduplicação.
 
 ### 3.3 Boas práticas recomendadas
 
@@ -837,7 +846,7 @@ pré-visualização antes de enviar.
 
 Cada linha gera uma impressão digital SHA-256 de `data + valor + descrição limpa`. Além disso, o app
 calcula **no seu navegador** um hash SHA-256 do conteúdo do arquivo (`contentHash`) — o arquivo e o
-nome do arquivo nunca são enviados. Ao reimportar um documento, o wizard compara o hash e os
+nome do arquivo nunca são enviados. O `contentHash` é um SHA-256 determinístico do documento local, usado apenas para deduplicação (não é salgado nem criptográfico). Ao reimportar um documento, o wizard compara o hash e os
 lançamentos com o que já foi importado e mostra um dos três status: **Documento novo**, **Documento
 idêntico já importado em [data]** ou **Já importado com diferenças**. Reimportar um documento idêntico
 não duplica nada e o envio fica bloqueado. Veja a seção 6.16 para revisar diferenças e substituir
@@ -869,9 +878,10 @@ linha ou **Descartar todas as duplicidades exatas** para manter o padrão seguro
 ### 6.12 Reconhecimento multi-instituição e arquitetura em 4 camadas
 
 O app classifica automaticamente o tipo do documento (extrato, fatura, holerite, financiamento ou
-outras despesas) por heurística local. Quando a variável opcional `GEMINI_API_KEY` está configurada,
-a classificação pode usar IA com saída estruturada. Em ambos os casos, somente texto sanitizado é
-enviado ao servidor.
+outras despesas) por heurística local. A IA externa é opt-in e fica desativada por padrão: exige
+`SMART_PARSE_AI_ENABLED=true` **e** `GEMINI_API_KEY`; quando ambos estão presentes, a classificação
+pode usar Gemini com saída estruturada (até 14.000 caracteres e 200 linhas). Em ambos os casos,
+somente texto sanitizado é enviado ao servidor.
 
 Para **extrato bancário**, o motor escolhe deterministicamente o adaptador por score de confiança,
 em quatro camadas:
@@ -891,8 +901,7 @@ em quatro camadas:
    crescente/decrescente, filtro de linhas de saldo/ruído e warnings de baixa confiança — nunca falha
    em silêncio.
 4. **Assistente + mapeamento manual:** quando a camada 3 tem baixa confiança (< 55%) e
-   `GEMINI_API_KEY` está configurada, uma amostra compacta sanitizada (≤ 80 linhas e ≤ 30.000
-   caracteres, dentro do limite de 32 KB / 500 linhas) pode ser enviada ao smart-parse; sem chave ou
+   `SMART_PARSE_AI_ENABLED=true` e `GEMINI_API_KEY` estão configurados, uma amostra compacta sanitizada (80 linhas / 30.000 caracteres, dentro do limite de 32 KB / 500 linhas do endpoint) pode ser enviada ao smart-parse; a IA recebe no máximo 14.000 caracteres e 200 linhas estruturadas; sem opt-in ou
    em falha da IA, o fallback heurístico é imediato. Para arquivos tabulares ambíguos
    (CSV/TSV/Excel/ODS), o cartão **Mapeamento manual assistido** permite escolher as colunas de Data,
    Descrição, Valor (ou Crédito/Débito), coluna Tipo D/C opcional, a linha inicial e inverter o sinal
@@ -1131,6 +1140,19 @@ em faturas e documentos e permite corrigir valor e tipo antes do envio:
   os selos persistentes **“Valor ajustado manualmente”** e/ou **“Tipo ajustado manualmente”**. A
   auditoria registra apenas contadores anônimos (quantidade de overrides e se houve divergência
   assumida), nunca valores ou descrições.
+- **Faturas de cartão de crédito em PDF (30/12/2026):** a leitura é 100% local (pdf.js e OCR
+  self-hosted quando necessário), com leitura geométrica (Passagem 1) e releitura automática local
+  (Passagem 2) quando há divergência, valor suspeito ou nenhuma compra reconhecida; o preview indica a
+  passagem vencedora. Encargos reais (juros, multa, IOF) são lidos somente da seção **“Encargos
+  cobrados nesta fatura”** — simulações de pagamento mínimo/parcelamento são ignoradas —, lançados
+  como despesa separada com o selo **“Encargo real da fatura”** (categoria *Seguros, Taxas e
+  Assinaturas*) e podem ser desmarcados na coluna de seleção. A prova tem **Nível 1** (compras líquidas
+  − estornos = Lançamentos no cartão/atuais) e **Nível 2** (saldo financiado + lançamentos líquidos +
+  encargos reais = total desta fatura), além de provas informativas de próximas faturas e limites. O
+  bloco **“Resumo informativo (não entra nas despesas do mês)”** e o card do cartão exibem próximas
+  faturas, demais faturas, total futuro, limites e última fatura paga/saldo financiado, sem somar esses
+  valores às despesas do mês. Desmarcar uma linha recalcula apenas o **Total a importar**; a prova do
+  documento original permanece inalterada.
 
 ---
 
@@ -1288,10 +1310,10 @@ Em **Segurança** você encontra:
 
 ### 11.2 Ativar 2FA
 
-1. Clique em **Configurar 2FA**.
+1. Informe sua senha atual e clique em **Configurar 2FA**.
 2. Copie a chave secreta ou importe a URI no autenticador.
 3. Digite o código de 6 dígitos.
-4. Confirme. O 2FA passa a ser exigido no próximo login.
+4. Confirme (a senha atual é revalidada ao ativar). O 2FA passa a ser exigido no próximo login.
 
 ### 11.3 Desativar 2FA
 
@@ -1934,7 +1956,7 @@ Power BI, CDNs, fontes remotas ou LLMs).
 
 O Consultor Financeiro é um **PWA instalável**: você pode adicionar o app à Tela de Início e abri-lo
 em **tela cheia (modo standalone)**, com o ícone **Finanças**, mantendo exatamente o mesmo backend,
-a mesma autenticação e as mesmas regras de segurança (sessão de 15 dias, 2FA, CSRF, LGPD).
+a mesma autenticação e as mesmas regras de segurança (sessão de 24 horas, 2FA, CSRF, LGPD).
 
 ### 22.1 Android (Chrome / Edge)
 

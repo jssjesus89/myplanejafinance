@@ -1,122 +1,125 @@
-// Gerado a partir dos fixtures reais com parsePayslip (payload sanitizado do wizard).
-// Não contém nome, matrícula, CNPJ, conta ou número completo de contrato.
+/**
+ * Payloads 100% sintéticos gerados a partir das fixtures fictícias de holerite
+ * (tests/fixtures/payslips.ts). Não contêm dados reais, PII, nome, matrícula,
+ * CNPJ, conta ou número completo de contrato.
+ */
 export const PAYSLIP_PAYLOADS = {
-  "jul2026": {
+  "jul2030": {
     "source": "PDF",
     "documentType": "PAYSLIP",
     "metadata": {
       "payslip": {
-        "baseSalary": 5929.94,
-        "advance": 2501.66,
-        "inss": 677.08,
-        "irrf": 479.05,
-        "payrollLoans": 1147.15,
-        "netRealIncome": 3406.06,
-        "referenceMonth": "2026-07",
-        "referenceLabel": "07/2026",
-        "payDate": "2026-07-30",
+        "baseSalary": 4200,
+        "advance": 2100,
+        "inss": 462.3,
+        "irrf": 175.4,
+        "payrollLoans": 420,
+        "netRealIncome": 3400.4,
+        "referenceMonth": "2030-07",
+        "referenceLabel": "07/2030",
+        "payDate": "2030-07-30",
         "kind": "MONTHLY",
         "isProvisional": false,
-        "grossTotal": 6254.14,
-        "deductionsTotal": 5349.74,
-        "netTotal": 904.4,
-        "fgtsMonth": 500.33,
+        "grossTotal": 5040,
+        "deductionsTotal": 3739.6,
+        "netTotal": 1300.4,
+        "fgtsMonth": 403.2,
         "fgts13": null,
-        "fgtsBase": 6254.14,
+        "fgtsBase": 5040,
         "fgts13Base": null,
-        "inssBase": 6254.14,
-        "irBase": 5577.06,
-        "inssTotal": 677.08,
-        "irrfTotal": 479.05,
-        "consignadoTotal": 1147.15,
+        "inssBase": 5040,
+        "irBase": 5040,
+        "inssTotal": 462.3,
+        "irrfTotal": 175.4,
+        "consignadoTotal": 420,
         "items": [
           {
             "code": "0010",
             "description": "Salário Base",
-            "amount": 5929.94,
+            "amount": 4200,
             "quantity": 200,
             "kind": "EARNING"
           },
           {
             "code": "1806",
             "description": "Adic Insalubridade Médio",
-            "amount": 324.2,
+            "amount": 840,
             "quantity": 200,
             "kind": "EARNING"
           },
           {
             "code": "0240",
             "description": "Desconto eConsignado",
-            "amount": 1147.15,
+            "amount": 420,
             "quantity": null,
             "kind": "DEDUCTION"
           },
           {
             "code": "2821",
             "description": "Adiant Quinzenal",
-            "amount": 2501.66,
+            "amount": 2100,
             "quantity": null,
             "kind": "TRANSFER"
           },
           {
             "code": "3323",
-            "description": "Assist Médica - Dep. Bradesco",
-            "amount": 504.04,
+            "description": "Assist Médica - Plano Sintético",
+            "amount": 135.5,
             "quantity": null,
             "kind": "DEDUCTION"
           },
           {
             "code": "5500",
             "description": "IR Retido",
-            "amount": 479.05,
+            "amount": 175.4,
             "quantity": null,
             "kind": "DEDUCTION"
           },
           {
             "code": "5560",
             "description": "INSS",
-            "amount": 677.08,
+            "amount": 462.3,
             "quantity": null,
             "kind": "DEDUCTION"
           },
           {
             "code": "5610",
             "description": "Vale Refeitório",
-            "amount": 2.76,
-            "quantity": 0.02,
+            "amount": 247.8,
+            "quantity": 22,
             "kind": "DEDUCTION"
           },
           {
             "code": "5616",
             "description": "Vale Alimentação",
-            "amount": 38,
+            "amount": 198.6,
             "quantity": null,
             "kind": "DEDUCTION"
           }
         ],
         "loans": [
           {
-            "bank": "908",
-            "contractRef": "c40144ecd55a3e2e9",
-            "totalAmount": 619.91,
-            "discountedAmount": 619.91,
-            "outstandingReported": 0
+            "bank": "999",
+            "contractRef": "c618d095f1b64ecdb",
+            "totalAmount": 3000,
+            "discountedAmount": 190,
+            "outstandingReported": 1234.56
           },
           {
-            "bank": "908",
-            "contractRef": "cadf6dd29ea63f755",
-            "totalAmount": 527.24,
-            "discountedAmount": 527.24,
-            "outstandingReported": 0
+            "bank": "999",
+            "contractRef": "c628d0af2a150b746",
+            "totalAmount": 1800,
+            "discountedAmount": 230,
+            "outstandingReported": 2345.67
           }
         ]
       }
     },
     "rows": [
       {
-        "date": "2026-07-30",
+        "date": "2030-07-30",
         "description": "0010 Salário Base",
-        "amount": 5929.94,
+        "amount": 4200,
         "type": "INCOME",
         "categorySlug": "salario",
         "isReimbursable": false,
@@ -125,9 +128,9 @@ export const PAYSLIP_PAYLOADS = {
         "source": "PDF"
       },
       {
-        "date": "2026-07-30",
+        "date": "2030-07-30",
         "description": "1806 Adic Insalubridade Médio",
-        "amount": 324.2,
+        "amount": 840,
         "type": "INCOME",
         "categorySlug": "salario",
         "isReimbursable": false,
@@ -136,9 +139,9 @@ export const PAYSLIP_PAYLOADS = {
         "source": "PDF"
       },
       {
-        "date": "2026-07-30",
+        "date": "2030-07-30",
         "description": "0240 Desconto eConsignado",
-        "amount": 1147.15,
+        "amount": 420,
         "type": "EXPENSE",
         "categorySlug": "seguros-taxas-assinaturas",
         "isReimbursable": false,
@@ -147,9 +150,9 @@ export const PAYSLIP_PAYLOADS = {
         "source": "PDF"
       },
       {
-        "date": "2026-07-30",
+        "date": "2030-07-30",
         "description": "2821 Adiant Quinzenal",
-        "amount": 2501.66,
+        "amount": 2100,
         "type": "TRANSFER",
         "isReimbursable": false,
         "paymentMethod": "PAYROLL",
@@ -157,9 +160,9 @@ export const PAYSLIP_PAYLOADS = {
         "source": "PDF"
       },
       {
-        "date": "2026-07-30",
-        "description": "3323 Assist Médica - Dep. Bradesco",
-        "amount": 504.04,
+        "date": "2030-07-30",
+        "description": "3323 Assist Médica - Plano Sintético",
+        "amount": 135.5,
         "type": "EXPENSE",
         "categorySlug": "saude-farmacia",
         "isReimbursable": false,
@@ -168,9 +171,9 @@ export const PAYSLIP_PAYLOADS = {
         "source": "PDF"
       },
       {
-        "date": "2026-07-30",
+        "date": "2030-07-30",
         "description": "5500 IR Retido",
-        "amount": 479.05,
+        "amount": 175.4,
         "type": "EXPENSE",
         "categorySlug": "seguros-taxas-assinaturas",
         "isReimbursable": false,
@@ -179,9 +182,9 @@ export const PAYSLIP_PAYLOADS = {
         "source": "PDF"
       },
       {
-        "date": "2026-07-30",
+        "date": "2030-07-30",
         "description": "5560 INSS",
-        "amount": 677.08,
+        "amount": 462.3,
         "type": "EXPENSE",
         "categorySlug": "seguros-taxas-assinaturas",
         "isReimbursable": false,
@@ -190,9 +193,9 @@ export const PAYSLIP_PAYLOADS = {
         "source": "PDF"
       },
       {
-        "date": "2026-07-30",
+        "date": "2030-07-30",
         "description": "5610 Vale Refeitório",
-        "amount": 2.76,
+        "amount": 247.8,
         "type": "EXPENSE",
         "categorySlug": "alimentacao",
         "isReimbursable": false,
@@ -201,9 +204,9 @@ export const PAYSLIP_PAYLOADS = {
         "source": "PDF"
       },
       {
-        "date": "2026-07-30",
+        "date": "2030-07-30",
         "description": "5616 Vale Alimentação",
-        "amount": 38,
+        "amount": 198.6,
         "type": "EXPENSE",
         "categorySlug": "alimentacao",
         "isReimbursable": false,
@@ -213,122 +216,122 @@ export const PAYSLIP_PAYLOADS = {
       }
     ]
   },
-  "nov2026": {
+  "nov2030": {
     "source": "PDF",
     "documentType": "PAYSLIP",
     "metadata": {
       "payslip": {
-        "baseSalary": 5929.94,
-        "advance": 2501.66,
-        "inss": 677.08,
-        "irrf": 479.05,
-        "payrollLoans": 637.15,
-        "netRealIncome": 3818.82,
-        "referenceMonth": "2026-11",
-        "referenceLabel": "11/2026",
-        "payDate": "2026-11-30",
+        "baseSalary": 4200,
+        "advance": 2100,
+        "inss": 461.2,
+        "irrf": 180.6,
+        "payrollLoans": 330,
+        "netRealIncome": 3427.9,
+        "referenceMonth": "2030-11",
+        "referenceLabel": "11/2030",
+        "payDate": "2030-11-30",
         "kind": "MONTHLY",
         "isProvisional": false,
-        "grossTotal": 6254.14,
-        "deductionsTotal": 4936.98,
-        "netTotal": 1317.16,
-        "fgtsMonth": 500.33,
-        "fgts13": 250.16,
-        "fgtsBase": 6254.14,
-        "fgts13Base": 3127.07,
-        "inssBase": 6254.14,
-        "irBase": 5577.06,
-        "inssTotal": 677.08,
-        "irrfTotal": 479.05,
-        "consignadoTotal": 637.15,
+        "grossTotal": 5040,
+        "deductionsTotal": 3712.1,
+        "netTotal": 1327.9,
+        "fgtsMonth": 403.2,
+        "fgts13": 252,
+        "fgtsBase": 5040,
+        "fgts13Base": 3150,
+        "inssBase": 5040,
+        "irBase": 5040,
+        "inssTotal": 461.2,
+        "irrfTotal": 180.6,
+        "consignadoTotal": 330,
         "items": [
           {
             "code": "0010",
             "description": "Salário Base",
-            "amount": 5929.94,
+            "amount": 4200,
             "quantity": 200,
             "kind": "EARNING"
           },
           {
             "code": "1806",
             "description": "Adic Insalubridade Médio",
-            "amount": 324.2,
+            "amount": 840,
             "quantity": 200,
             "kind": "EARNING"
           },
           {
             "code": "0240",
             "description": "Desconto eConsignado",
-            "amount": 637.15,
+            "amount": 330,
             "quantity": null,
             "kind": "DEDUCTION"
           },
           {
             "code": "2821",
             "description": "Adiant Quinzenal",
-            "amount": 2501.66,
+            "amount": 2100,
             "quantity": null,
             "kind": "TRANSFER"
           },
           {
             "code": "3323",
-            "description": "Assist Médica - Dep. Bradesco",
-            "amount": 533.69,
+            "description": "Assist Médica - Plano Sintético",
+            "amount": 135.5,
             "quantity": null,
             "kind": "DEDUCTION"
           },
           {
             "code": "3540",
-            "description": "Co-Partic Bradesco",
-            "amount": 67.59,
+            "description": "Co-Participação Plano Sintético",
+            "amount": 58.4,
             "quantity": null,
             "kind": "DEDUCTION"
           },
           {
             "code": "5500",
             "description": "IR Retido",
-            "amount": 479.05,
+            "amount": 180.6,
             "quantity": null,
             "kind": "DEDUCTION"
           },
           {
             "code": "5560",
             "description": "INSS",
-            "amount": 677.08,
+            "amount": 461.2,
             "quantity": null,
             "kind": "DEDUCTION"
           },
           {
             "code": "5610",
             "description": "Vale Refeitório",
-            "amount": 2.76,
-            "quantity": 0.02,
+            "amount": 247.8,
+            "quantity": 22,
             "kind": "DEDUCTION"
           },
           {
             "code": "5616",
             "description": "Vale Alimentação",
-            "amount": 38,
+            "amount": 198.6,
             "quantity": null,
             "kind": "DEDUCTION"
           }
         ],
         "loans": [
           {
-            "bank": "341",
-            "contractRef": "c4aa1b03ac6ccbcd6",
-            "totalAmount": 637.15,
-            "discountedAmount": 637.15,
-            "outstandingReported": 0
+            "bank": "777",
+            "contractRef": "c638d0c85273c81b1",
+            "totalAmount": 3960,
+            "discountedAmount": 330,
+            "outstandingReported": 4089
           }
         ]
       }
     },
     "rows": [
       {
-        "date": "2026-11-30",
+        "date": "2030-11-30",
         "description": "0010 Salário Base",
-        "amount": 5929.94,
+        "amount": 4200,
         "type": "INCOME",
         "categorySlug": "salario",
         "isReimbursable": false,
@@ -337,9 +340,9 @@ export const PAYSLIP_PAYLOADS = {
         "source": "PDF"
       },
       {
-        "date": "2026-11-30",
+        "date": "2030-11-30",
         "description": "1806 Adic Insalubridade Médio",
-        "amount": 324.2,
+        "amount": 840,
         "type": "INCOME",
         "categorySlug": "salario",
         "isReimbursable": false,
@@ -348,9 +351,9 @@ export const PAYSLIP_PAYLOADS = {
         "source": "PDF"
       },
       {
-        "date": "2026-11-30",
+        "date": "2030-11-30",
         "description": "0240 Desconto eConsignado",
-        "amount": 637.15,
+        "amount": 330,
         "type": "EXPENSE",
         "categorySlug": "seguros-taxas-assinaturas",
         "isReimbursable": false,
@@ -359,9 +362,9 @@ export const PAYSLIP_PAYLOADS = {
         "source": "PDF"
       },
       {
-        "date": "2026-11-30",
+        "date": "2030-11-30",
         "description": "2821 Adiant Quinzenal",
-        "amount": 2501.66,
+        "amount": 2100,
         "type": "TRANSFER",
         "isReimbursable": false,
         "paymentMethod": "PAYROLL",
@@ -369,9 +372,9 @@ export const PAYSLIP_PAYLOADS = {
         "source": "PDF"
       },
       {
-        "date": "2026-11-30",
-        "description": "3323 Assist Médica - Dep. Bradesco",
-        "amount": 533.69,
+        "date": "2030-11-30",
+        "description": "3323 Assist Médica - Plano Sintético",
+        "amount": 135.5,
         "type": "EXPENSE",
         "categorySlug": "saude-farmacia",
         "isReimbursable": false,
@@ -380,9 +383,9 @@ export const PAYSLIP_PAYLOADS = {
         "source": "PDF"
       },
       {
-        "date": "2026-11-30",
-        "description": "3540 Co-Partic Bradesco",
-        "amount": 67.59,
+        "date": "2030-11-30",
+        "description": "3540 Co-Participação Plano Sintético",
+        "amount": 58.4,
         "type": "EXPENSE",
         "categorySlug": "saude-farmacia",
         "isReimbursable": false,
@@ -391,9 +394,9 @@ export const PAYSLIP_PAYLOADS = {
         "source": "PDF"
       },
       {
-        "date": "2026-11-30",
+        "date": "2030-11-30",
         "description": "5500 IR Retido",
-        "amount": 479.05,
+        "amount": 180.6,
         "type": "EXPENSE",
         "categorySlug": "seguros-taxas-assinaturas",
         "isReimbursable": false,
@@ -402,9 +405,9 @@ export const PAYSLIP_PAYLOADS = {
         "source": "PDF"
       },
       {
-        "date": "2026-11-30",
+        "date": "2030-11-30",
         "description": "5560 INSS",
-        "amount": 677.08,
+        "amount": 461.2,
         "type": "EXPENSE",
         "categorySlug": "seguros-taxas-assinaturas",
         "isReimbursable": false,
@@ -413,9 +416,9 @@ export const PAYSLIP_PAYLOADS = {
         "source": "PDF"
       },
       {
-        "date": "2026-11-30",
+        "date": "2030-11-30",
         "description": "5610 Vale Refeitório",
-        "amount": 2.76,
+        "amount": 247.8,
         "type": "EXPENSE",
         "categorySlug": "alimentacao",
         "isReimbursable": false,
@@ -424,9 +427,9 @@ export const PAYSLIP_PAYLOADS = {
         "source": "PDF"
       },
       {
-        "date": "2026-11-30",
+        "date": "2030-11-30",
         "description": "5616 Vale Alimentação",
-        "amount": 38,
+        "amount": 198.6,
         "type": "EXPENSE",
         "categorySlug": "alimentacao",
         "isReimbursable": false,
@@ -436,101 +439,101 @@ export const PAYSLIP_PAYLOADS = {
       }
     ]
   },
-  "dez2026Provisional": {
+  "dez2030Provisional": {
     "source": "PDF",
     "documentType": "PAYSLIP",
     "metadata": {
       "payslip": {
-        "baseSalary": 5929.94,
+        "baseSalary": 4200,
         "advance": null,
-        "inss": 677.08,
-        "irrf": 479.05,
-        "payrollLoans": 637.15,
-        "netRealIncome": 3889.17,
-        "referenceMonth": "2026-12",
-        "referenceLabel": "12/2026",
-        "payDate": "2026-12-30",
+        "inss": 461.2,
+        "irrf": 180.6,
+        "payrollLoans": 330,
+        "netRealIncome": 3734.1,
+        "referenceMonth": "2030-12",
+        "referenceLabel": "12/2030",
+        "payDate": "2030-12-30",
         "kind": "MONTHLY",
         "isProvisional": true,
-        "grossTotal": 6254.14,
-        "deductionsTotal": 2364.97,
-        "netTotal": 3889.17,
-        "fgtsMonth": 500.33,
+        "grossTotal": 5040,
+        "deductionsTotal": 1305.9,
+        "netTotal": 3734.1,
+        "fgtsMonth": 403.2,
         "fgts13": null,
-        "fgtsBase": 6254.14,
+        "fgtsBase": 5040,
         "fgts13Base": null,
-        "inssBase": 6254.14,
-        "irBase": 5577.06,
-        "inssTotal": 677.08,
-        "irrfTotal": 479.05,
-        "consignadoTotal": 637.15,
+        "inssBase": 5040,
+        "irBase": 5040,
+        "inssTotal": 461.2,
+        "irrfTotal": 180.6,
+        "consignadoTotal": 330,
         "items": [
           {
             "code": "0010",
             "description": "Salário Base",
-            "amount": 5929.94,
+            "amount": 4200,
             "quantity": 200,
             "kind": "EARNING"
           },
           {
             "code": "1806",
             "description": "Adic Insalubridade Médio",
-            "amount": 324.2,
+            "amount": 840,
             "quantity": 200,
             "kind": "EARNING"
           },
           {
             "code": "0240",
             "description": "Desconto eConsignado",
-            "amount": 637.15,
+            "amount": 330,
             "quantity": null,
             "kind": "DEDUCTION"
           },
           {
             "code": "3323",
-            "description": "Assist Médica - Dep. Bradesco",
-            "amount": 533.69,
+            "description": "Assist Médica - Plano Sintético",
+            "amount": 135.5,
             "quantity": null,
             "kind": "DEDUCTION"
           },
           {
             "code": "5500",
             "description": "IR Retido",
-            "amount": 479.05,
+            "amount": 180.6,
             "quantity": null,
             "kind": "DEDUCTION"
           },
           {
             "code": "5560",
             "description": "INSS",
-            "amount": 677.08,
+            "amount": 461.2,
             "quantity": null,
             "kind": "DEDUCTION"
           },
           {
             "code": "5616",
             "description": "Vale Alimentação",
-            "amount": 38,
+            "amount": 198.6,
             "quantity": null,
             "kind": "DEDUCTION"
           }
         ],
         "loans": [
           {
-            "bank": "341",
-            "contractRef": "c4aa1b03ac6ccbcd6",
-            "totalAmount": 637.15,
-            "discountedAmount": 637.15,
-            "outstandingReported": 0
+            "bank": "777",
+            "contractRef": "c638d0c85273c81b1",
+            "totalAmount": 3960,
+            "discountedAmount": 330,
+            "outstandingReported": 4089
           }
         ]
       }
     },
     "rows": [
       {
-        "date": "2026-12-30",
+        "date": "2030-12-30",
         "description": "0010 Salário Base",
-        "amount": 5929.94,
+        "amount": 4200,
         "type": "INCOME",
         "categorySlug": "salario",
         "isReimbursable": false,
@@ -539,9 +542,9 @@ export const PAYSLIP_PAYLOADS = {
         "source": "PDF"
       },
       {
-        "date": "2026-12-30",
+        "date": "2030-12-30",
         "description": "1806 Adic Insalubridade Médio",
-        "amount": 324.2,
+        "amount": 840,
         "type": "INCOME",
         "categorySlug": "salario",
         "isReimbursable": false,
@@ -550,9 +553,9 @@ export const PAYSLIP_PAYLOADS = {
         "source": "PDF"
       },
       {
-        "date": "2026-12-30",
+        "date": "2030-12-30",
         "description": "0240 Desconto eConsignado",
-        "amount": 637.15,
+        "amount": 330,
         "type": "EXPENSE",
         "categorySlug": "seguros-taxas-assinaturas",
         "isReimbursable": false,
@@ -561,9 +564,9 @@ export const PAYSLIP_PAYLOADS = {
         "source": "PDF"
       },
       {
-        "date": "2026-12-30",
-        "description": "3323 Assist Médica - Dep. Bradesco",
-        "amount": 533.69,
+        "date": "2030-12-30",
+        "description": "3323 Assist Médica - Plano Sintético",
+        "amount": 135.5,
         "type": "EXPENSE",
         "categorySlug": "saude-farmacia",
         "isReimbursable": false,
@@ -572,9 +575,9 @@ export const PAYSLIP_PAYLOADS = {
         "source": "PDF"
       },
       {
-        "date": "2026-12-30",
+        "date": "2030-12-30",
         "description": "5500 IR Retido",
-        "amount": 479.05,
+        "amount": 180.6,
         "type": "EXPENSE",
         "categorySlug": "seguros-taxas-assinaturas",
         "isReimbursable": false,
@@ -583,9 +586,9 @@ export const PAYSLIP_PAYLOADS = {
         "source": "PDF"
       },
       {
-        "date": "2026-12-30",
+        "date": "2030-12-30",
         "description": "5560 INSS",
-        "amount": 677.08,
+        "amount": 461.2,
         "type": "EXPENSE",
         "categorySlug": "seguros-taxas-assinaturas",
         "isReimbursable": false,
@@ -594,9 +597,9 @@ export const PAYSLIP_PAYLOADS = {
         "source": "PDF"
       },
       {
-        "date": "2026-12-30",
+        "date": "2030-12-30",
         "description": "5616 Vale Alimentação",
-        "amount": 38,
+        "amount": 198.6,
         "type": "EXPENSE",
         "categorySlug": "alimentacao",
         "isReimbursable": false,
@@ -606,115 +609,115 @@ export const PAYSLIP_PAYLOADS = {
       }
     ]
   },
-  "dez2026Definitive": {
+  "dez2030Definitive": {
     "source": "PDF",
     "documentType": "PAYSLIP",
     "metadata": {
       "payslip": {
-        "baseSalary": 5929.94,
-        "advance": 2501.66,
-        "inss": 677.08,
-        "irrf": 479.05,
-        "payrollLoans": 637.15,
-        "netRealIncome": 3861.17,
-        "referenceMonth": "2026-12",
-        "referenceLabel": "12/2026",
-        "payDate": "2026-12-30",
+        "baseSalary": 4200,
+        "advance": 2100,
+        "inss": 463.1,
+        "irrf": 182.7,
+        "payrollLoans": 330,
+        "netRealIncome": 3671.7,
+        "referenceMonth": "2030-12",
+        "referenceLabel": "12/2030",
+        "payDate": "2030-12-30",
         "kind": "MONTHLY",
         "isProvisional": false,
-        "grossTotal": 6254.14,
-        "deductionsTotal": 4894.63,
-        "netTotal": 1359.51,
-        "fgtsMonth": 500.33,
+        "grossTotal": 5040,
+        "deductionsTotal": 3468.3,
+        "netTotal": 1571.7,
+        "fgtsMonth": 403.2,
         "fgts13": null,
-        "fgtsBase": null,
+        "fgtsBase": 5040,
         "fgts13Base": null,
-        "inssBase": 6254.14,
-        "irBase": 5577.06,
-        "inssTotal": 677.08,
-        "irrfTotal": 479.05,
-        "consignadoTotal": 637.15,
+        "inssBase": 5040,
+        "irBase": 5040,
+        "inssTotal": 463.1,
+        "irrfTotal": 182.7,
+        "consignadoTotal": 330,
         "items": [
           {
             "code": "0010",
             "description": "Salário Base",
-            "amount": 5929.94,
+            "amount": 4200,
             "quantity": 200,
             "kind": "EARNING"
           },
           {
             "code": "1806",
             "description": "Adic Insalubridade Médio",
-            "amount": 324.2,
+            "amount": 840,
             "quantity": 200,
             "kind": "EARNING"
           },
           {
             "code": "0240",
             "description": "Desconto eConsignado",
-            "amount": 637.15,
+            "amount": 330,
             "quantity": null,
             "kind": "DEDUCTION"
           },
           {
             "code": "2821",
             "description": "Adiant Quinzenal",
-            "amount": 2501.66,
+            "amount": 2100,
             "quantity": null,
             "kind": "TRANSFER"
           },
           {
             "code": "3323",
-            "description": "Assist Médica - Dep. Bradesco",
-            "amount": 533.69,
+            "description": "Assist Médica - Plano Sintético",
+            "amount": 135.5,
             "quantity": null,
             "kind": "DEDUCTION"
           },
           {
             "code": "3540",
-            "description": "Co-Partic Bradesco",
-            "amount": 28,
+            "description": "Co-Participação Plano Sintético",
+            "amount": 58.4,
             "quantity": null,
             "kind": "DEDUCTION"
           },
           {
             "code": "5500",
             "description": "IR Retido",
-            "amount": 479.05,
+            "amount": 182.7,
             "quantity": null,
             "kind": "DEDUCTION"
           },
           {
             "code": "5560",
             "description": "INSS",
-            "amount": 677.08,
+            "amount": 463.1,
             "quantity": null,
             "kind": "DEDUCTION"
           },
           {
             "code": "5616",
             "description": "Vale Alimentação",
-            "amount": 38,
+            "amount": 198.6,
             "quantity": null,
             "kind": "DEDUCTION"
           }
         ],
         "loans": [
           {
-            "bank": "341",
-            "contractRef": "c4aa1b03ac6ccbcd6",
-            "totalAmount": 637.15,
-            "discountedAmount": 637.15,
-            "outstandingReported": 0
+            "bank": "777",
+            "contractRef": "c638d0c85273c81b1",
+            "totalAmount": 3960,
+            "discountedAmount": 330,
+            "outstandingReported": 4089
           }
         ]
       }
     },
     "rows": [
       {
-        "date": "2026-12-30",
+        "date": "2030-12-30",
         "description": "0010 Salário Base",
-        "amount": 5929.94,
+        "amount": 4200,
         "type": "INCOME",
         "categorySlug": "salario",
         "isReimbursable": false,
@@ -723,9 +726,9 @@ export const PAYSLIP_PAYLOADS = {
         "source": "PDF"
       },
       {
-        "date": "2026-12-30",
+        "date": "2030-12-30",
         "description": "1806 Adic Insalubridade Médio",
-        "amount": 324.2,
+        "amount": 840,
         "type": "INCOME",
         "categorySlug": "salario",
         "isReimbursable": false,
@@ -734,9 +737,9 @@ export const PAYSLIP_PAYLOADS = {
         "source": "PDF"
       },
       {
-        "date": "2026-12-30",
+        "date": "2030-12-30",
         "description": "0240 Desconto eConsignado",
-        "amount": 637.15,
+        "amount": 330,
         "type": "EXPENSE",
         "categorySlug": "seguros-taxas-assinaturas",
         "isReimbursable": false,
@@ -745,9 +748,9 @@ export const PAYSLIP_PAYLOADS = {
         "source": "PDF"
       },
       {
-        "date": "2026-12-30",
+        "date": "2030-12-30",
         "description": "2821 Adiant Quinzenal",
-        "amount": 2501.66,
+        "amount": 2100,
         "type": "TRANSFER",
         "isReimbursable": false,
         "paymentMethod": "PAYROLL",
@@ -755,9 +758,9 @@ export const PAYSLIP_PAYLOADS = {
         "source": "PDF"
       },
       {
-        "date": "2026-12-30",
-        "description": "3323 Assist Médica - Dep. Bradesco",
-        "amount": 533.69,
+        "date": "2030-12-30",
+        "description": "3323 Assist Médica - Plano Sintético",
+        "amount": 135.5,
         "type": "EXPENSE",
         "categorySlug": "saude-farmacia",
         "isReimbursable": false,
@@ -766,9 +769,9 @@ export const PAYSLIP_PAYLOADS = {
         "source": "PDF"
       },
       {
-        "date": "2026-12-30",
-        "description": "3540 Co-Partic Bradesco",
-        "amount": 28,
+        "date": "2030-12-30",
+        "description": "3540 Co-Participação Plano Sintético",
+        "amount": 58.4,
         "type": "EXPENSE",
         "categorySlug": "saude-farmacia",
         "isReimbursable": false,
@@ -777,9 +780,9 @@ export const PAYSLIP_PAYLOADS = {
         "source": "PDF"
       },
       {
-        "date": "2026-12-30",
+        "date": "2030-12-30",
         "description": "5500 IR Retido",
-        "amount": 479.05,
+        "amount": 182.7,
         "type": "EXPENSE",
         "categorySlug": "seguros-taxas-assinaturas",
         "isReimbursable": false,
@@ -788,9 +791,9 @@ export const PAYSLIP_PAYLOADS = {
         "source": "PDF"
       },
       {
-        "date": "2026-12-30",
+        "date": "2030-12-30",
         "description": "5560 INSS",
-        "amount": 677.08,
+        "amount": 463.1,
         "type": "EXPENSE",
         "categorySlug": "seguros-taxas-assinaturas",
         "isReimbursable": false,
@@ -799,9 +802,9 @@ export const PAYSLIP_PAYLOADS = {
         "source": "PDF"
       },
       {
-        "date": "2026-12-30",
+        "date": "2030-12-30",
         "description": "5616 Vale Alimentação",
-        "amount": 38,
+        "amount": 198.6,
         "type": "EXPENSE",
         "categorySlug": "alimentacao",
         "isReimbursable": false,

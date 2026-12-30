@@ -20,9 +20,10 @@ const SECTIONS_PT = [
   {
     title: "1. Quais dados tratamos",
     body: [
-      "Dados de conta: nome, e-mail, senha (armazenada apenas como hash bcrypt) e preferências de segurança.",
+      "Dados de conta: nome, e-mail, senha (armazenada apenas como hash bcrypt) e preferências de segurança. Falhas de login são guardadas apenas como hash SHA-256 determinístico do e-mail normalizado.",
       "Dados financeiros inseridos por você: lançamentos, categorias, contas, dívidas, recorrências, reembolsos e regras de categorização.",
       "Metadados técnicos: data/hora de acesso, endereço IP pseudonimizado por hash e eventos de auditoria de segurança.",
+      "Campos livres (nomes de investimentos, categorias, descrições e observações) não devem receber dados pessoais de terceiros nem do titular (nome completo, CPF, cartão ou conta); observações são criptografadas com AES-256-GCM e os demais campos financeiros ficam em texto claro no banco.",
       "Não solicitamos CPF, cartão, agência, conta, IBAN ou chave Pix. Extratos importados são lidos e sanitizados no seu navegador.",
     ],
   },
@@ -33,6 +34,7 @@ const SECTIONS_PT = [
       "Enviar e-mails transacionais de recuperação de senha, quando esse recurso opcional está habilitado.",
       "Cumprir obrigações legais, prevenir fraudes e manter registros de segurança.",
       "Não vendemos dados, não usamos rastreamento publicitário e não compartilhamos seus dados financeiros.",
+      "A classificação assistida por IA externa (Google Gemini) é opcional e fica desativada por padrão; só é acionada com SMART_PARSE_AI_ENABLED=true e GEMINI_API_KEY, enviando apenas texto/linhas sanitizados. Sem opt-in, o processamento é 100% local.",
     ],
   },
   {
@@ -49,6 +51,7 @@ const SECTIONS_PT = [
     body: [
       "Mantemos os dados enquanto sua conta estiver ativa ou pelo prazo necessário para obrigações legais.",
       "Você pode excluir a conta e os dados vinculados a qualquer momento em Configurações → Privacidade e dados (LGPD).",
+      "Registros de lockout (LoginFailureLock) contêm apenas o hash SHA-256 do e-mail normalizado, são limpos por TTL de 60 minutos e removidos ao excluir a conta. Sessões JWT têm validade padrão de 24 horas (configurável por SESSION_MAX_AGE_HOURS) e o logout revoga o jti no Upstash Redis.",
       "Registros de auditoria podem ser mantidos de forma pseudonimizada para segurança e defesa de direitos.",
     ],
   },
@@ -56,15 +59,16 @@ const SECTIONS_PT = [
     title: "5. Seus direitos",
     body: [
       "Confirmação de tratamento, acesso, correção, portabilidade, eliminação e informação sobre compartilhamento.",
-      "A exportação completa dos seus dados está disponível em Configurações → Privacidade e dados (LGPD).",
+      "A exportação completa dos seus dados está disponível em Configurações → Privacidade e dados (LGPD), mediante confirmação da senha atual, proteção CSRF e limite de 5 tentativas/15 min; GET /api/account devolve apenas metadados mínimos do perfil.",
       "Para exercer outros direitos, abra um relato privado em github.com/jssjesus89/myplanejafinance/security/advisories/new.",
     ],
   },
   {
     title: "6. Segurança",
     body: [
-      "Senhas com bcrypt custo 12, sessões JWT em cookies HttpOnly/Secure/SameSite=Strict e 2FA TOTP opcional com códigos de recuperação.",
+      "Senhas com bcrypt custo 12, sessões JWT em cookies HttpOnly/Secure/SameSite=Strict com validade padrão de 24 horas, revogação por jti no logout e 2FA TOTP opcional com confirmação de senha e códigos de recuperação.",
       "Criptografia AES-256-GCM para segredos e campos sensíveis, CSP com nonce, validação de Origin (CSRF) e escopo por usuário (anti-IDOR).",
+      "O Modo Discreto é uma proteção visual anti-shoulder surfing: os dados continuam no payload RSC, na rede e no estado em memória (cache SWR), não sendo criptografia. O contentHash é um SHA-256 determinístico calculado no navegador para deduplicação do documento local.",
       "Em caso de incidente relevante, comunicaremos os titulares e a ANPD conforme a LGPD.",
     ],
   },
@@ -81,9 +85,10 @@ const SECTIONS_EN = [
   {
     title: "1. Data we process",
     body: [
-      "Account data: name, email, password (stored only as a bcrypt hash) and security preferences.",
+      "Account data: name, email, password (stored only as a bcrypt hash) and security preferences. Login failures are stored only as a deterministic SHA-256 hash of the normalized email.",
       "Financial data you enter: transactions, categories, accounts, debts, recurring entries, reimbursements and classification rules.",
       "Technical metadata: access date/time, IP address pseudonymized by hash and security audit events.",
+      "Free-text fields (investment names, categories, descriptions and notes) must not contain personal data of third parties or the account holder (full name, CPF, card or account); notes are encrypted with AES-256-GCM while other financial fields remain plaintext in the database.",
       "We never request CPF, card, branch, account, IBAN or Pix keys. Imported statements are read and sanitized in your browser.",
     ],
   },
@@ -94,6 +99,7 @@ const SECTIONS_EN = [
       "Send transactional password recovery emails when that optional feature is enabled.",
       "Comply with legal obligations, prevent fraud and maintain security records.",
       "We do not sell data, do not use advertising tracking and do not share your financial data.",
+      "External AI-assisted classification (Google Gemini) is optional and disabled by default; it only runs with SMART_PARSE_AI_ENABLED=true and GEMINI_API_KEY, sending only sanitized text/rows. Without opt-in, processing is 100% local.",
     ],
   },
   {
@@ -110,6 +116,7 @@ const SECTIONS_EN = [
     body: [
       "We keep data while your account is active or for the period required by legal obligations.",
       "You can delete your account and linked data at any time in Settings → Privacy and data (LGPD).",
+      "Lockout records (LoginFailureLock) contain only the SHA-256 hash of the normalized email, are purged by a 60-minute TTL and removed on account deletion. JWT sessions default to 24 hours (configurable via SESSION_MAX_AGE_HOURS), and logout revokes the jti in Upstash Redis.",
       "Audit records may be kept in pseudonymized form for security and defense of rights.",
     ],
   },
@@ -117,15 +124,16 @@ const SECTIONS_EN = [
     title: "5. Your rights",
     body: [
       "Confirmation of processing, access, correction, portability, deletion and information about sharing.",
-      "Complete export of your data is available in Settings → Privacy and data (LGPD).",
+      "Complete export of your data is available in Settings → Privacy and data (LGPD), requiring current-password confirmation, CSRF protection and a 5-attempt/15-min rate limit; GET /api/account returns only minimal profile metadata.",
       "To exercise other rights, open a private report at github.com/jssjesus89/myplanejafinance/security/advisories/new.",
     ],
   },
   {
     title: "6. Security",
     body: [
-      "Passwords hashed with bcrypt cost 12, JWT sessions in HttpOnly/Secure/SameSite=Strict cookies and optional TOTP 2FA with recovery codes.",
+      "Passwords hashed with bcrypt cost 12, JWT sessions in HttpOnly/Secure/SameSite=Strict cookies defaulting to 24 hours, per-jti logout revocation and optional TOTP 2FA with password confirmation and recovery codes.",
       "AES-256-GCM encryption for secrets and sensitive fields, nonce-based CSP, Origin validation (CSRF) and per-user scoping (anti-IDOR).",
+      "Stealth Mode is a visual anti-shoulder-surfing protection: data remains in the RSC payload, network and in-memory state (SWR cache) and is not encryption. contentHash is a deterministic SHA-256 computed in the browser for local document deduplication.",
       "In case of a relevant incident, we will notify data subjects and ANPD according to the LGPD.",
     ],
   },

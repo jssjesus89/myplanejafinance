@@ -194,6 +194,7 @@ test.describe("PWA instalável — manifest, ícones, offline e Service Worker L
 
   test("Service Worker registra em produção, cacheia só offline/ícones, nunca /api ou páginas e logout limpa caches", async ({
     page,
+    playwright,
     baseURL,
   }) => {
     test.setTimeout(150_000);
@@ -305,6 +306,17 @@ test.describe("PWA instalável — manifest, ícones, offline e Service Worker L
         timeout: 15_000,
       })
       .toBe(0);
+
+    // O logout agora revoga o jti no servidor; renova a sessão para os testes
+    // seguintes que compartilham storageState neste arquivo.
+    const api = await playwright.request.newContext({ baseURL: origin });
+    const login = await api.post("/api/auth/login", {
+      data: DEMO,
+      headers: { Origin: origin },
+    });
+    expect(login.status()).toBe(200);
+    storageState = await api.storageState();
+    await api.dispose();
   });
 
   test("InstallAppCard: botão Android via beforeinstallprompt e passo a passo iOS", async ({

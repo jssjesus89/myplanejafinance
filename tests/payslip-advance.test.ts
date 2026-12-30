@@ -18,27 +18,27 @@ import {
 } from "@/lib/repository";
 import { reconciliationBadge } from "@/lib/reconciliation-display";
 import type { PayslipMetadata } from "@/lib/import/types";
-import { PAYSLIP_JUL_2026 } from "./fixtures/payslips";
+import { PAYSLIP_SYNTH_PRIMARY } from "./fixtures/payslips";
 
 const STRUCTURED_VARIANTS = `Demonstrativo de Pagamento
 REFERÊNCIA
-31/julho/2026
+07/2030
 DATA DE PAGAMENTO
-30/07/2026 5.929,94/MÊS
+30/07/2030 4.200,00/MÊS
 CONTA QTDE VENCIMENTOS DESCONTOS
-0010 Salário Base 5.929,94
-9001 Adiantamento Quinzenal 2.501,66
-9002 Adiant. Salarial 100,00
-9003 Adiantamento 13º Salário 50,00
-9004 ADIANT QUINZENAL 10,00
-5560 INSS 677,08
+0010 Salário Base 4.200,00
+2821 Adiantamento Quinzenal 1.050,00
+2822 Adiant. Salarial 350,00
+2823 Adiantamento 13º Salário 420,00
+2824 ADIANT QUINZENAL 310,00
+5560 INSS 462,00
 ----- BASE / OUTROS -----
-5501 Base IR 5.577,06
+5501 Base IR 4.200,00
 VENCIMENTOS DESCONTOS LÍQUIDO
-5.929,94 3.338,74 2.591,20`;
+4.200,00 2.592,00 1.608,00`;
 
-function julMeta(): PayslipMetadata {
-  return parsePayslip({ text: PAYSLIP_JUL_2026, rows: [] }).metadata.payslip!;
+function primaryMeta(): PayslipMetadata {
+  return parsePayslip({ text: PAYSLIP_SYNTH_PRIMARY, rows: [] }).metadata.payslip!;
 }
 
 async function demoUserId() {
@@ -76,7 +76,7 @@ async function addBankCredit(
 describe("adiantamento quinzenal no holerite (classificação e fechamento contábil)", () => {
   it("identifica códigos correlatos e variações de descrição normalizada", () => {
     expect(isAdvanceRubric({ code: "2821", description: "Adiant Quinzenal" })).toBe(true);
-    expect(isAdvanceRubric({ code: "2822", description: "Rubrica qualquer" })).toBe(true);
+    expect(isAdvanceRubric({ code: "2824", description: "Rubrica qualquer" })).toBe(true);
     for (const description of [
       "Adiantamento Quinzenal",
       "Adiant. Quinzenal",
@@ -94,42 +94,44 @@ describe("adiantamento quinzenal no holerite (classificação e fechamento cont�
     expect(isAdvanceDescription("Adicional de Insalubridade")).toBe(false);
   });
 
-  it("classifica 2821 e variações textuais como TRANSFER (nunca EXPENSE) e valida o fechamento", () => {
+  it("classifica 2821-2824 e variações textuais como TRANSFER (nunca EXPENSE) e valida o fechamento", () => {
     const output = parsePayslip({ text: STRUCTURED_VARIANTS, rows: [] });
     const p = output.metadata.payslip!;
     const items = p.items!;
 
     expect(items.find((item) => item.code === "0010")?.kind).toBe("EARNING");
     expect(items.find((item) => item.code === "5560")?.kind).toBe("DEDUCTION");
-    for (const code of ["9001", "9002", "9003", "9004"]) {
+    for (const code of ["2821", "2822", "2823", "2824"]) {
       expect(items.find((item) => item.code === code)?.kind, code).toBe("TRANSFER");
     }
     const summary = summarizePayslipItems(items);
-    expect(summary.effectiveDeductions).toBeCloseTo(677.08, 2);
-    expect(summary.advanceTotal).toBeCloseTo(2661.66, 2);
-    expect(p.grossTotal).toBeCloseTo(5929.94, 2);
-    expect(p.netTotal).toBeCloseTo(2591.2, 2);
-    expect(p.deductionsTotal).toBeCloseTo(3338.74, 2);
-    expect(p.advance).toBeCloseTo(2661.66, 2);
-    expect(payslipClosureCheck({
-      grossTotal: p.grossTotal!,
-      effectiveDeductions: summary.effectiveDeductions,
-      advanceTotal: summary.advanceTotal,
-      netTotal: p.netTotal!,
-    })).toMatchObject({ balanced: true, expectedNet: 2591.2, difference: 0 });
+    expect(summary.effectiveDeductions).toBeCloseTo(462, 2);
+    expect(summary.advanceTotal).toBeCloseTo(2130, 2);
+    expect(p.grossTotal).toBeCloseTo(4200, 2);
+    expect(p.netTotal).toBeCloseTo(1608, 2);
+    expect(p.deductionsTotal).toBeCloseTo(2592, 2);
+    expect(p.advance).toBeCloseTo(2130, 2);
+    expect(
+      payslipClosureCheck({
+        grossTotal: p.grossTotal!,
+        effectiveDeductions: summary.effectiveDeductions,
+        advanceTotal: summary.advanceTotal,
+        netTotal: p.netTotal!,
+      }),
+    ).toMatchObject({ balanced: true, expectedNet: 1608, difference: 0 });
     expect(output.warnings.join(" ")).not.toContain("Fechamento contábil divergente");
 
     // Linhas de fluxo: adiantamentos são TRANSFER; o único EXPENSE é o INSS.
     const transferRows = output.rows.filter((row) => row.type === "TRANSFER");
     expect(transferRows.map((row) => row.description.split(" ")[0]).sort()).toEqual([
-      "9001",
-      "9002",
-      "9003",
-      "9004",
+      "2821",
+      "2822",
+      "2823",
+      "2824",
     ]);
     const expenseRows = output.rows.filter((row) => row.type === "EXPENSE");
     expect(expenseRows).toHaveLength(1);
-    expect(expenseRows[0].amount).toBeCloseTo(677.08, 2);
+    expect(expenseRows[0].amount).toBeCloseTo(462, 2);
     expect(expenseRows.some((row) => /adiant/i.test(row.description))).toBe(false);
     expect(output.rows.filter((row) => row.type === "INCOME")).toHaveLength(1);
   });
@@ -137,7 +139,7 @@ describe("adiantamento quinzenal no holerite (classificação e fechamento cont�
   it("blinda o repositório: payload com adiantamento marcado como DEDUCTION é persistido como TRANSFER", async () => {
     if (!isDemoMode()) return;
     const id = await resetDemo();
-    const meta = julMeta();
+    const meta = primaryMeta();
     const corrupted: PayslipMetadata = {
       ...meta,
       items: (meta.items ?? []).map((item) =>
@@ -153,11 +155,11 @@ describe("adiantamento quinzenal no holerite (classificação e fechamento cont�
     const txs = (await getTransactions(id)).filter((tx) => tx.payslipId === result.payslipId);
     const advance = txs.find((tx) => tx.description.includes("2821"))!;
     expect(advance.type).toBe("TRANSFER");
-    expect(advance.amount).toBeCloseTo(2501.66, 2);
+    expect(advance.amount).toBeCloseTo(2100, 2);
     const expenseTotal = txs
       .filter((tx) => tx.type === "EXPENSE")
       .reduce((acc, tx) => acc + tx.amount, 0);
-    expect(expenseTotal).toBeCloseTo(2848.08, 2);
+    expect(expenseTotal).toBeCloseTo(1639.6, 2);
     expect(txs.some((tx) => tx.type === "EXPENSE" && /adiant/i.test(tx.description))).toBe(false);
   });
 });
@@ -171,42 +173,42 @@ describe("reconciliação do crédito salarial/adiantamento no extrato (PIX/TED)
   it("holerite antes do extrato: converte créditos sanitizados do dia 15 e líquido com tolerância de R$ 0,05", async () => {
     if (!isDemoMode()) return;
     const id = await demoUserId();
-    await importPayslip(id, { metadata: julMeta(), source: "PDF" });
+    await importPayslip(id, { metadata: primaryMeta(), source: "PDF" });
 
     const advance = await addBankCredit(id, {
       description: "TED RECEBIDA - [CNPJ REMOVIDO]",
-      amount: 2501.71, // 2.501,66 + R$ 0,05
-      date: "2026-07-15",
+      amount: 2100.05, // 2.100,00 + R$ 0,05
+      date: "2030-07-15",
       paymentMethod: "TED_DOC",
     });
     const net = await addBankCredit(id, {
       description: "PIX RECEBIDO - [CNPJ REMOVIDO]",
-      amount: 904.35, // 904,40 - R$ 0,05 (fora da janela normal, mas +5 dias é permitido)
-      date: "2026-08-04",
+      amount: 1300.4,
+      date: "2030-08-04", // +5 dias após o pagamento
       paymentMethod: "PIX",
     });
     const tooEarly = await addBankCredit(id, {
       description: "TED RECEBIDA - [CNPJ REMOVIDO]",
-      amount: 904.4,
-      date: "2026-07-09", // -21 dias
+      amount: 2100,
+      date: "2030-07-09", // -21 dias
       paymentMethod: "TED_DOC",
     });
     const tooLate = await addBankCredit(id, {
       description: "TED RECEBIDA - [CNPJ REMOVIDO]",
-      amount: 2501.66,
-      date: "2026-08-05", // +6 dias
+      amount: 1300.4,
+      date: "2030-08-05", // +6 dias
       paymentMethod: "TED_DOC",
     });
     const outsideTolerance = await addBankCredit(id, {
       description: "TED RECEBIDA - [CNPJ REMOVIDO]",
-      amount: 904.46, // 0,06 acima do líquido
-      date: "2026-07-30",
+      amount: 1301.4, // R$ 1,00 acima do líquido
+      date: "2030-07-30",
       paymentMethod: "TED_DOC",
     });
     const wrongMethod = await addBankCredit(id, {
       description: "TED RECEBIDA - [CNPJ REMOVIDO]",
-      amount: 904.4,
-      date: "2026-07-30",
+      amount: 1300.4,
+      date: "2030-07-30",
       paymentMethod: "OTHER",
     });
 
@@ -236,7 +238,7 @@ describe("reconciliação do crédito salarial/adiantamento no extrato (PIX/TED)
       [tooEarly.id, tooLate.id, outsideTolerance.id, wrongMethod.id].sort(),
     );
     const externalIncomeTotal = externalIncomes.reduce((acc, tx) => acc + tx.amount, 0);
-    expect(externalIncomeTotal).toBeCloseTo(904.4 + 2501.66 + 904.46 + 904.4, 2);
+    expect(externalIncomeTotal).toBeCloseTo(2100 + 1300.4 + 1301.4 + 1300.4, 2);
     // Idempotente.
     expect(await reconcilePayslipBankTransactions(id)).toBe(0);
   });
@@ -246,18 +248,18 @@ describe("reconciliação do crédito salarial/adiantamento no extrato (PIX/TED)
     const id = await demoUserId();
     const advance = await addBankCredit(id, {
       description: "TED RECEBIDA - [CNPJ REMOVIDO]",
-      amount: 2501.66,
-      date: "2026-07-15",
+      amount: 2100,
+      date: "2030-07-15",
       paymentMethod: "TED_DOC",
     });
     const net = await addBankCredit(id, {
       description: "PIX RECEBIDO - [CNPJ REMOVIDO]",
-      amount: 904.4,
-      date: "2026-07-30",
+      amount: 1300.4,
+      date: "2030-07-30",
       paymentMethod: "PIX",
     });
 
-    await importPayslip(id, { metadata: julMeta(), source: "PDF" });
+    await importPayslip(id, { metadata: primaryMeta(), source: "PDF" });
     const converted = await reconcilePayslipBankTransactions(id);
     expect(converted).toBe(2);
     const txs = await getTransactions(id);
@@ -267,46 +269,46 @@ describe("reconciliação do crédito salarial/adiantamento no extrato (PIX/TED)
     const incomes = txs.filter((tx) => tx.type === "INCOME");
     expect(incomes).toHaveLength(2);
     expect(incomes.every((tx) => Boolean(tx.payslipId))).toBe(true);
-    expect(incomes.reduce((acc, tx) => acc + tx.amount, 0)).toBeCloseTo(6254.14, 2);
+    expect(incomes.reduce((acc, tx) => acc + tx.amount, 0)).toBeCloseTo(5040, 2);
   });
 
   it("concilia a rubrica de adiantamento do 13º mesmo sem base 1301", async () => {
     if (!isDemoMode()) return;
     const id = await demoUserId();
-    const baseMeta = julMeta();
+    const baseMeta = primaryMeta();
     const decimoAdvanceMeta: PayslipMetadata = {
       ...baseMeta,
-      referenceMonth: "2026-11",
-      referenceLabel: "11/2026",
-      payDate: "2026-11-28",
+      referenceMonth: "2030-11",
+      referenceLabel: "11/2030",
+      payDate: "2030-11-28",
       fgts13Base: null,
       items: [
-        { code: "0010", description: "Salário Base", amount: 5929.94, quantity: null, kind: "EARNING" },
+        { code: "0010", description: "Salário Base", amount: 4200, quantity: null, kind: "EARNING" },
         {
-          code: "2822",
+          code: "2823",
           description: "Adiantamento 13º Salário",
-          amount: 1500,
+          amount: 1050,
           quantity: null,
           kind: "TRANSFER",
         },
-        { code: "5560", description: "INSS", amount: 677.08, quantity: null, kind: "DEDUCTION" },
+        { code: "5560", description: "INSS", amount: 462, quantity: null, kind: "DEDUCTION" },
       ],
-      advance: 1500,
-      grossTotal: 5929.94,
-      deductionsTotal: 2177.08,
-      netTotal: 3752.86,
+      advance: 1050,
+      grossTotal: 4200,
+      deductionsTotal: 1512,
+      netTotal: 2688,
     };
     await importPayslip(id, { metadata: decimoAdvanceMeta, source: "PDF" });
     const credit = await addBankCredit(id, {
       description: "PIX RECEBIDO - [CNPJ REMOVIDO]",
-      amount: 1500,
-      date: "2026-11-13",
+      amount: 1050,
+      date: "2030-11-13",
       paymentMethod: "PIX",
     });
     expect(await reconcilePayslipBankTransactions(id)).toBe(1);
     const txs = await getTransactions(id);
     expect(txs.find((tx) => tx.id === credit.id)?.type).toBe("TRANSFER");
     const payslip = await getLatestPayslip(id);
-    expect(payslip?.items.find((item) => item.code === "2822")?.kind).toBe("TRANSFER");
+    expect(payslip?.items.find((item) => item.code === "2823")?.kind).toBe("TRANSFER");
   });
 });

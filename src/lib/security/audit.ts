@@ -1,3 +1,4 @@
+import { logFailure } from "@/lib/logger";
 import { isVercelProduction, type EnvLike } from "@/lib/env";
 
 type ThrottleState = { lastAt: number };
@@ -56,14 +57,6 @@ export async function recordSecurityAudit(input: {
       metadata,
     });
   } catch (error) {
-    console.warn(
-      JSON.stringify({
-        level: "warn",
-        event: input.action,
-        ipHash: input.ipHash ?? null,
-        metadata,
-        error: error instanceof Error ? error.message : "audit_failed",
-      }),
-    );
+    logFailure("warn", "security.audit_failed", error, { action: input.action });
   }
 }

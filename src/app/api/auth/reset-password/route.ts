@@ -1,3 +1,4 @@
+import { logFailure } from "@/lib/logger";
 import {
   AUTH_SERVICE_UNAVAILABLE_MESSAGE,
   apiError,
@@ -103,7 +104,7 @@ export async function POST(request: Request) {
       redirect: "/login?reset=1",
     });
   } catch (error) {
-    console.error("[reset-password]", error);
+    logFailure("error", "auth.reset_password_failed", error);
     return apiError("Não foi possível redefinir a senha agora.", 500, "INTERNAL_ERROR");
   }
 }

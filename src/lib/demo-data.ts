@@ -94,7 +94,7 @@ export type DemoDuplicateDismissal = {
 
 export type DemoLoginFailureLock = {
   id: string;
-  email: string;
+  emailHash: string;
   ipHash: string;
   failedAttempts: number;
   lockedUntil: string | null;

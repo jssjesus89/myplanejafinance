@@ -21,8 +21,8 @@ import {
   MONTHLY_REFERENCE,
   PASSWORD_HISTORY_SIZE,
   PASSWORD_MAX_AGE_DAYS,
-  SESSION_MAX_AGE_SECONDS,
 } from "../src/lib/constants";
+import { getSessionMaxAgeHours } from "../src/lib/auth/session-policy";
 
 const root = process.cwd();
 const docsDir = path.join(root, "docs");
@@ -77,7 +77,10 @@ function referenceTable() {
 
 function policiesTable() {
   const rows: [string, string][] = [
-    ["Duração da sessão", `${SESSION_MAX_AGE_SECONDS / 86_400} dias`],
+    [
+      "Duração da sessão",
+      `${getSessionMaxAgeHours()} horas (padrão; configurável por SESSION_MAX_AGE_HOURS entre 1 e 168)`,
+    ],
     ["Validade da senha", `${PASSWORD_MAX_AGE_DAYS} dias`],
     ["Histórico de senhas", `${PASSWORD_HISTORY_SIZE} últimas`],
     ["Tentativas de login", `${MAX_LOGIN_ATTEMPTS} por (e-mail + dispositivo/IP) antes do bloqueio`],

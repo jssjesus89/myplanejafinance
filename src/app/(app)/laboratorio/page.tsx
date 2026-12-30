@@ -1,3 +1,4 @@
+import { logFailure } from "@/lib/logger";
 import type { Metadata } from "next";
 import { redirect } from "next/navigation";
 import { getAuthenticatedUser } from "@/lib/auth/session";
@@ -42,13 +43,13 @@ export default async function InsightsLabPage({
       mode: query.mode,
     });
   } catch (error) {
-    console.error("[laboratorio]", error);
+    logFailure("error", "laboratory.load_failed", error);
     loadError = true;
   }
   try {
     initialBiDataset = await getBiDatasetForUser(user.id, { mode: query.mode });
   } catch (error) {
-    console.warn("[laboratorio:bi]", error instanceof Error ? error.message : "unavailable");
+    logFailure("warn", "laboratory.bi_unavailable", error);
   }
 
   // Apenas os DTOs estritos (sem entidades Prisma/PII) cruzam a fronteira RSC.

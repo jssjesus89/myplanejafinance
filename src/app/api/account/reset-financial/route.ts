@@ -1,3 +1,4 @@
+import { logFailure } from "@/lib/logger";
 import {
   apiError,
   clientIpHash,
@@ -64,7 +65,7 @@ export async function POST(request: Request) {
 
     // Cria o snapshot do mês corrente zerado para a evolução já refletir o reset.
     await syncCurrentSnapshot(user.id).catch((error) => {
-      console.warn("[reset-financial] snapshot", error);
+      logFailure("warn", "account.reset_snapshot_failed", error);
     });
     revalidateFinancialPaths();
 
@@ -75,7 +76,7 @@ export async function POST(request: Request) {
         "Dados financeiros zerados. Sua conta, categorias e configurações de segurança foram preservadas.",
     });
   } catch (error) {
-    console.error("[reset-financial]", error);
+    logFailure("error", "account.reset_financial_failed", error);
     return apiError("Não foi possível zerar os dados financeiros agora.", 500, "INTERNAL_ERROR");
   }
 }

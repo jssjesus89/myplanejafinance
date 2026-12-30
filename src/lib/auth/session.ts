@@ -1,6 +1,10 @@
 import { cookies } from "next/headers";
 import { SignJWT, jwtVerify } from "jose";
-import { SESSION_MAX_AGE_SECONDS } from "@/lib/constants";
+import { getSessionMaxAgeSeconds } from "@/lib/auth/session-policy";
+import {
+  isSessionJtiRevoked,
+  revokeSessionJti,
+} from "@/lib/auth/session-revocation";
 import { env } from "@/lib/env";
 import { passwordAgeDays } from "@/lib/finance";
 import { findUserById, type UserRecord } from "@/lib/repository";
@@ -34,11 +38,13 @@ export async function signSession(user: { id: string; sessionVersion: number }) 
     .setProtectedHeader({ alg: "HS256", typ: "JWT" })
     .setSubject(user.id)
     .setIssuedAt()
-    .setExpirationTime(`${SESSION_MAX_AGE_SECONDS}s`)
+    .setExpirationTime(`${getSessionMaxAgeSeconds()}s`)
     .sign(secretKey());
 }
 
-export async function verifySession(token: string): Promise<SessionPayload | null> {
+type DecodedSession = SessionPayload & { exp: number | null };
+
+async function decodeSessionToken(token: string): Promise<DecodedSession | null> {
   try {
     const { payload } = await jwtVerify(token, secretKey(), { algorithms: ["HS256"] });
     if (!payload.sub) return null;
@@ -46,10 +52,30 @@ export async function verifySession(token: string): Promise<SessionPayload | nul
       sub: payload.sub,
       sv: Number(payload.sv ?? 0),
       jti: String(payload.jti ?? ""),
+      exp: typeof payload.exp === "number" ? payload.exp : null,
     };
   } catch {
     return null;
   }
+}
+
+export async function verifySession(token: string): Promise<SessionPayload | null> {
+  const decoded = await decodeSessionToken(token);
+  if (!decoded) return null;
+  if (decoded.jti && (await isSessionJtiRevoked(decoded.jti))) return null;
+  return { sub: decoded.sub, sv: decoded.sv, jti: decoded.jti };
+}
+
+export async function getSessionToken(): Promise<string | null> {
+  const jar = await cookies();
+  return jar.get(getSessionCookieName())?.value ?? null;
+}
+
+/** Revoga o JWT atual até seu `exp` (logout fail-closed em produção). */
+export async function revokeSessionToken(token: string): Promise<boolean> {
+  const decoded = await decodeSessionToken(token);
+  if (!decoded || !decoded.jti) return true;
+  return revokeSessionJti(decoded.jti, decoded.exp);
 }
 
 export async function setSessionCookie(token: string) {

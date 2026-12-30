@@ -18,16 +18,16 @@ import {
 import { importBatchSchema, importMetadataSchema, transactionSchema } from "@/lib/validators";
 import type { DocumentMetadata, PayslipMetadata } from "@/lib/import/types";
 import {
-  PAYSLIP_AGO_2026,
-  PAYSLIP_DEZ_2026_DEFINITIVE,
-  PAYSLIP_DEZ_2026_PROVISIONAL,
-  PAYSLIP_FERIAS_2027_PROVISIONAL,
-  PAYSLIP_JUL_2026,
-  PAYSLIP_MOJIBAKE_SAMPLE,
-  PAYSLIP_NOV_2026,
-  PAYSLIP_OUT_2026,
-  PAYSLIP_SET_2026,
-  REAL_PAYSLIP_FIXTURES,
+  PAYSLIP_SYNTH_DEFINITIVE,
+  PAYSLIP_SYNTH_NEW_LOAN,
+  PAYSLIP_SYNTH_PLR,
+  PAYSLIP_SYNTH_PRIMARY,
+  PAYSLIP_SYNTH_PROVISIONAL,
+  PAYSLIP_SYNTH_SAMPLE,
+  PAYSLIP_SYNTH_VACATION,
+  PAYSLIP_SYNTH_VARIATION_A,
+  PAYSLIP_SYNTH_VARIATION_B,
+  SYNTHETIC_PAYSLIP_FIXTURES,
 } from "./fixtures/payslips";
 
 function parse(text: string) {
@@ -67,37 +67,36 @@ async function resetDemo() {
   return id;
 }
 
-describe("parser de holerites reais (Jul–Dez/2026 + Férias Jan/2027)", () => {
-  it("extrai vencimentos, descontos e consignados de Julho/2026", () => {
-    const output = parse(PAYSLIP_JUL_2026);
+describe("parser de holerites sintéticos (2030-2031)", () => {
+  it("extrai vencimentos, descontos e consignados do holerite sintético principal", () => {
+    const output = parse(PAYSLIP_SYNTH_PRIMARY);
     const p = output.metadata.payslip!;
 
     expect(p.isProvisional).toBe(false);
     expect(p.kind).toBe("MONTHLY");
-    expect(p.referenceMonth).toBe("2026-07");
-    expect(p.referenceLabel).toBe("07/2026");
-    expect(p.payDate).toBe("2026-07-30");
-    expect(p.grossTotal).toBeCloseTo(6254.14, 2);
-    expect(p.deductionsTotal).toBeCloseTo(5349.74, 2);
-    expect(p.netTotal).toBeCloseTo(904.4, 2);
-    expect(p.netRealIncome).toBeCloseTo(3406.06, 2);
+    expect(p.referenceMonth).toBe("2030-07");
+    expect(p.referenceLabel).toBe("07/2030");
+    expect(p.payDate).toBe("2030-07-30");
+    expect(p.grossTotal).toBeCloseTo(5040, 2);
+    expect(p.deductionsTotal).toBeCloseTo(3739.6, 2);
+    expect(p.netTotal).toBeCloseTo(1300.4, 2);
+    expect(p.netRealIncome).toBeCloseTo(3400.4, 2);
 
-    expect(p.baseSalary).toBeCloseTo(5929.94, 2);
-    expect(p.advance).toBeCloseTo(2501.66, 2);
-    expect(p.inss).toBeCloseTo(677.08, 2);
-    expect(p.irrf).toBeCloseTo(479.05, 2);
-    expect(p.payrollLoans).toBeCloseTo(1147.15, 2);
+    expect(p.baseSalary).toBeCloseTo(4200, 2);
+    expect(p.advance).toBeCloseTo(2100, 2);
+    expect(p.inss).toBeCloseTo(462.3, 2);
+    expect(p.irrf).toBeCloseTo(175.4, 2);
+    expect(p.payrollLoans).toBeCloseTo(420, 2);
 
     // FGTS e bases são apenas informativos.
-    expect(p.fgtsMonth).toBeCloseTo(500.33, 2);
-    expect(p.fgtsBase).toBeCloseTo(6254.14, 2);
-    expect(p.inssBase).toBeCloseTo(6254.14, 2);
-    expect(p.irBase).toBeCloseTo(5577.06, 2);
+    expect(p.fgtsMonth).toBeCloseTo(403.2, 2);
+    expect(p.fgtsBase).toBeCloseTo(5040, 2);
+    expect(p.inssBase).toBeCloseTo(5040, 2);
+    expect(p.irBase).toBeCloseTo(5040, 2);
 
     const items = p.items!;
     expect(items).toHaveLength(9);
-    const codes = items.map((item) => item.code);
-    expect(codes).toEqual([
+    expect(items.map((item) => item.code)).toEqual([
       "0010",
       "1806",
       "0240",
@@ -108,57 +107,56 @@ describe("parser de holerites reais (Jul–Dez/2026 + Férias Jan/2027)", () => 
       "5610",
       "5616",
     ]);
-    // BASE / OUTROS nunca entram como rubricas/descontos.
-    expect(codes.some((code) => BASE_OUTROS_CODES.includes(code))).toBe(false);
+    expect(items.some((item) => BASE_OUTROS_CODES.includes(item.code))).toBe(false);
 
     const salary = items.find((item) => item.code === "0010")!;
     expect(salary.kind).toBe("EARNING");
-    expect(salary.amount).toBeCloseTo(5929.94, 2);
+    expect(salary.amount).toBeCloseTo(4200, 2);
     expect(salary.quantity).toBe(200);
     expect(items.find((item) => item.code === "1806")!.kind).toBe("EARNING");
-    expect(items.find((item) => item.code === "1806")!.amount).toBeCloseTo(324.2, 2);
+    expect(items.find((item) => item.code === "1806")!.amount).toBeCloseTo(840, 2);
 
     const advance = items.find((item) => item.code === "2821")!;
     expect(advance.kind).toBe("TRANSFER");
-    expect(advance.amount).toBeCloseTo(2501.66, 2);
+    expect(advance.amount).toBeCloseTo(2100, 2);
 
     const refeitorio = items.find((item) => item.code === "5610")!;
     expect(refeitorio.kind).toBe("DEDUCTION");
-    expect(refeitorio.amount).toBeCloseTo(2.76, 2);
-    expect(refeitorio.quantity).toBeCloseTo(0.02, 4);
+    expect(refeitorio.amount).toBeCloseTo(247.8, 2);
+    expect(refeitorio.quantity).toBeCloseTo(22, 4);
 
     const earningsSum = items
       .filter((item) => item.kind === "EARNING")
       .reduce((acc, item) => acc + item.amount, 0);
-    expect(earningsSum).toBeCloseTo(6254.14, 2);
+    expect(earningsSum).toBeCloseTo(5040, 2);
     const deductionsSum = items
       .filter((item) => item.kind === "DEDUCTION" || item.kind === "TRANSFER")
       .reduce((acc, item) => acc + item.amount, 0);
-    expect(deductionsSum).toBeCloseTo(5349.74, 2);
+    expect(deductionsSum).toBeCloseTo(3739.6, 2);
 
     // Tabela de consignados: banco + hash estável, nunca o contrato completo.
     expect(p.loans).toEqual([
       {
-        bank: "908",
-        contractRef: payslipContractRef("679591306"),
-        totalAmount: 619.91,
-        discountedAmount: 619.91,
-        outstandingReported: 0,
+        bank: "999",
+        contractRef: payslipContractRef("900000000001"),
+        totalAmount: 3000,
+        discountedAmount: 190,
+        outstandingReported: 1234.56,
       },
       {
-        bank: "908",
-        contractRef: payslipContractRef("682371919"),
-        totalAmount: 527.24,
-        discountedAmount: 527.24,
-        outstandingReported: 0,
+        bank: "999",
+        contractRef: payslipContractRef("900000000002"),
+        totalAmount: 1800,
+        discountedAmount: 230,
+        outstandingReported: 2345.67,
       },
     ]);
-    expect(JSON.stringify(p)).not.toContain("679591306");
-    expect(JSON.stringify(p)).not.toContain("682371919");
+    expect(JSON.stringify(p)).not.toContain("900000000001");
+    expect(JSON.stringify(p)).not.toContain("900000000002");
 
     // Linhas do fluxo de caixa: todas na DATA DE PAGAMENTO.
     expect(output.rows).toHaveLength(9);
-    expect(output.rows.every((row) => row.date === "2026-07-30")).toBe(true);
+    expect(output.rows.every((row) => row.date === "2030-07-30")).toBe(true);
     expect(output.rows.every((row) => row.paymentMethod === "PAYROLL")).toBe(true);
     const incomeRows = output.rows.filter((row) => row.type === "INCOME");
     expect(incomeRows).toHaveLength(2);
@@ -167,149 +165,147 @@ describe("parser de holerites reais (Jul–Dez/2026 + Férias Jan/2027)", () => 
     expect(incomeRows.map((row) => row.description)).toContain("0010 Salário Base");
     const transferRow = output.rows.find((row) => row.type === "TRANSFER")!;
     expect(transferRow.description).toBe("2821 Adiant Quinzenal");
-    expect(transferRow.amount).toBeCloseTo(2501.66, 2);
+    expect(transferRow.amount).toBeCloseTo(2100, 2);
     expect(transferRow.kind).toBe("TRANSFER");
     const expenseRows = output.rows.filter((row) => row.type === "EXPENSE");
     expect(expenseRows).toHaveLength(6);
-    expect(expenseRows.reduce((acc, row) => acc + row.amount, 0)).toBeCloseTo(2848.08, 2);
+    expect(expenseRows.reduce((acc, row) => acc + row.amount, 0)).toBeCloseTo(1639.6, 2);
   });
 
-  it("extrai PLR, coparticipação e bases de Agosto/2026", () => {
-    const p = meta(PAYSLIP_AGO_2026);
-    expect(p.referenceMonth).toBe("2026-08");
-    expect(p.payDate).toBe("2026-08-28");
-    expect(p.grossTotal).toBeCloseTo(9929.14, 2);
-    expect(p.deductionsTotal).toBeCloseTo(5381.74, 2);
-    expect(p.netTotal).toBeCloseTo(4547.4, 2);
+  it("extrai PLR, coparticipação e bases do mês sintético com PLR", () => {
+    const p = meta(PAYSLIP_SYNTH_PLR);
+    expect(p.referenceMonth).toBe("2030-08");
+    expect(p.payDate).toBe("2030-08-28");
+    expect(p.grossTotal).toBeCloseTo(6300, 2);
+    expect(p.deductionsTotal).toBeCloseTo(3613.8, 2);
+    expect(p.netTotal).toBeCloseTo(2686.2, 2);
     const plr = p.items!.find((item) => item.code === "0040")!;
     expect(plr.kind).toBe("EARNING");
     expect(plr.description).toBe("Participação Lucros ou Resultados");
-    expect(plr.amount).toBeCloseTo(3675, 2);
+    expect(plr.amount).toBeCloseTo(1260, 2);
     const copartic = p.items!.find((item) => item.code === "3540")!;
     expect(copartic.kind).toBe("DEDUCTION");
-    expect(copartic.amount).toBeCloseTo(34.76, 2);
-    // 5551 Base IR Part Lucros é base informativa, não desconto.
-    expect(p.items!.some((item) => item.code === "5551")).toBe(false);
-    expect(p.irBase).toBeCloseTo(5577.06, 2);
+    expect(copartic.amount).toBeCloseTo(63.7, 2);
+    // 7599 Base IR PLR é base informativa, não desconto.
+    expect(p.items!.some((item) => item.code === "7599")).toBe(false);
+    expect(p.irBase).toBeCloseTo(6300, 2);
   });
 
-  it("extrai Setembro e Outubro/2026 com pequenas variações de rubricas", () => {
-    const set = meta(PAYSLIP_SET_2026);
-    expect(set.referenceMonth).toBe("2026-09");
-    expect(set.payDate).toBe("2026-09-30");
-    expect(set.grossTotal).toBeCloseTo(6254.14, 2);
-    expect(set.deductionsTotal).toBeCloseTo(5376.36, 2);
-    expect(set.netTotal).toBeCloseTo(877.78, 2);
-    expect(set.items!.find((item) => item.code === "3540")!.amount).toBeCloseTo(28, 2);
-    expect(set.items!.find((item) => item.code === "5610")!.amount).toBeCloseTo(1.38, 2);
-    expect(set.items!.find((item) => item.code === "5610")!.quantity).toBeCloseTo(0.01, 4);
+  it("extrai variações sintéticas de rubricas em dois meses distintos", () => {
+    const set = meta(PAYSLIP_SYNTH_VARIATION_A);
+    expect(set.referenceMonth).toBe("2030-09");
+    expect(set.payDate).toBe("2030-09-30");
+    expect(set.grossTotal).toBeCloseTo(5040, 2);
+    expect(set.deductionsTotal).toBeCloseTo(3739.9, 2);
+    expect(set.netTotal).toBeCloseTo(1300.1, 2);
+    expect(set.items!.find((item) => item.code === "3540")!.amount).toBeCloseTo(58.4, 2);
+    expect(set.items!.find((item) => item.code === "5500")!.amount).toBeCloseTo(162.1, 2);
+    expect(set.items!.find((item) => item.code === "5610")!.quantity).toBeCloseTo(25, 4);
 
-    const out = meta(PAYSLIP_OUT_2026);
-    expect(out.referenceMonth).toBe("2026-10");
-    expect(out.payDate).toBe("2026-10-30");
-    expect(out.grossTotal).toBeCloseTo(6254.14, 2);
-    expect(out.deductionsTotal).toBeCloseTo(5376.63, 2);
-    expect(out.netTotal).toBeCloseTo(877.51, 2);
-    expect(out.items!.find((item) => item.code === "3323")!.amount).toBeCloseTo(533.69, 2);
-    expect(out.items!.some((item) => item.code === "3540")).toBe(false);
+    const out = meta(PAYSLIP_SYNTH_VARIATION_B);
+    expect(out.referenceMonth).toBe("2030-10");
+    expect(out.payDate).toBe("2030-10-30");
+    expect(out.grossTotal).toBeCloseTo(5040, 2);
+    expect(out.deductionsTotal).toBeCloseTo(3485.2, 2);
+    expect(out.netTotal).toBeCloseTo(1554.8, 2);
+    expect(out.items!.find((item) => item.code === "5500")!.amount).toBeCloseTo(170.2, 2);
     expect(out.items!.some((item) => item.code === "5610")).toBe(false);
+    expect(out.items!.some((item) => item.code === "3540")).toBe(false);
   });
 
-  it("extrai Novembro/2026 com novo consignado (341) e base do 13º (1301/1331)", () => {
-    const p = meta(PAYSLIP_NOV_2026);
-    expect(p.referenceMonth).toBe("2026-11");
-    expect(p.payDate).toBe("2026-11-30");
-    expect(p.grossTotal).toBeCloseTo(6254.14, 2);
-    expect(p.deductionsTotal).toBeCloseTo(4936.98, 2);
-    expect(p.netTotal).toBeCloseTo(1317.16, 2);
-    expect(p.payrollLoans).toBeCloseTo(637.15, 2);
-    expect(p.fgtsMonth).toBeCloseTo(500.33, 2);
-    expect(p.fgts13).toBeCloseTo(250.16, 2);
-    expect(p.fgts13Base).toBeCloseTo(3127.07, 2);
-    expect(p.inssBase).toBeCloseTo(6254.14, 2);
-    expect(p.irBase).toBeCloseTo(5577.06, 2);
+  it("extrai novo consignado e bases informativas do 13º no mês sintético seguinte", () => {
+    const p = meta(PAYSLIP_SYNTH_NEW_LOAN);
+    expect(p.referenceMonth).toBe("2030-11");
+    expect(p.payDate).toBe("2030-11-30");
+    expect(p.grossTotal).toBeCloseTo(5040, 2);
+    expect(p.deductionsTotal).toBeCloseTo(3712.1, 2);
+    expect(p.netTotal).toBeCloseTo(1327.9, 2);
+    expect(p.payrollLoans).toBeCloseTo(330, 2);
+    expect(p.fgtsMonth).toBeCloseTo(403.2, 2);
+    expect(p.fgts13).toBeCloseTo(252, 2);
+    expect(p.fgts13Base).toBeCloseTo(3150, 2);
+    expect(p.inssBase).toBeCloseTo(5040, 2);
+    expect(p.irBase).toBeCloseTo(5040, 2);
     expect(p.loans).toEqual([
       {
-        bank: "341",
-        contractRef: payslipContractRef("3331183768"),
-        totalAmount: 637.15,
-        discountedAmount: 637.15,
-        outstandingReported: 0,
+        bank: "777",
+        contractRef: payslipContractRef("900000000003"),
+        totalAmount: 3960,
+        discountedAmount: 330,
+        outstandingReported: 4089,
       },
     ]);
-    // 1331 FGTS 13º e 1301 Base FGTS 13º não são descontos.
+    // 1301 Base FGTS 13 e 1331 FGTS 13 não são descontos.
     expect(p.items!.some((item) => ["1301", "1331"].includes(item.code))).toBe(false);
   });
 
-  it("identifica Dezembro/2026 provisório e Férias Jan/2027 provisório", () => {
-    const dez = meta(PAYSLIP_DEZ_2026_PROVISIONAL);
+  it("identifica provisório mensal e férias sintéticas com competência distinta do pagamento", () => {
+    const dez = meta(PAYSLIP_SYNTH_PROVISIONAL);
     expect(dez.isProvisional).toBe(true);
     expect(dez.kind).toBe("MONTHLY");
-    expect(dez.referenceMonth).toBe("2026-12");
-    expect(dez.payDate).toBe("2026-12-30");
-    expect(dez.grossTotal).toBeCloseTo(6254.14, 2);
-    expect(dez.deductionsTotal).toBeCloseTo(2364.97, 2);
-    expect(dez.netTotal).toBeCloseTo(3889.17, 2);
+    expect(dez.referenceMonth).toBe("2030-12");
+    expect(dez.payDate).toBe("2030-12-30");
+    expect(dez.grossTotal).toBeCloseTo(5040, 2);
+    expect(dez.deductionsTotal).toBeCloseTo(1305.9, 2);
+    expect(dez.netTotal).toBeCloseTo(3734.1, 2);
     expect(dez.advance).toBeNull();
     expect(dez.items!.some((item) => item.code === "2821")).toBe(false);
-    expect(dez.loans![0].bank).toBe("341");
+    expect(dez.loans![0].bank).toBe("777");
 
-    const ferias = meta(PAYSLIP_FERIAS_2027_PROVISIONAL);
+    const defin = meta(PAYSLIP_SYNTH_DEFINITIVE);
+    expect(defin.isProvisional).toBe(false);
+    expect(defin.referenceMonth).toBe("2030-12");
+    expect(defin.netTotal).toBeCloseTo(1571.7, 2);
+
+    const ferias = meta(PAYSLIP_SYNTH_VACATION);
     expect(ferias.isProvisional).toBe(true);
     expect(ferias.kind).toBe("VACATION");
-    expect(ferias.referenceMonth).toBe("2027-01");
-    expect(ferias.referenceLabel).toBe("01/2027");
-    expect(ferias.payDate).toBe("2026-12-30");
-    expect(ferias.grossTotal).toBeCloseTo(8338.85, 2);
-    expect(ferias.deductionsTotal).toBeCloseTo(1078.06, 2);
-    expect(ferias.netTotal).toBeCloseTo(7260.79, 2);
-    expect(ferias.inssBase).toBeCloseTo(5559.24, 2);
-    expect(ferias.irBase).toBeCloseTo(5646.94, 2);
-    expect(ferias.inss).toBeCloseTo(579.79, 2);
-    expect(ferias.irrf).toBeCloseTo(498.27, 2);
+    expect(ferias.referenceMonth).toBe("2031-01");
+    expect(ferias.referenceLabel).toBe("01/2031");
+    expect(ferias.payDate).toBe("2030-12-20");
+    expect(ferias.grossTotal).toBeCloseTo(4025, 2);
+    expect(ferias.deductionsTotal).toBeCloseTo(520, 2);
+    expect(ferias.netTotal).toBeCloseTo(3505, 2);
+    expect(ferias.inssBase).toBeCloseTo(4025, 2);
+    expect(ferias.irBase).toBeCloseTo(4025, 2);
+    expect(ferias.inss).toBeCloseTo(310, 2);
+    expect(ferias.irrf).toBeCloseTo(210, 2);
     expect(ferias.loans).toEqual([]);
 
     const items = ferias.items!;
-    expect(items.map((item) => item.code)).toEqual([
-      "0590",
-      "2730",
-      "2760",
-      "4780",
-      "5580",
-      "7520",
-    ]);
+    expect(items.map((item) => item.code)).toEqual(["2760", "0590", "2730", "4780", "5560", "5500"]);
     const feriasItem = items.find((item) => item.code === "2760")!;
     expect(feriasItem.description).toBe("Férias Rec");
-    expect(feriasItem.amount).toBeCloseTo(4169.43, 2);
+    expect(feriasItem.amount).toBeCloseTo(2100, 2);
     expect(feriasItem.quantity).toBe(20);
     expect(feriasItem.kind).toBe("EARNING");
-    const abonoItem = items.find((item) => item.code === "2730")!;
-    expect(abonoItem.amount).toBeCloseTo(2084.71, 2);
+    const abonoItem = items.find((item) => item.code === "0590")!;
+    expect(abonoItem.amount).toBeCloseTo(1050, 2);
     expect(abonoItem.quantity).toBe(10);
-    expect(items.find((item) => item.code === "0590")!.amount).toBeCloseTo(1389.81, 2);
-    expect(items.find((item) => item.code === "4780")!.amount).toBeCloseTo(694.9, 2);
-    expect(items.find((item) => item.code === "5580")!.kind).toBe("DEDUCTION");
-    expect(items.find((item) => item.code === "7520")!.kind).toBe("DEDUCTION");
+    expect(items.find((item) => item.code === "2730")!.amount).toBeCloseTo(525, 2);
+    expect(items.find((item) => item.code === "4780")!.amount).toBeCloseTo(350, 2);
+    expect(items.find((item) => item.code === "5560")!.kind).toBe("DEDUCTION");
+    expect(items.find((item) => item.code === "5500")!.kind).toBe("DEDUCTION");
 
-    // Data de caixa (30/12/2026) prevalece sobre a competência (01/2027).
-    const output = parse(PAYSLIP_FERIAS_2027_PROVISIONAL);
+    // Data de caixa (20/12/2030) prevalece sobre a competência (01/2031).
+    const output = parse(PAYSLIP_SYNTH_VACATION);
     expect(output.rows).toHaveLength(6);
-    expect(output.rows.every((row) => row.date === "2026-12-30")).toBe(true);
+    expect(output.rows.every((row) => row.date === "2030-12-20")).toBe(true);
     expect(
       output.rows
         .filter((row) => row.type === "INCOME")
         .reduce((acc, row) => acc + row.amount, 0),
-    ).toBeCloseTo(8338.85, 2);
+    ).toBeCloseTo(4025, 2);
     expect(
       output.rows
         .filter((row) => row.type === "EXPENSE")
         .reduce((acc, row) => acc + row.amount, 0),
-    ).toBeCloseTo(1078.06, 2);
+    ).toBeCloseTo(520, 2);
     expect(output.rows.some((row) => row.type === "TRANSFER")).toBe(false);
   });
 
-  it("nunca soma bases/FGTS/INSS patronal como desconto em nenhum dos 7 holerites", () => {
-    for (const text of Object.values(REAL_PAYSLIP_FIXTURES)) {
+  it("nunca soma bases/FGTS/INSS patronal como desconto em nenhum dos holerites sintéticos", () => {
+    for (const text of Object.values(SYNTHETIC_PAYSLIP_FIXTURES)) {
       const p = meta(text);
       expect(p.items!.some((item) => BASE_OUTROS_CODES.includes(item.code))).toBe(false);
       const total = p.items!
@@ -334,11 +330,11 @@ describe("parser de holerites reais (Jul–Dez/2026 + Férias Jan/2027)", () => 
     // Idempotente em texto já corrigido.
     expect(repairMojibake("Salário Base — Férias — INSS")).toBe("Salário Base — Férias — INSS");
 
-    const output = parse(PAYSLIP_MOJIBAKE_SAMPLE);
+    const output = parse(PAYSLIP_SYNTH_SAMPLE);
     const p = output.metadata.payslip!;
-    expect(p.referenceMonth).toBe("2026-07");
-    expect(p.payDate).toBe("2026-07-30");
-    expect(p.fgtsMonth).toBeCloseTo(500.33, 2);
+    expect(p.referenceMonth).toBe("2030-07");
+    expect(p.payDate).toBe("2030-07-30");
+    expect(p.fgtsMonth).toBeCloseTo(403.2, 2);
     expect(p.items!.map((item) => item.description)).toContain("Salário Base");
     expect(p.items!.map((item) => item.description)).toContain("Adic Insalubridade Médio");
     expect(p.items!.map((item) => item.description)).toContain("Vale Refeitório");
@@ -346,25 +342,25 @@ describe("parser de holerites reais (Jul–Dez/2026 + Férias Jan/2027)", () => 
   });
 
   it("conta os dados pessoais descartados localmente no holerite", () => {
-    expect(countPayslipPII(PAYSLIP_JUL_2026)).toBeGreaterThanOrEqual(5);
-    expect(countPayslipPII(PAYSLIP_FERIAS_2027_PROVISIONAL)).toBeGreaterThanOrEqual(1);
+    expect(countPayslipPII(PAYSLIP_SYNTH_PRIMARY)).toBeGreaterThanOrEqual(5);
+    expect(countPayslipPII(PAYSLIP_SYNTH_VACATION)).toBeGreaterThanOrEqual(1);
   });
 
   it("mantém compatibilidade com o parser legado de texto livre", () => {
     const output = parsePayslip({
       text: [
         "Salário base 5.000,00",
-        "Adiantamento 2.000,00",
-        "INSS 500,00",
-        "IRRF 300,00",
-        "Consignado 400,00",
-        "Valor líquido 3.800,00",
+        "Adiantamento 1.000,00",
+        "INSS 400",
+        "IRRF 200",
+        "Consignado 300",
+        "Valor líquido 4.100,00",
       ].join("\n"),
       rows: [],
     });
     const p = output.metadata.payslip!;
     expect(p.baseSalary).toBeCloseTo(5000, 2);
-    expect(p.netRealIncome).toBeCloseTo(5800, 2);
+    expect(p.netRealIncome).toBeCloseTo(5100, 2);
     expect(output.rows[0].direction).toBe("credit");
     expect(output.rows[0].type).toBe("INCOME");
   });
@@ -519,8 +515,11 @@ describe("forma de pagamento (paymentMethod)", () => {
     ).toBe(false);
   });
 
-  it("aceita o metadata estruturado do holerite real e rejeita campos/contratos crus", () => {
-    const p = meta(PAYSLIP_JUL_2026);
+});
+
+describe("schema estrito de metadata de holerite", () => {
+  it("aceita o metadata sintético e rejeita campos/contratos crus", () => {
+    const p = meta(PAYSLIP_SYNTH_PRIMARY);
     const payload = {
       payslip: {
         ...p,
@@ -534,7 +533,7 @@ describe("forma de pagamento (paymentMethod)", () => {
       source: "PDF",
       documentType: "PAYSLIP",
       metadata: payload,
-      rows: parse(PAYSLIP_JUL_2026).rows.map((row) => ({
+      rows: parse(PAYSLIP_SYNTH_PRIMARY).rows.map((row) => ({
         date: row.date,
         description: row.description,
         amount: row.amount,
@@ -554,14 +553,14 @@ describe("forma de pagamento (paymentMethod)", () => {
     // Contrato completo ou campos desconhecidos são rejeitados.
     expect(
       importMetadataSchema.safeParse({
-        payslip: { ...p, contract: "679591306" },
+        payslip: { ...p, contract: "SYNTH-0001" },
       }).success,
     ).toBe(false);
     expect(
       importMetadataSchema.safeParse({
         payslip: {
           ...p,
-          loans: [{ ...(p.loans![0] as object), contract: "679591306" }],
+          loans: [{ ...(p.loans![0] as object), contract: "SYNTH-0001" }],
         },
       }).success,
     ).toBe(false);
@@ -579,7 +578,7 @@ describe("persistência de holerites, substituição e consignados", () => {
     const id = await demoUserId();
 
     const provisional = await importPayslip(id, {
-      metadata: meta(PAYSLIP_DEZ_2026_PROVISIONAL),
+      metadata: meta(PAYSLIP_SYNTH_PROVISIONAL),
       source: "PDF",
     });
     expect(provisional.imported).toBe(7);
@@ -588,13 +587,13 @@ describe("persistência de holerites, substituição e consignados", () => {
     expect(await getPayslips(id)).toHaveLength(1);
     let payslip = await getLatestPayslip(id);
     expect(payslip!.isProvisional).toBe(true);
-    expect(payslip!.netTotal).toBeCloseTo(3889.17, 2);
+    expect(payslip!.netTotal).toBeCloseTo(3734.1, 2);
     let txs = (await getTransactions(id)).filter((tx) => tx.payslipId === provisional.payslipId);
     expect(txs).toHaveLength(7);
 
     // Reimportar o mesmo provisório é idempotente.
     const again = await importPayslip(id, {
-      metadata: meta(PAYSLIP_DEZ_2026_PROVISIONAL),
+      metadata: meta(PAYSLIP_SYNTH_PROVISIONAL),
       source: "PDF",
     });
     expect(again.payslipId).toBe(provisional.payslipId);
@@ -604,7 +603,7 @@ describe("persistência de holerites, substituição e consignados", () => {
 
     // Definitivo da mesma competência/tipo substitui o provisório.
     const definitive = await importPayslip(id, {
-      metadata: meta(PAYSLIP_DEZ_2026_DEFINITIVE),
+      metadata: meta(PAYSLIP_SYNTH_DEFINITIVE),
       source: "PDF",
     });
     expect(definitive.replacedProvisional).toBe(true);
@@ -613,79 +612,79 @@ describe("persistência de holerites, substituição e consignados", () => {
     expect(await getPayslips(id)).toHaveLength(1);
     payslip = await getLatestPayslip(id);
     expect(payslip!.isProvisional).toBe(false);
-    expect(payslip!.netTotal).toBeCloseTo(1359.51, 2);
+    expect(payslip!.netTotal).toBeCloseTo(1571.7, 2);
     expect(payslip!.items).toHaveLength(9);
     txs = (await getTransactions(id)).filter((tx) => tx.payslipId === provisional.payslipId);
     expect(txs).toHaveLength(9);
     expect(txs.reduce((acc, tx) => acc + (tx.type === "INCOME" ? tx.amount : 0), 0)).toBeCloseTo(
-      6254.14,
+      5040,
       2,
     );
 
     // Provisório importado depois não sobrescreve o definitivo.
     const ignored = await importPayslip(id, {
-      metadata: meta(PAYSLIP_DEZ_2026_PROVISIONAL),
+      metadata: meta(PAYSLIP_SYNTH_PROVISIONAL),
       source: "PDF",
     });
     expect(ignored.keptDefinitive).toBe(true);
     expect(ignored.imported).toBe(0);
     payslip = await getLatestPayslip(id);
     expect(payslip!.isProvisional).toBe(false);
-    expect(payslip!.netTotal).toBeCloseTo(1359.51, 2);
+    expect(payslip!.netTotal).toBeCloseTo(1571.7, 2);
     txs = (await getTransactions(id)).filter((tx) => tx.payslipId === provisional.payslipId);
     expect(txs).toHaveLength(9);
   });
 
-  it("lança todas as rubricas na data de pagamento e separa competência (Férias 01/2027 paga em 30/12/2026)", async () => {
+  it("lança todas as rubricas na data de pagamento e separa competência (férias 01/2031 paga em 20/12/2030)", async () => {
     if (!isDemoMode()) return;
     const id = await demoUserId();
     const result = await importPayslip(id, {
-      metadata: meta(PAYSLIP_FERIAS_2027_PROVISIONAL),
+      metadata: meta(PAYSLIP_SYNTH_VACATION),
       source: "PDF",
     });
     expect(result.imported).toBe(6);
     const payslip = await getLatestPayslip(id);
-    expect(payslip!.referenceMonth).toBe("2027-01");
-    expect(payslip!.payDate.slice(0, 10)).toBe("2026-12-30");
+    expect(payslip!.referenceMonth).toBe("2031-01");
+    expect(payslip!.payDate.slice(0, 10)).toBe("2030-12-20");
     expect(payslip!.kind).toBe("VACATION");
     expect(payslip!.isProvisional).toBe(true);
 
     const txs = (await getTransactions(id)).filter((tx) => tx.payslipId === result.payslipId);
     expect(txs).toHaveLength(6);
-    expect(txs.every((tx) => tx.occurredAt.slice(0, 10) === "2026-12-30")).toBe(true);
+    expect(txs.every((tx) => tx.occurredAt.slice(0, 10) === "2030-12-20")).toBe(true);
     expect(txs.every((tx) => tx.paymentMethod === "PAYROLL")).toBe(true);
     expect(txs.filter((tx) => tx.type === "INCOME")).toHaveLength(4);
     expect(txs.filter((tx) => tx.type === "EXPENSE")).toHaveLength(2);
     expect(txs.filter((tx) => tx.type === "INCOME").every((tx) => tx.category?.slug === "salario")).toBe(true);
     expect(
       txs.filter((tx) => tx.type === "INCOME").reduce((acc, tx) => acc + tx.amount, 0),
-    ).toBeCloseTo(8338.85, 2);
+    ).toBeCloseTo(4025, 2);
     expect(
       txs.filter((tx) => tx.type === "EXPENSE").reduce((acc, tx) => acc + tx.amount, 0),
-    ).toBeCloseTo(1078.06, 2);
+    ).toBeCloseTo(520, 2);
     expect(txs.some((tx) => tx.description === "2760 Férias Rec")).toBe(true);
   });
 
-  it("preserva o saldo do consignado com Valor devedor 0,00 e encerra contratos antigos (908 → 341)", async () => {
+  it("preserva o saldo do consignado com Valor devedor sintético e encerra contratos antigos (999 → 777)", async () => {
     if (!isDemoMode()) return;
     const id = await demoUserId();
     const state = await getDemoState();
-    const refOld1 = payslipContractRef("679591306");
-    const refOld2 = payslipContractRef("682371919");
-    const refNew = payslipContractRef("3331183768");
+    const refOld1 = payslipContractRef("900000000001");
+    const refOld2 = payslipContractRef("900000000002");
+    const refNew = payslipContractRef("900000000003");
 
-    await importPayslip(id, { metadata: meta(PAYSLIP_JUL_2026), source: "PDF" });
+    await importPayslip(id, { metadata: meta(PAYSLIP_SYNTH_PRIMARY), source: "PDF" });
     let active = (await getDebts(id)).filter((debt) => debt.kind === "PAYROLL_LOAN");
     expect(active).toHaveLength(2);
     const old1 = active.find((debt) => debt.externalRef === refOld1)!;
     const old2 = active.find((debt) => debt.externalRef === refOld2)!;
-    expect(old1.installmentAmount).toBeCloseTo(619.91, 2);
-    expect(old2.installmentAmount).toBeCloseTo(527.24, 2);
-    // "Valor devedor 0,00" nunca zera o saldo total de quitação.
-    expect(old1.outstandingBalance).toBeCloseTo(619.91 * 12, 2);
-    expect(old2.outstandingBalance).toBeCloseTo(527.24 * 12, 2);
+    expect(old1.installmentAmount).toBeCloseTo(190, 2);
+    expect(old2.installmentAmount).toBeCloseTo(230, 2);
+    // O saldo informado no rodapé sintético prevalece sobre a estimativa.
+    expect(old1.outstandingBalance).toBeCloseTo(1234.56, 2);
+    expect(old2.outstandingBalance).toBeCloseTo(2345.67, 2);
 
-    for (const text of [PAYSLIP_AGO_2026, PAYSLIP_SET_2026, PAYSLIP_OUT_2026]) {
+    for (const text of [PAYSLIP_SYNTH_PLR, PAYSLIP_SYNTH_VARIATION_A, PAYSLIP_SYNTH_VARIATION_B]) {
       const res = await importPayslip(id, { metadata: meta(text), source: "PDF" });
       expect(res.loansClosed).toBe(0);
       expect(res.loansCreated).toBe(0);
@@ -693,23 +692,23 @@ describe("persistência de holerites, substituição e consignados", () => {
       expect(active).toHaveLength(2);
     }
 
-    // Novembro deixa de listar 908/679591306 e 908/682371919 e passa a listar 341/3331183768.
-    const nov = await importPayslip(id, { metadata: meta(PAYSLIP_NOV_2026), source: "PDF" });
+    // O mês sintético seguinte deixa de listar 999/900000000001 e 999/900000000002 e passa a listar 777/900000000003.
+    const nov = await importPayslip(id, { metadata: meta(PAYSLIP_SYNTH_NEW_LOAN), source: "PDF" });
     expect(nov.loansCreated).toBe(1);
     expect(nov.loansClosed).toBe(2);
     active = (await getDebts(id)).filter((debt) => debt.kind === "PAYROLL_LOAN");
     expect(active).toHaveLength(1);
     expect(active[0].externalRef).toBe(refNew);
-    expect(active[0].name).toContain("341");
-    expect(active[0].installmentAmount).toBeCloseTo(637.15, 2);
+    expect(active[0].name).toContain("777");
+    expect(active[0].installmentAmount).toBeCloseTo(330, 2);
     const newBalance = active[0].outstandingBalance;
-    expect(newBalance).toBeCloseTo(637.15 * 12, 2);
+    expect(newBalance).toBeCloseTo(4089, 2);
     expect(state.debts.find((debt) => debt.externalRef === refOld1)?.isActive).toBe(false);
     expect(state.debts.find((debt) => debt.externalRef === refOld2)?.isActive).toBe(false);
 
-    // Dezembro (provisório) repete apenas o 341 com Valor devedor 0,00: saldo permanece.
+    // O provisório seguinte repete apenas o 777 com o mesmo Valor devedor sintético: saldo permanece.
     const dez = await importPayslip(id, {
-      metadata: meta(PAYSLIP_DEZ_2026_PROVISIONAL),
+      metadata: meta(PAYSLIP_SYNTH_PROVISIONAL),
       source: "PDF",
     });
     expect(dez.loansUpdated).toBe(1);
@@ -723,7 +722,7 @@ describe("persistência de holerites, substituição e consignados", () => {
 
     // Folha de férias não tem tabela de consignados e não pode encerrar o contrato ativo.
     const ferias = await importPayslip(id, {
-      metadata: meta(PAYSLIP_FERIAS_2027_PROVISIONAL),
+      metadata: meta(PAYSLIP_SYNTH_VACATION),
       source: "PDF",
     });
     expect(ferias.loansClosed).toBe(0);
@@ -733,16 +732,35 @@ describe("persistência de holerites, substituição e consignados", () => {
     expect(active[0].outstandingBalance).toBeCloseTo(newBalance, 2);
   });
 
+  it("estima 12 parcelas quando o Valor devedor vem ausente/zero, sem zerar o saldo", async () => {
+    if (!isDemoMode()) return;
+    const id = await demoUserId();
+    const base = meta(PAYSLIP_SYNTH_PRIMARY);
+    const zeroReported: PayslipMetadata = {
+      ...base,
+      loans: (base.loans ?? []).map((loan) => ({ ...loan, outstandingReported: 0 })),
+    };
+    await importPayslip(id, { metadata: zeroReported, source: "PDF" });
+    const active = (await getDebts(id)).filter((debt) => debt.kind === "PAYROLL_LOAN");
+    expect(active).toHaveLength(2);
+    const old1 = active.find((debt) => debt.externalRef === payslipContractRef("900000000001"))!;
+    const old2 = active.find((debt) => debt.externalRef === payslipContractRef("900000000002"))!;
+    expect(old1.outstandingBalance).toBeCloseTo(190 * 12, 2);
+    expect(old2.outstandingBalance).toBeCloseTo(230 * 12, 2);
+    expect(old1.payoffBalance).toBeCloseTo(190 * 12, 2);
+    expect(old2.payoffBalance).toBeCloseTo(230 * 12, 2);
+  });
+
   it("substitui o provisório de férias da mesma competência/tipo pelo definitivo", async () => {
     if (!isDemoMode()) return;
     const id = await demoUserId();
-    await importPayslip(id, { metadata: meta(PAYSLIP_FERIAS_2027_PROVISIONAL), source: "PDF" });
+    await importPayslip(id, { metadata: meta(PAYSLIP_SYNTH_VACATION), source: "PDF" });
     const before = (await getPayslips(id)).length;
 
     const definitiveMeta: PayslipMetadata = {
-      ...meta(PAYSLIP_FERIAS_2027_PROVISIONAL),
+      ...meta(PAYSLIP_SYNTH_VACATION),
       isProvisional: false,
-      netTotal: 7260.79,
+      netTotal: 3600,
     };
     const res = await importPayslip(id, { metadata: definitiveMeta, source: "PDF" });
     expect(res.replacedProvisional).toBe(true);
@@ -782,18 +800,18 @@ describe("reconciliação Holerite ↔ Extrato (TEDs salariais)", () => {
     if (!isDemoMode()) return;
     const id = await demoUserId();
 
-    const advanceTED = await addBankIncome(id, "TED RECEBIDA [PESSOA REMOVIDA]", 2501.66, "2026-07-15");
-    const netTED = await addBankIncome(id, "TED RECEBIDA [PESSOA REMOVIDA]", 904.4, "2026-07-30");
-    const bonus13TED = await addBankIncome(id, "TED RECEBIDA [PESSOA REMOVIDA]", 3127.07, "2026-11-13");
-    const unrelated = await addBankIncome(id, "PIX RECEBIDO [PESSOA REMOVIDA]", 100, "2026-07-10", "PIX");
+    const advanceTED = await addBankIncome(id, "TED RECEBIDA [PESSOA REMOVIDA]", 2100, "2030-07-15");
+    const netTED = await addBankIncome(id, "TED RECEBIDA [PESSOA REMOVIDA]", 1300.4, "2030-07-30");
+    const bonus13TED = await addBankIncome(id, "TED RECEBIDA [PESSOA REMOVIDA]", 3150, "2030-11-13");
+    const unrelated = await addBankIncome(id, "PIX RECEBIDO [PESSOA REMOVIDA]", 100, "2030-07-10", "PIX");
     const sameAmountOtherMonth = await addBankIncome(
       id,
       "TED RECEBIDA [PESSOA REMOVIDA]",
-      904.4,
-      "2026-02-10",
+      1300.4,
+      "2030-02-10",
     );
 
-    await importPayslip(id, { metadata: meta(PAYSLIP_JUL_2026), source: "PDF" });
+    await importPayslip(id, { metadata: meta(PAYSLIP_SYNTH_PRIMARY), source: "PDF" });
     const reconciledJul = await reconcilePayslipBankTransactions(id);
     expect(reconciledJul).toBe(2);
 
@@ -801,14 +819,14 @@ describe("reconciliação Holerite ↔ Extrato (TEDs salariais)", () => {
     const byId = (txId: string) => txs.find((tx) => tx.id === txId)!;
     expect(byId(advanceTED.id).type).toBe("TRANSFER");
     expect(byId(netTED.id).type).toBe("TRANSFER");
-    // O 13º pertence à competência de Novembro e ainda não foi conciliado.
+    // O 13º pertence à competência seguinte e ainda não foi conciliado.
     expect(byId(bonus13TED.id).type).toBe("INCOME");
     expect(byId(unrelated.id).type).toBe("INCOME");
     // Fora da janela de 45 dias da data de pagamento, não concilia.
     expect(byId(sameAmountOtherMonth.id).type).toBe("INCOME");
 
-    // Importar Novembro concilia a 1ª parcela do 13º pela base 1301 (3.127,07).
-    await importPayslip(id, { metadata: meta(PAYSLIP_NOV_2026), source: "PDF" });
+    // Importar o mês do novo consignado concilia a 1ª parcela do 13º pela base 1301 (3.150,00).
+    await importPayslip(id, { metadata: meta(PAYSLIP_SYNTH_NEW_LOAN), source: "PDF" });
     const reconciledNov = await reconcilePayslipBankTransactions(id);
     expect(reconciledNov).toBe(1);
     txs = await getTransactions(id);
@@ -819,15 +837,15 @@ describe("reconciliação Holerite ↔ Extrato (TEDs salariais)", () => {
     expect(await reconcilePayslipBankTransactions(id)).toBe(0);
   });
 
-  it("reconcilia quando o extrato é importado depois do holerite (líquido de Outubro/2026)", async () => {
+  it("reconcilia quando o extrato é importado depois do holerite (líquido sintético de outubro/2030)", async () => {
     if (!isDemoMode()) return;
     const id = await demoUserId();
-    await importPayslip(id, { metadata: meta(PAYSLIP_OUT_2026), source: "PDF" });
+    await importPayslip(id, { metadata: meta(PAYSLIP_SYNTH_VARIATION_B), source: "PDF" });
 
-    const netTED = await addBankIncome(id, "TED RECEBIDA [PESSOA REMOVIDA]", 877.51, "2026-10-30");
-    const advanceTED = await addBankIncome(id, "TED RECEBIDA [PESSOA REMOVIDA]", 2501.66, "2026-10-15");
+    const netTED = await addBankIncome(id, "TED RECEBIDA [PESSOA REMOVIDA]", 1554.8, "2030-10-30");
+    const advanceTED = await addBankIncome(id, "TED RECEBIDA [PESSOA REMOVIDA]", 2100, "2030-10-15");
     // Crédito de valor diferente não é conciliado.
-    const mismatch = await addBankIncome(id, "TED RECEBIDA [PESSOA REMOVIDA]", 877.4, "2026-10-30");
+    const mismatch = await addBankIncome(id, "TED RECEBIDA [PESSOA REMOVIDA]", 1555.8, "2030-10-30");
 
     const reconciled = await reconcilePayslipBankTransactions(id);
     expect(reconciled).toBe(2);

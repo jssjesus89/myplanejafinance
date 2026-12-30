@@ -27,7 +27,7 @@ import {
 import { rebuildMonthlySnapshots } from "@/lib/monthly-snapshots";
 import type { DocumentMetadata } from "@/lib/import/types";
 import type { CreditCardStatement as CardStatement, Transaction as Tx } from "@/lib/types";
-import { PAYSLIP_JUL_2026, PAYSLIP_NOV_2026 } from "./fixtures/payslips";
+import { PAYSLIP_SYNTH_NEW_LOAN, PAYSLIP_SYNTH_PRIMARY } from "./fixtures/payslips";
 
 const NOW = new Date("2026-12-15T12:00:00");
 
@@ -66,6 +66,13 @@ function statement(overrides: Partial<CardStatement>): CardStatement {
     creditLimitUsed: 1000,
     creditLimitAvailable: 4000,
     futureInstallmentsTotal: 0,
+    declaredPurchasesTotal: null,
+    nextInvoiceAmount: null,
+    otherInvoicesAmount: null,
+    previousInvoiceTotal: null,
+    lastPaymentAmount: null,
+    lastPaymentDate: null,
+    financedBalance: null,
     ...overrides,
   };
 }
@@ -175,7 +182,7 @@ describe("histórico mensal, seletor retroativo e variação MoM (funções pura
         {
           id: "p-11",
           referenceMonth: "2026-11",
-          referenceLabel: "11/2026",
+          referenceLabel: "Novembro/2026",
           kind: "MONTHLY",
           isProvisional: false,
           payDate: "2026-11-30T12:00:00.000Z",
@@ -280,6 +287,7 @@ describe("consultas retroativas sincronizadas nas 4 visões do Dashboard", () =>
 
   it("alimenta isoladamente Conta corrente, Despesas de trabalho, Cartão e Holerite para ?month=YYYY-MM", async () => {
     if (!isDemoMode()) return;
+    const NOW_2030 = new Date("2030-12-15T12:00:00");
     const id = await demoUserId();
     const state = await getDemoState();
     const cat = (slug: string) => state.categories.find((category) => category.slug === slug)?.id ?? null;
@@ -293,22 +301,22 @@ describe("consultas retroativas sincronizadas nas 4 visões do Dashboard", () =>
       slug: string;
       reimbursable?: boolean;
     }> = [
-      { date: "2026-09-05", description: "SALARIO SETEMBRO", amount: 4000, type: "INCOME", slug: "salario" },
-      { date: "2026-09-10", description: "ALUGUEL SETEMBRO", amount: 2000, type: "EXPENSE", slug: "alimentacao" },
-      { date: "2026-10-05", description: "SALARIO OUTUBRO", amount: 5000, type: "INCOME", slug: "salario" },
-      { date: "2026-10-10", description: "ALUGUEL OUTUBRO", amount: 1000, type: "EXPENSE", slug: "alimentacao" },
+      { date: "2030-09-05", description: "SALARIO SETEMBRO", amount: 4000, type: "INCOME", slug: "salario" },
+      { date: "2030-09-10", description: "ALUGUEL SETEMBRO", amount: 2000, type: "EXPENSE", slug: "alimentacao" },
+      { date: "2030-10-05", description: "SALARIO OUTUBRO", amount: 5000, type: "INCOME", slug: "salario" },
+      { date: "2030-10-10", description: "ALUGUEL OUTUBRO", amount: 1000, type: "EXPENSE", slug: "alimentacao" },
       {
-        date: "2026-10-12",
+        date: "2030-10-12",
         description: "UBER TRABALHO OUTUBRO",
         amount: 300,
         type: "EXPENSE",
         slug: "deslocamento-uber",
         reimbursable: true,
       },
-      { date: "2026-11-05", description: "SALARIO NOVEMBRO", amount: 6000, type: "INCOME", slug: "salario" },
-      { date: "2026-11-10", description: "ALUGUEL NOVEMBRO", amount: 1500, type: "EXPENSE", slug: "alimentacao" },
+      { date: "2030-11-05", description: "SALARIO NOVEMBRO", amount: 6000, type: "INCOME", slug: "salario" },
+      { date: "2030-11-10", description: "ALUGUEL NOVEMBRO", amount: 1500, type: "EXPENSE", slug: "alimentacao" },
       {
-        date: "2026-11-12",
+        date: "2030-11-12",
         description: "HOTEL TRABALHO NOVEMBRO",
         amount: 500,
         type: "EXPENSE",
@@ -332,10 +340,10 @@ describe("consultas retroativas sincronizadas nas 4 visões do Dashboard", () =>
 
     // Cartão: faturas de Outubro e Novembro + fallback por vencimento (Setembro).
     for (const [month, day, label, amount] of [
-      ["2026-08", "10", "COMPRA CARTAO AGOSTO", 300],
-      ["2026-10", "10", "COMPRA CARTAO OUTUBRO A", 600],
-      ["2026-10", "20", "COMPRA CARTAO OUTUBRO B", 400],
-      ["2026-11", "10", "COMPRA CARTAO NOVEMBRO", 700],
+      ["2030-08", "10", "COMPRA CARTAO AGOSTO", 300],
+      ["2030-10", "10", "COMPRA CARTAO OUTUBRO A", 600],
+      ["2030-10", "20", "COMPRA CARTAO OUTUBRO B", 400],
+      ["2030-11", "10", "COMPRA CARTAO NOVEMBRO", 700],
     ] as const) {
       await createTransaction(id, {
         type: "EXPENSE",
@@ -348,9 +356,9 @@ describe("consultas retroativas sincronizadas nas 4 visões do Dashboard", () =>
       });
     }
     const statements = [
-      { invoiceTotal: 300, closingDate: "2026-08-26", dueDate: "2026-09-03", openingDate: "2026-07-27", totalPurchasesAmount: 300 },
-      { invoiceTotal: 1000, closingDate: "2026-10-26", dueDate: "2026-11-03", openingDate: "2026-09-27", totalPurchasesAmount: 1000 },
-      { invoiceTotal: 700, closingDate: "2026-11-26", dueDate: "2026-12-03", openingDate: "2026-10-27", totalPurchasesAmount: 700 },
+      { invoiceTotal: 300, closingDate: "2030-08-26", dueDate: "2030-09-03", openingDate: "2030-07-27", totalPurchasesAmount: 300 },
+      { invoiceTotal: 1000, closingDate: "2030-10-26", dueDate: "2030-11-03", openingDate: "2030-09-27", totalPurchasesAmount: 1000 },
+      { invoiceTotal: 700, closingDate: "2030-11-26", dueDate: "2030-12-03", openingDate: "2030-10-27", totalPurchasesAmount: 700 },
     ];
     for (const card of statements) {
       await syncEntitiesFromImport(id, {
@@ -360,30 +368,30 @@ describe("consultas retroativas sincronizadas nas 4 visões do Dashboard", () =>
     }
 
     // Holerite: Julho e Novembro + holerite com pagamento em mês diferente da competência.
-    const julMeta = parsePayslip({ text: PAYSLIP_JUL_2026, rows: [] }).metadata.payslip!;
-    const novMeta = parsePayslip({ text: PAYSLIP_NOV_2026, rows: [] }).metadata.payslip!;
+    const julMeta = parsePayslip({ text: PAYSLIP_SYNTH_PRIMARY, rows: [] }).metadata.payslip!;
+    const novMeta = parsePayslip({ text: PAYSLIP_SYNTH_NEW_LOAN, rows: [] }).metadata.payslip!;
     await importPayslip(id, { metadata: julMeta, source: "PDF" });
     await importPayslip(id, { metadata: novMeta, source: "PDF" });
     await importPayslip(id, {
       metadata: {
         ...julMeta,
-        referenceMonth: "2026-05",
-        referenceLabel: "05/2026",
-        payDate: "2026-06-05",
+        referenceMonth: "2030-05",
+        referenceLabel: "05/2030",
+        payDate: "2030-06-05",
         kind: "MONTHLY",
       },
       source: "PDF",
     });
 
-    await rebuildMonthlySnapshots(id, NOW);
+    await rebuildMonthlySnapshots(id, NOW_2030);
 
     // --- Conta corrente (Outubro) ---
-    const october = await getDashboardData(id, { month: "2026-10", now: NOW });
-    expect(october.period).toMatchObject({ start: "2026-10-01", end: "2026-10-31", month: "2026-10" });
+    const october = await getDashboardData(id, { month: "2030-10", now: NOW_2030 });
+    expect(october.period).toMatchObject({ start: "2030-10-01", end: "2030-10-31", month: "2030-10" });
     expect(october.isRetroactive).toBe(true);
     // Outubro: 1.000 (aluguel) + 300 (uber trabalho) + 1.000 (compras do cartão) = 2.300.
     expect(october.periodSummary).toEqual({ income: 5000, expenses: 2300, net: 2700 });
-    expect(october.periodTransactions.every((row) => row.occurredAt.startsWith("2026-10"))).toBe(true);
+    expect(october.periodTransactions.every((row) => row.occurredAt.startsWith("2030-10"))).toBe(true);
     expect(october.periodTransactions.some((row) => row.description === "ALUGUEL OUTUBRO")).toBe(true);
     expect(october.periodTransactions.some((row) => row.description === "ALUGUEL SETEMBRO")).toBe(false);
     expect(october.series.byCategory.reduce((acc, slice) => acc + slice.value, 0)).toBe(2300);
@@ -394,7 +402,7 @@ describe("consultas retroativas sincronizadas nas 4 visões do Dashboard", () =>
       6000 - 2700 + (novMeta.grossTotal! - novPayslipSummary.effectiveDeductions);
     expect(october.historicalBalance).toBe(Number((5500 - laterNet).toFixed(2)));
     expect(october.periodComparison).toMatchObject({
-      previousMonth: "2026-09",
+      previousMonth: "2030-09",
       income: { previous: 4000, absolute: 1000 },
       expenses: { previous: 2000, absolute: 300 },
     });
@@ -402,15 +410,15 @@ describe("consultas retroativas sincronizadas nas 4 visões do Dashboard", () =>
     expect(october.periodComparison?.expenses.percent).toBeCloseTo(0.15, 4);
 
     // --- Despesas de trabalho (Outubro x Novembro) ---
-    const octWork = buildWorkExpensesSummary(october.periodTransactions, NOW);
+    const octWork = buildWorkExpensesSummary(october.periodTransactions, NOW_2030);
     expect(octWork.total).toBe(300);
     expect(octWork.pending).toBe(300);
     expect(octWork.pendingCount).toBe(1);
     expect(octWork.transactions.map((row) => row.description)).toEqual(["UBER TRABALHO OUTUBRO"]);
     expect(octWork.totalExpensesInPeriod).toBe(2300);
 
-    const november = await getDashboardData(id, { month: "2026-11", now: NOW });
-    const novWork = buildWorkExpensesSummary(november.periodTransactions, NOW);
+    const november = await getDashboardData(id, { month: "2030-11", now: NOW_2030 });
+    const novWork = buildWorkExpensesSummary(november.periodTransactions, NOW_2030);
     // Novembro: 1.500 (aluguel) + 500 (hotel trabalho) + 700 (cartão) = 2.700,
     // além das rubricas do holerite de Novembro lançadas em 30/11 (INCOME/EXPENSE;
     // o adiantamento é TRANSFER e não entra no resumo).
@@ -425,46 +433,46 @@ describe("consultas retroativas sincronizadas nas 4 visões do Dashboard", () =>
     expect(novWork.transactions.map((row) => row.description)).toEqual(["HOTEL TRABALHO NOVEMBRO"]);
 
     // --- Cartão de crédito (por referenceMonth e por vencimento) ---
-    const octStatement = await getCreditCardStatementForMonth(id, "2026-10");
-    expect(octStatement?.referenceMonth).toBe("2026-10");
+    const octStatement = await getCreditCardStatementForMonth(id, "2030-10");
+    expect(octStatement?.referenceMonth).toBe("2030-10");
     const octPurchases = await getCreditCardStatementTransactions(id, octStatement!);
     expect(octPurchases.map((row) => row.description).sort()).toEqual([
       "COMPRA CARTAO OUTUBRO A",
       "COMPRA CARTAO OUTUBRO B",
     ]);
-    const novStatement = await getCreditCardStatementForMonth(id, "2026-11");
-    expect(novStatement?.referenceMonth).toBe("2026-11");
+    const novStatement = await getCreditCardStatementForMonth(id, "2030-11");
+    expect(novStatement?.referenceMonth).toBe("2030-11");
     expect((await getCreditCardStatementTransactions(id, novStatement!)).map((row) => row.description)).toEqual([
       "COMPRA CARTAO NOVEMBRO",
     ]);
-    const byDueDate = await getCreditCardStatementForMonth(id, "2026-09");
-    expect(byDueDate?.referenceMonth).toBe("2026-08");
-    expect(await getCreditCardStatementForMonth(id, "2026-07")).toBeNull();
+    const byDueDate = await getCreditCardStatementForMonth(id, "2030-09");
+    expect(byDueDate?.referenceMonth).toBe("2030-08");
+    expect(await getCreditCardStatementForMonth(id, "2030-07")).toBeNull();
 
     // --- Holerite (competência e fallback por data de pagamento) ---
-    expect((await getPayslipForMonth(id, "2026-07"))?.referenceMonth).toBe("2026-07");
-    expect((await getPayslipForMonth(id, "2026-11"))?.referenceMonth).toBe("2026-11");
-    expect((await getPayslipForMonth(id, "2026-06"))?.referenceMonth).toBe("2026-05");
-    expect(await getPayslipForMonth(id, "2026-08")).toBeNull();
+    expect((await getPayslipForMonth(id, "2030-07"))?.referenceMonth).toBe("2030-07");
+    expect((await getPayslipForMonth(id, "2030-11"))?.referenceMonth).toBe("2030-11");
+    expect((await getPayslipForMonth(id, "2030-06"))?.referenceMonth).toBe("2030-05");
+    expect(await getPayslipForMonth(id, "2030-08")).toBeNull();
 
     // --- Farol e micro-indicadores no histórico mensal ---
     const history = new Map(october.monthHistory.map((item) => [item.month, item]));
-    expect(history.get("2026-10")).toMatchObject({
+    expect(history.get("2030-10")).toMatchObject({
       hasBank: true,
       hasCard: true,
       hasPayslip: false,
       hasSnapshot: true,
     });
-    expect(history.get("2026-10")?.status).toBe("SAUDAVEL");
-    expect(history.get("2026-11")).toMatchObject({
+    expect(history.get("2030-10")?.status).toBe("SAUDAVEL");
+    expect(history.get("2030-11")).toMatchObject({
       hasBank: true,
       hasCard: true,
       hasPayslip: true,
       hasSnapshot: true,
     });
-    expect(history.get("2026-07")?.hasPayslip).toBe(true);
-    expect(october.availableMonths).toContain("2026-10");
-    expect(october.availableMonths).toContain("2026-07");
+    expect(history.get("2030-07")?.hasPayslip).toBe(true);
+    expect(october.availableMonths).toContain("2030-10");
+    expect(october.availableMonths).toContain("2030-07");
   });
 
   it("marca mês corrente como não retroativo e calcula transferências no extrato sem somar despesas", async () => {

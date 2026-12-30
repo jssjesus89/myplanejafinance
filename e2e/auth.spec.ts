@@ -22,8 +22,8 @@ function base32Decode(input: string) {
   return Buffer.from(bytes);
 }
 
-function generateTotp(secret: string) {
-  const counter = Math.floor(Date.now() / 30_000);
+function generateTotp(secret: string, windowOffset = 0) {
+  const counter = Math.floor(Date.now() / 30_000) + windowOffset;
   const buffer = Buffer.alloc(8);
   buffer.writeBigUInt64BE(BigInt(counter));
   const digest = createHmac("sha1", base32Decode(secret)).update(buffer).digest();
@@ -145,11 +145,37 @@ test.describe("APIs protegidas", () => {
     expect(response.status()).toBe(422);
   });
 
-  test("exportação LGPD retorna JSON", async ({ request, baseURL }) => {
+  test("exportação LGPD exige senha e retorna JSON", async ({ request, baseURL }) => {
     const origin = baseURL!;
     await loginDemo(request, origin);
 
-    const response = await request.get("/api/account");
+    // GET /api/account devolve apenas metadados mínimos do perfil.
+    const profile = await request.get("/api/account");
+    expect(profile.status()).toBe(200);
+    expect(profile.headers()["content-disposition"]).toBeUndefined();
+    const profileBody = (await profile.json()) as {
+      profile?: { email?: string };
+      transactions?: unknown;
+    };
+    expect(profileBody.profile?.email).toBe(DEMO.email);
+    expect(profileBody.transactions).toBeUndefined();
+
+    // Exportação completa exige reautenticação por senha no corpo JSON.
+    const noPassword = await request.post("/api/account/export", {
+      headers: { Origin: origin },
+      data: {},
+    });
+    expect(noPassword.status()).toBe(422);
+    const wrongPassword = await request.post("/api/account/export", {
+      headers: { Origin: origin },
+      data: { password: "Errada@12345" },
+    });
+    expect(wrongPassword.status()).toBe(401);
+
+    const response = await request.post("/api/account/export", {
+      headers: { Origin: origin },
+      data: { password: DEMO.password },
+    });
     expect(response.status()).toBe(200);
     expect(response.headers()["content-disposition"]).toContain("attachment");
     const body = (await response.json()) as { user?: { email?: string } };
@@ -222,14 +248,14 @@ test.describe("recuperação de senha sem e-mail", () => {
 
     const start = await request.post("/api/auth/2fa", {
       headers: { Origin: origin },
-      data: { action: "start" },
+      data: { action: "start", password: "Inicial@12345" },
     });
     expect(start.status()).toBe(200);
     const { secret } = (await start.json()) as { secret: string };
 
     const enable = await request.post("/api/auth/2fa", {
       headers: { Origin: origin },
-      data: { action: "enable", code: generateTotp(secret) },
+      data: { action: "enable", code: generateTotp(secret), password: "Inicial@12345" },
     });
     expect(enable.status()).toBe(200);
 
@@ -242,9 +268,10 @@ test.describe("recuperação de senha sem e-mail", () => {
 
     await expect(page).toHaveURL(/\/login\?reset=1/);
 
+    // O reset consumiu o contador TOTP atual; o login usa a próxima janela de 30s.
     const login = await request.post("/api/auth/login", {
       headers: { Origin: origin },
-      data: { email, password: newPassword, totp: generateTotp(secret) },
+      data: { email, password: newPassword, totp: generateTotp(secret, 1) },
     });
     expect(login.status()).toBe(200);
   });
@@ -269,14 +296,14 @@ test.describe("2FA e códigos de recuperação", () => {
 
     const start = await request.post("/api/auth/2fa", {
       headers: { Origin: origin },
-      data: { action: "start" },
+      data: { action: "start", password: DEMO.password },
     });
     expect(start.status()).toBe(200);
     const { secret } = (await start.json()) as { secret: string };
 
     const enable = await request.post("/api/auth/2fa", {
       headers: { Origin: origin },
-      data: { action: "enable", code: generateTotp(secret) },
+      data: { action: "enable", code: generateTotp(secret), password: DEMO.password },
     });
     expect(enable.status()).toBe(200);
     const enabled = (await enable.json()) as {

@@ -1,3 +1,4 @@
+import { logFailure } from "@/lib/logger";
 import type { Indicators, MarketRates } from "@/lib/types";
 
 const FALLBACK_RATES = {
@@ -57,7 +58,7 @@ export async function getRates(): Promise<MarketRates> {
       fetchedAt: new Date().toISOString(),
     };
   } catch (error) {
-    console.warn("[rates] fallback ativado:", (error as Error).message);
+    logFailure("warn", "market.rates_fallback", error);
     return {
       usd: { ...FALLBACK_RATES.usd, updatedAt: new Date().toISOString() },
       eur: { ...FALLBACK_RATES.eur, updatedAt: new Date().toISOString() },

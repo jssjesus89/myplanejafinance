@@ -1893,6 +1893,9 @@ export function TransactionsManager({
               onChange={(event) => setForm((state) => ({ ...state, description: event.target.value }))}
               required
             />
+            <p className="text-[10px] leading-snug text-muted-foreground" data-testid="free-text-pii-notice">
+              {t("privacy.freeTextPiiNotice")}
+            </p>
           </div>
 
           <div className="grid gap-4 sm:grid-cols-2">
@@ -2092,6 +2095,9 @@ export function TransactionsManager({
               value={form.notes}
               onChange={(event) => setForm((state) => ({ ...state, notes: event.target.value }))}
             />
+            <p className="text-[10px] leading-snug text-muted-foreground" data-testid="free-text-pii-notice">
+              {t("privacy.freeTextPiiNotice")}
+            </p>
           </div>
 
           {reverseDialog && reverseDialog.kind === "edit" ? (

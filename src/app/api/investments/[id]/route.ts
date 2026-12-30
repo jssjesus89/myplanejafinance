@@ -1,3 +1,4 @@
+import { logFailure } from "@/lib/logger";
 import {
   apiError,
   clientIpHash,
@@ -44,7 +45,7 @@ export async function PATCH(request: Request, { params }: Params) {
     revalidateFinancialPaths();
     return json({ ok: true, investment });
   } catch (error) {
-    console.error("[investments.update]", error);
+    logFailure("error", "investments.update_failed", error);
     return apiError("Não foi possível atualizar a posição agora.", 500, "INTERNAL_ERROR");
   }
 }
@@ -69,7 +70,7 @@ export async function DELETE(request: Request, { params }: Params) {
     revalidateFinancialPaths();
     return json({ ok: true });
   } catch (error) {
-    console.error("[investments.delete]", error);
+    logFailure("error", "investments.delete_failed", error);
     return apiError("Não foi possível remover a posição agora.", 500, "INTERNAL_ERROR");
   }
 }

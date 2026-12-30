@@ -1,3 +1,4 @@
+import { logFailure } from "@/lib/logger";
 import {
   apiError,
   clientIpHash,
@@ -336,7 +337,7 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
     outcome.pocketCredited
   ) {
     await rebuildMonthlySnapshots(auth.user.id).catch((error) => {
-      console.warn("[transactions] snapshots", error);
+      logFailure("warn", "transactions.snapshots_failed", error);
     });
   }
 

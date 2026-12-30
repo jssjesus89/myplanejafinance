@@ -1,3 +1,4 @@
+import { logFailure } from "@/lib/logger";
 import {
   apiError,
   guardRequest,
@@ -85,7 +86,7 @@ export async function POST(request: Request) {
     });
   } catch (error) {
     if (error instanceof AccountPepperUnavailableError) {
-      console.error("[import.preview] account pepper unavailable");
+      logFailure("error", "import.preview_account_pepper_unavailable", new Error("unavailable"));
       return apiError(
         "Serviço de importação temporariamente indisponível. Tente novamente em instantes.",
         503,

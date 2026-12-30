@@ -19,6 +19,65 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
 }
 
 /** Retorna uma cópia profunda (JSON-safe) sem os identificadores legados de banco. */
+const CREDIT_CARD_NUMERIC_KEYS = [
+  "invoiceTotal",
+  "declaredInvoiceTotal",
+  "declaredPurchasesTotal",
+  "totalPurchasesAmount",
+  "chargesAmount",
+  "nextInvoiceAmount",
+  "otherInvoicesAmount",
+  "previousInvoiceTotal",
+  "lastPaymentAmount",
+  "financedBalance",
+  "installmentTotal",
+  "futureCommitted",
+  "reversed",
+  "reimbursableTotal",
+  "installmentCount",
+  "creditLimit",
+  "creditLimitTotal",
+  "creditLimitUsed",
+  "creditLimitAvailable",
+  "cetMonthly",
+  "cetAnnual",
+  "futureInstallmentsTotal",
+] as const;
+
+const CREDIT_CARD_DATE_KEYS = [
+  "openingDate",
+  "closingDate",
+  "nextClosingDate",
+  "dueDate",
+  "lastPaymentDate",
+] as const;
+
+function sanitizeCreditCardMetadata(card: unknown): Record<string, unknown> | null {
+  if (!isPlainObject(card)) return null;
+  const sanitized: Record<string, unknown> = {};
+  for (const key of CREDIT_CARD_NUMERIC_KEYS) {
+    if (!(key in card)) continue;
+    const value = card[key];
+    if (value === null) sanitized[key] = null;
+    else if (typeof value === "number" && Number.isFinite(value)) sanitized[key] = value;
+  }
+  for (const key of CREDIT_CARD_DATE_KEYS) {
+    if (!(key in card)) continue;
+    const value = card[key];
+    if (value === null) {
+      sanitized[key] = null;
+      continue;
+    }
+    if (typeof value !== "string") continue;
+    const trimmed = value.trim();
+    if (!trimmed) continue;
+    // Datas de ciclo/pagamento são civis (YYYY-MM-DD) ou ISO; nunca texto livre.
+    const dateOnly = trimmed.match(/^(\d{4}-\d{2}-\d{2})/);
+    sanitized[key] = dateOnly ? dateOnly[1] : null;
+  }
+  return Object.keys(sanitized).length ? sanitized : null;
+}
+
 export function sanitizeLegacyImportMetadata(
   metadata: unknown,
 ): Record<string, unknown> | null {
@@ -33,6 +92,11 @@ export function sanitizeLegacyImportMetadata(
     const bank = { ...(cloned.bank as Record<string, unknown>) };
     for (const key of LEGACY_BANK_IDENTIFIER_KEYS) delete bank[key];
     cloned.bank = bank;
+  }
+  if ("creditCard" in cloned) {
+    const safeCard = sanitizeCreditCardMetadata(cloned.creditCard);
+    if (safeCard) cloned.creditCard = safeCard;
+    else delete cloned.creditCard;
   }
   if (isPlainObject(cloned.payslip)) {
     const payslip = { ...(cloned.payslip as Record<string, unknown>) };

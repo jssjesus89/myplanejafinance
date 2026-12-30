@@ -374,6 +374,15 @@ export type CreditCardStatement = {
   creditLimitUsed: number | null;
   creditLimitAvailable: number | null;
   futureInstallmentsTotal: number | null;
+  /** Subtotal declarado de lançamentos do cartão (auditoria do Nível 1). */
+  declaredPurchasesTotal: number | null;
+  /** Resumo informativo da fatura (nunca entra nas despesas do mês). */
+  nextInvoiceAmount: number | null;
+  otherInvoicesAmount: number | null;
+  previousInvoiceTotal: number | null;
+  lastPaymentAmount: number | null;
+  lastPaymentDate: string | null;
+  financedBalance: number | null;
 };
 
 export type EvolutionStatus = "SAUDAVEL" | "ATENCAO" | "CRITICO";
@@ -480,6 +489,10 @@ export type SanitizedRow = {
   autoAdjustedCategorySlug?: string;
   /** Usuário já confirmou/revisou o valor na edição inline. */
   amountReviewed?: boolean;
+  /** Linha de encargo real da fatura (badge e exclusão individual no wizard). */
+  statementCharge?: boolean;
+  /** Linha desmarcada pelo usuário na pré-visualização (não é importada). */
+  excluded?: boolean;
 };
 
 export type DebtClassificationLevel = 1 | 2 | 3 | 4;

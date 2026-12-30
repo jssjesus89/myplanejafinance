@@ -229,7 +229,7 @@ const RULES: Rule[] = [
 // ---------------------------------------------------------------------------
 
 const COMPANY_HINTS =
-  /\b(?:ltda|s\.?\s?a\.?|me|epp|eireli|mei|com[eé]rcio|mercado|loja|restaurante|farmacia|farm[aá]cia|posto|supermercado|magazine|americanas|shopee|ifood|uber|99|empresa|servi[cç]os|hotel|pousada|combust[ií]vel|auto\s?posto|banco|financeira|seguros|telecom|energia|saneamento)\b/i;
+  /\b(?:ltda|s\.?\s?a\.?|me|epp|eireli|mei|com[eé]rcio|mercado|supermercado|atacado|distribuidora|loja|magazine|shopping|restaurante|lanchonete|cafeteria|padaria|a[cç]ougue|livraria|papelaria|drogaria|farm[aá]cia|posto|combust[ií]vel|auto\s?posto|oficina|barbearia|sal[aã]o|academia|cl[ií]nica|consult[oó]rio|escola|col[eé]gio|faculdade|curso|transportadora|locadora|construtora|imobili[aá]ria|corretora|ind[uú]stria|hotel|pousada|viagens|turismo|americanas|shopee|ifood|uber|99|empresa|servi[cç]os|banco|financeira|seguros|telecom|energia|saneamento)\b/i;
 
 const HEADER_BLOCKLIST =
   /extrato|fatura|holerite|demonstrativo|recibo|comprovante|contrato|boleto|nota fiscal|conta corrente|cart[aã]o|ag[eê]ncia|banco|per[ií]odo|vencimento|fechamento|emiss[aã]o|saldo|limite|total|pagamento|resumo|movimenta[cç][aã]o|cliente|titular|cnpj|cpf/i;

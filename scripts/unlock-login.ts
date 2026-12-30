@@ -27,6 +27,7 @@ import {
   evaluateLockDeadline,
 } from "../src/lib/auth/login-lock";
 import { redisRateLimitKey } from "../src/lib/auth/rate-limit";
+import { hashLoginEmail } from "../src/lib/auth/login-lock-hash";
 import {
   loginEmailRateLimitKey,
   normalizeRateLimitEmail,
@@ -169,6 +170,7 @@ async function main() {
 
   try {
     const normalizedEmail = args.email;
+    const emailHash = hashLoginEmail(normalizedEmail);
     const now = Date.now();
     const redisKeys = [
       redisRateLimitKey(loginEmailRateLimitKey(normalizedEmail)),
@@ -177,7 +179,7 @@ async function main() {
 
     if (args.command === "clear") {
       const deletedLocks = await prisma.loginFailureLock.deleteMany({
-        where: { email: normalizedEmail },
+        where: { emailHash },
       });
       const updatedUsers = await prisma.user.updateMany({
         where: { email: normalizedEmail },
@@ -193,10 +195,10 @@ async function main() {
       return;
     }
 
-    console.log(`E-mail (normalizado): ${normalizedEmail}`);
+    console.log(`E-mail (hash SHA-256): ${emailHash.slice(0, 16)}…`);
     console.log("[Postgres] LoginFailureLock:");
     const locks = await prisma.loginFailureLock.findMany({
-      where: { email: normalizedEmail },
+      where: { emailHash },
       orderBy: { lastFailedAt: "desc" },
     });
     if (locks.length === 0) {
@@ -237,7 +239,7 @@ async function main() {
     const cutoff = new Date(now - LOGIN_GLOBAL_FAILURE_WINDOW_MS);
     const aggregate = await prisma.loginFailureLock.aggregate({
       where: {
-        email: normalizedEmail,
+        emailHash,
         lastFailedAt: { gte: cutoff },
         failedAttempts: { gt: 0 },
       },

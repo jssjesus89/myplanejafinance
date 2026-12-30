@@ -93,9 +93,37 @@ export function isPlaceholderDatabaseUrl(raw: string | undefined | null) {
 }
 
 /** DEMO_MODE explícito ou fallback implícito local sem banco configurado. */
+export function isExplicitLocalDemoAllowed(source: EnvLike = process.env) {
+  return !isVercelProduction(source) && isLocalDemoAllowed(source) && source.DEMO_MODE === "true";
+}
+
+/**
+ * DEMO_MODE explícito ou fallback local sem banco apenas em dev/test.
+ * Em produção (NODE_ENV=production ou VERCEL_ENV=production), o modo demo só
+ * é ativo quando explicitamente permitido para E2E local fora da Vercel
+ * (DEMO_MODE=true + ALLOW_LOCAL_DEMO_MODE=true).
+ */
 export function isDemoModeEnabled(source: EnvLike = process.env) {
-  const rawUrl = readDatabaseUrl(source);
-  return source.DEMO_MODE === "true" || isPlaceholderDatabaseUrl(rawUrl);
+  const explicit = source.DEMO_MODE === "true";
+  if (isProductionRuntime(source)) {
+    return explicit && isExplicitLocalDemoAllowed(source);
+  }
+  return explicit || isPlaceholderDatabaseUrl(readDatabaseUrl(source));
+}
+
+/**
+ * AVISO: o estado demo é single-tenant e compartilhado em memória entre todos
+ * os usuários da instância. Só pode ser usado em dev/test ou em E2E local
+ * explícito; nunca em produção Vercel ou deploy próprio sem allowlist.
+ */
+export function assertSharedDemoScope(source: EnvLike = process.env) {
+  if (!isDemoModeEnabled(source)) return;
+  if (!isProductionRuntime(source)) return;
+  if (!isExplicitLocalDemoAllowed(source)) {
+    throw new Error(
+      "Modo demo compartilhado (single-tenant) permitido apenas em dev/test ou E2E local explícito (DEMO_MODE=true + ALLOW_LOCAL_DEMO_MODE=true, fora de VERCEL_ENV=production).",
+    );
+  }
 }
 
 export function getAppUrl(source: EnvLike = process.env) {
@@ -113,6 +141,14 @@ export function getTurnstileSecretKey(source: EnvLike = process.env) {
 
 export function getHealthcheckToken(source: EnvLike = process.env) {
   return source.HEALTHCHECK_TOKEN?.trim() ?? "";
+}
+
+/**
+ * IA externa no smart-parse é opt-in explícito: exige a flag true E
+ * GEMINI_API_KEY. Ausente/false mantém o fluxo 100% local por heurística.
+ */
+export function isSmartParseAiEnabled(source: EnvLike = process.env) {
+  return source.SMART_PARSE_AI_ENABLED === "true";
 }
 
 export function getUpstashConfig(source: EnvLike = process.env) {
@@ -135,12 +171,13 @@ function validateProductionUrl(name: string, value: string | undefined) {
 
 /**
  * Fail-closed de boot:
- * - Em `VERCEL_ENV === "production"`: proíbe DEMO_MODE/allowlist de E2E,
- *   exige AUTH_SECRET, ENCRYPTION_KEY, DATABASE_URL, Upstash Redis e URL pública
- *   HTTPS válida (`APP_URL`/`NEXT_PUBLIC_APP_URL`).
- * - Em `NODE_ENV === "production"` local (build/E2E na porta 3100): exige
- *   allowlist explícita `ALLOW_LOCAL_DEMO_MODE=true` para DEMO_MODE, que nunca
- *   é aceita quando `VERCEL_ENV === "production"`.
+ * - Em qualquer `NODE_ENV === "production"` (Vercel ou self-hosted):
+ *   exige AUTH_SECRET, ENCRYPTION_KEY e IP_HASH_SALT válidos.
+ * - Em produção real (Vercel ou self-hosted sem allowlist local): proíbe demo,
+ *   exige DATABASE_URL, ACCOUNT_HASH_PEPPER, Upstash Redis e URL pública HTTPS.
+ * - Exceção única: E2E local explícito com DEMO_MODE=true +
+ *   ALLOW_LOCAL_DEMO_MODE=true fora de `VERCEL_ENV === "production"`, que
+ *   dispensa banco/pepper/Upstash e mantém o estado demo single-tenant.
  */
 export function assertProductionSecrets(source: EnvLike = process.env) {
   const vercelProd = isVercelProduction(source);
@@ -148,12 +185,13 @@ export function assertProductionSecrets(source: EnvLike = process.env) {
   if (!vercelProd && !nodeProd) return;
 
   const localDemoAllowed = isLocalDemoAllowed(source);
+  const explicitDemo = source.DEMO_MODE === "true";
 
   if (vercelProd && source.ALLOW_LOCAL_DEMO_MODE === "true") {
     throw new Error("ALLOW_LOCAL_DEMO_MODE não é aceito em produção (VERCEL_ENV=production).");
   }
 
-  if (source.DEMO_MODE === "true" && (vercelProd || !localDemoAllowed)) {
+  if (explicitDemo && (vercelProd || !localDemoAllowed)) {
     throw new Error(
       vercelProd
         ? "DEMO_MODE=true é proibido em produção (VERCEL_ENV=production)."
@@ -161,6 +199,8 @@ export function assertProductionSecrets(source: EnvLike = process.env) {
     );
   }
 
+  // Segredos criptográficos são obrigatórios em qualquer NODE_ENV=production,
+  // inclusive em deploy próprio (self-hosted) e no E2E local allowlisted.
   if (nodeProd) {
     const authSecret = source.AUTH_SECRET?.trim() ?? "";
     if (authSecret.length < 32 || isPlaceholderSecret(authSecret)) {
@@ -205,10 +245,15 @@ export function assertProductionSecrets(source: EnvLike = process.env) {
     throw new Error("E2E_DISABLE_RATE_LIMIT é proibido em produção.");
   }
 
-  if (!vercelProd) return;
+  // Único caminho de produção que dispensa banco/pepper/Upstash: E2E local
+  // explícito (DEMO_MODE=true + ALLOW_LOCAL_DEMO_MODE=true, fora da Vercel).
+  if (isExplicitLocalDemoAllowed(source)) return;
 
+  // Produção real: Vercel ou deploy próprio com NODE_ENV=production sem allowlist.
   if (isDemoModeEnabled(source)) {
-    throw new Error("Modo demonstração não é permitido em produção. Configure DATABASE_URL.");
+    throw new Error(
+      "Modo demonstração não é permitido em produção. Configure DATABASE_URL.",
+    );
   }
   if (isPlaceholderDatabaseUrl(readDatabaseUrl(source))) {
     throw new Error("DATABASE_URL é obrigatória em produção.");
@@ -264,7 +309,9 @@ export const env = {
     return process.env.EMAIL_FROM ?? "Consultor Financeiro <nao-responda@localhost>";
   },
   get demoMode() {
-    return isDemoModeEnabled();
+    const enabled = isDemoModeEnabled();
+    if (enabled) assertSharedDemoScope();
+    return enabled;
   },
   get upstashUrl() {
     return getUpstashConfig().url;
@@ -274,5 +321,8 @@ export const env = {
   },
   get geminiApiKey() {
     return process.env.GEMINI_API_KEY ?? "";
+  },
+  get smartParseAiEnabled() {
+    return isSmartParseAiEnabled();
   },
 };

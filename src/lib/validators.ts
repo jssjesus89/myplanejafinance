@@ -75,6 +75,12 @@ export const changePasswordSchema = z
 
 export const localeSchema = z.object({ locale: z.enum(["pt-BR", "en-US"]) }).strict();
 
+export const exportAccountSchema = z
+  .object({
+    password: z.string().min(1, "Informe sua senha atual.").max(128),
+  })
+  .strict();
+
 export const deleteAccountSchema = z
   .object({
     password: z.string().min(1).max(128),
@@ -221,8 +227,15 @@ export const importMetadataSchema = z
       .object({
         invoiceTotal: metric,
         declaredInvoiceTotal: metric,
+        declaredPurchasesTotal: metric,
         totalPurchasesAmount: metric,
         chargesAmount: metric,
+        nextInvoiceAmount: metric,
+        otherInvoicesAmount: metric,
+        previousInvoiceTotal: metric,
+        lastPaymentAmount: metric,
+        lastPaymentDate: z.string().max(40).nullable().optional(),
+        financedBalance: metric,
         installmentTotal: metric,
         futureCommitted: metric,
         reversed: metric,
@@ -541,6 +554,8 @@ export const importRowSchema = z
     manualAmountOverride: z.boolean().optional(),
     /** Tipo escolhido inline na pré-visualização (protegido de reconciliação). */
     manualTypeOverride: z.boolean().optional(),
+    /** Linha de encargo real da fatura (fora do subtotal de compras). */
+    statementCharge: z.boolean().optional(),
     installmentCurrent: z.coerce.number().int().min(1).max(999).nullable().optional(),
     installmentTotal: z.coerce.number().int().min(1).max(999).nullable().optional(),
     categorySlug: z.string().max(60).optional(),

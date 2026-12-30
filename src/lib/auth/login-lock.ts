@@ -33,6 +33,11 @@ export const LOGIN_GLOBAL_BACKOFF_MS = GLOBAL_LOCK_MS;
  * nunca bloqueando indefinidamente nem exibindo tempo irreal.
  */
 export const LOGIN_HARD_CAP_MS = LOGIN_LOCK_MS;
+/**
+ * TTL de retenção dos registros de LoginFailureLock. Após a janela global de
+ * 60 minutos sem novas falhas e sem bloqueio ativo, o registro é removido.
+ */
+export const LOGIN_FAILURE_LOCK_TTL_MS = 60 * MS_PER_MINUTE;
 
 export type LoginLockState = {
   failedLoginAttempts: number;
@@ -126,6 +131,24 @@ export function isLoginWindowExpired(
     typeof lastFailedAt === "string" ? new Date(lastFailedAt).getTime() : lastFailedAt.getTime();
   if (!Number.isFinite(ms)) return true;
   return now - ms >= windowMs;
+}
+
+/** `true` quando o registro expirou pelo TTL e não possui bloqueio ativo. */
+export function isStaleLoginFailureLock(
+  entry: { lastFailedAt: Date | string; lockedUntil: Date | string | null },
+  now = Date.now(),
+): boolean {
+  const last =
+    typeof entry.lastFailedAt === "string"
+      ? new Date(entry.lastFailedAt).getTime()
+      : entry.lastFailedAt.getTime();
+  if (!Number.isFinite(last) || now - last < LOGIN_FAILURE_LOCK_TTL_MS) return false;
+  if (!entry.lockedUntil) return true;
+  const locked =
+    typeof entry.lockedUntil === "string"
+      ? new Date(entry.lockedUntil).getTime()
+      : entry.lockedUntil.getTime();
+  return !Number.isFinite(locked) || locked <= now;
 }
 
 export type LoginPairState = {

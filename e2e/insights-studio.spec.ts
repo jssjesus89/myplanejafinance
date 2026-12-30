@@ -524,7 +524,11 @@ test.describe("Laboratório Visual — privacidade, gráficos e LGPD", () => {
     await expect(page.locator("html")).toHaveAttribute("lang", "pt-BR");
   });
 
-  test("logout limpa DOM/cache e encerra o acesso aos dados financeiros", async ({ page }) => {
+  test("logout limpa DOM/cache e encerra o acesso aos dados financeiros", async ({
+    page,
+    playwright,
+    baseURL,
+  }) => {
     test.setTimeout(120_000);
     await authed(page, "/laboratorio");
     await waitForLab(page);
@@ -545,6 +549,17 @@ test.describe("Laboratório Visual — privacidade, gráficos e LGPD", () => {
       return response.status;
     });
     expect(status).toBe(401);
+
+    // O logout agora revoga o jti no servidor; renova a sessão para o afterAll
+    // e para os testes seguintes que compartilham storageState.
+    const api = await playwright.request.newContext({ baseURL: baseURL ?? ORIGIN_FALLBACK });
+    const login = await api.post("/api/auth/login", {
+      data: DEMO,
+      headers: { Origin: baseURL ?? ORIGIN_FALLBACK },
+    });
+    expect(login.status()).toBe(200);
+    storageState = await api.storageState();
+    await api.dispose();
   });
 });
 

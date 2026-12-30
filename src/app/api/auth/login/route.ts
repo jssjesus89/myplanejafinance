@@ -31,7 +31,7 @@ import { formatRetryAfterPtBr, retryAfterSecondsFromMs } from "@/lib/retry-after
 import { hashPassword, verifyPassword } from "@/lib/auth/password";
 import { setSessionCookie, signSession } from "@/lib/auth/session";
 import { decryptSensitive } from "@/lib/crypto";
-import { verifyTotp } from "@/lib/auth/totp";
+import { verifyTotpCounter } from "@/lib/auth/totp";
 import { hashRecoveryCode } from "@/lib/auth/recovery";
 import { isTurnstileConfigured, verifyTurnstileToken } from "@/lib/auth/turnstile";
 import { passwordAgeDays } from "@/lib/finance";
@@ -42,6 +42,7 @@ import {
   clearLoginFailures,
   clearLoginFailuresForEmail,
   consumeRecoveryCode,
+  consumeTotpCounter,
   findUserByEmail,
   getGlobalLoginFailureStats,
   markLoginPairFailure,
@@ -343,11 +344,16 @@ export async function POST(request: Request) {
 
   let usedRecoveryCode = false;
   if (user.twoFactorEnabled) {
-    const totpOk = Boolean(
-      parsed.data.totp &&
-        user.twoFactorSecret &&
-        verifyTotp(decryptSensitive(user.twoFactorSecret), parsed.data.totp),
-    );
+    // Anti-replay atômico: o mesmo contador TOTP de 30s não pode ser reutilizado
+    // (mesma garantia já aplicada ao reset de senha via consumeTotpCounter).
+    const totpCounter =
+      parsed.data.totp && user.twoFactorSecret
+        ? verifyTotpCounter(decryptSensitive(user.twoFactorSecret), parsed.data.totp)
+        : null;
+    const totpFresh =
+      totpCounter !== null &&
+      (user.totpLastUsedCounter == null || totpCounter > user.totpLastUsedCounter);
+    const totpOk = totpFresh ? await consumeTotpCounter(user.id, totpCounter!) : false;
 
     if (!totpOk) {
       if (parsed.data.recoveryCode) {

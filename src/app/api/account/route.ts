@@ -11,39 +11,32 @@ import { rateLimit } from "@/lib/auth/rate-limit";
 import { formatRetryAfterPtBr } from "@/lib/retry-after";
 import { verifyPassword } from "@/lib/auth/password";
 import { clearSessionCookie } from "@/lib/auth/session";
-import {
-  addAuditLog,
-  deleteUserAccount,
-  exportUserData,
-  findUserById,
-} from "@/lib/repository";
+import { addAuditLog, deleteUserAccount, findUserById } from "@/lib/repository";
 import { deleteAccountSchema, firstError } from "@/lib/validators";
 
 export const dynamic = "force-dynamic";
 
-/** Exportação completa dos dados do usuário (LGPD, art. 18). */
-export async function GET(request: Request) {
+/**
+ * Metadados mínimos do perfil autenticado. A exportação completa dos dados
+ * (LGPD, art. 18) exige reautenticação por senha em POST /api/account/export.
+ */
+export async function GET() {
   const auth = await requireApiUser();
   if (auth.response) return auth.response;
 
-  try {
-    const data = await exportUserData(auth.user.id);
-    await addAuditLog({
-      userId: auth.user.id,
-      action: "privacy.account_exported",
-      ipHash: clientIpHash(request),
-      metadata: { formatVersion: 3, selfService: true },
-    });
-    const stamp = new Date().toISOString().slice(0, 10);
-    return json(data, {
-      headers: {
-        "Content-Disposition": `attachment; filename="consultor-financeiro-dados-${stamp}.json"`,
-      },
-    });
-  } catch (error) {
-    console.error("[account.export]", error);
-    return apiError("Não foi possível exportar os dados agora.", 500, "EXPORT_FAILED");
-  }
+  const user = await findUserById(auth.user.id);
+  if (!user) return apiError("Conta não encontrada.", 404);
+
+  return json({
+    ok: true,
+    profile: {
+      firstName: user.firstName,
+      email: user.email,
+      twoFactorEnabled: user.twoFactorEnabled,
+      createdAt: user.createdAt,
+      locale: user.locale,
+    },
+  });
 }
 
 /** Exclusão definitiva da conta, com confirmação por senha e palavra-chave. */

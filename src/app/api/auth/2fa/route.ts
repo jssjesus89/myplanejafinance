@@ -75,6 +75,19 @@ export async function POST(request: Request) {
   const user = await findUserById(auth.user.id);
   if (!user) return apiError("Conta não encontrada.", 404);
 
+  // Step-up: iniciar/habilitar/desativar 2FA exige confirmação da senha atual.
+  if (!body.password) {
+    return apiError(
+      body.action === "disable"
+        ? "Informe sua senha para desativar o 2FA."
+        : "Informe sua senha atual para continuar.",
+      400,
+      "PASSWORD_REQUIRED",
+    );
+  }
+  const passwordOk = await verifyPassword(body.password, user.passwordHash);
+  if (!passwordOk) return apiError("Senha incorreta.", 401, "INVALID_PASSWORD");
+
   if (body.action === "start") {
     if (user.twoFactorEnabled) {
       return apiError(
@@ -119,9 +132,6 @@ export async function POST(request: Request) {
   }
 
   if (body.action === "disable") {
-    if (!body.password) return apiError("Informe sua senha para desativar o 2FA.", 400);
-    const ok = await verifyPassword(body.password, user.passwordHash);
-    if (!ok) return apiError("Senha incorreta.", 401, "INVALID_PASSWORD");
     await setTwoFactor(user.id, false, null);
     await addAuditLog({
       userId: user.id,

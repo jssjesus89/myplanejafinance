@@ -1,6 +1,6 @@
 # Registro de Implementações, Implantações e Configurações — Consultor Financeiro
 
-> **Projeto:** Consultor Financeiro (myplanejafinance) · **Atualizado em:** 28/12/2026 22:33:00 · **Última versão registrada:** 1.13
+> **Projeto:** Consultor Financeiro (myplanejafinance) · **Atualizado em:** 30/12/2026 14:18:45 · **Última versão registrada:** 1.13
 >
 > Arquivo gerado automaticamente por `scripts/operations-log.mjs` a partir de `docs/operations-log.json`. Não edite manualmente: use os comandos `npm run log:*` e versione os dois arquivos juntos.
 
@@ -18,18 +18,18 @@ npm run log:check    # valida integridade e ausência de segredos
 
 ## Resumo
 
-- **Implementações registradas:** 8
+- **Implementações registradas:** 13
 - **Implantações registradas:** 3
-- **Snapshots de configuração:** 2
-- **Última implementação:** Corrige hidratação do Laboratório Visual, auditoria npm e flake E2E (28/12/2026 22:25:13)
+- **Snapshots de configuração:** 3
+- **Última implementação:** Importação de faturas de cartão 100% local, encargos reais e resumo informativo (30/12/2026 14:18:44)
 - **Última implantação:** Produção · Concluída · 28/12/2026 22:33:00
 
 ## Última configuração registrada
 
-**Snapshot:** `cfg-20261228-222513` · **Capturado em:** 28/12/2026 22:25:13
-**Observação:** Capturado automaticamente na implementação: Corrige hidratação do Laboratório Visual, auditoria npm e flake E2E
+**Snapshot:** `cfg-20261230-141844` · **Capturado em:** 30/12/2026 14:18:44
+**Observação:** Capturado automaticamente na implementação: Importação de faturas de cartão 100% local, encargos reais e resumo informativo
 **Versão registrada (docs):** 1.13 · **package.json:** 1.0.0 · **Node:** `>=20.19.0`
-**Atualização da documentação:** técnica: 28/12/2026 · manual: 28 de dezembro de 2026
+**Atualização da documentação:** técnica: 30/12/2026 · manual: 28 de dezembro de 2026
 
 ### Variáveis de ambiente (somente nomes)
 
@@ -41,7 +41,7 @@ Arquivos locais de ambiente presentes (sem leitura de conteúdo): nenhum.
 
 - **Modelos (23):** `Account`, `AuditLog`, `BiBookmark`, `BiWorkspace`, `Category`, `CreditCardStatement`, `Debt`, `DuplicateDismissal`, `EmailToken`, `ImportBatch`, `Investment`, `LoginFailureLock`, `MerchantRule`, `MonthlySnapshot`, `PasswordHistory`, `Payslip`, `PayslipItem`, `PayslipLoan`, `RecoveryCode`, `RecurringExpense`, `RefundPocket`, `Transaction`, `User`
 - **Enums (12):** `CategoryKind`, `DebtKind`, `EmailTokenPurpose`, `ImportDocumentType`, `ImportSource`, `InvestmentKind`, `PaymentMethod`, `PayslipItemKind`, `PayslipKind`, `ReimbursementStatus`, `TransactionScope`, `TransactionType`
-- **Migrações (18):** `20261211000000_init`, `20261212000000_recovery_and_totp`, `20261213000000_import_documents`, `20261214000000_debt_import_fields`, `20261215000000_evolution_and_investments`, `20261216000000_credit_card_statements`, `20261217000000_payslips_payment_method`, `20261218000000_default_category_outros`, `20261219000000_category_keywords_income_fallback`, `20261220000000_user_locale`, `20261221000000_transaction_scope`, `20261222000000_login_failure_lock`, `20261223000000_multi_account_anonymous`, `20261224000000_import_diff_detection`, `20261224010000_transaction_manual_type_override`, `20261225000000_duplicate_dismissal`, `20261227000000_transaction_manual_amount_override`, `20261228000000_bi_workspaces_bookmarks`
+- **Migrações (19):** `20261211000000_init`, `20261212000000_recovery_and_totp`, `20261213000000_import_documents`, `20261214000000_debt_import_fields`, `20261215000000_evolution_and_investments`, `20261216000000_credit_card_statements`, `20261217000000_payslips_payment_method`, `20261218000000_default_category_outros`, `20261219000000_category_keywords_income_fallback`, `20261220000000_user_locale`, `20261221000000_transaction_scope`, `20261222000000_login_failure_lock`, `20261223000000_multi_account_anonymous`, `20261224000000_import_diff_detection`, `20261224010000_transaction_manual_type_override`, `20261225000000_duplicate_dismissal`, `20261227000000_transaction_manual_amount_override`, `20261228000000_bi_workspaces_bookmarks`, `20261230000000_credit_card_statement_invoice_summary`
 
 ### Vercel, Next.js, middleware e CI
 
@@ -148,7 +148,7 @@ Arquivos locais de ambiente presentes (sem leitura de conteúdo): nenhum.
 | `public/sw.js` | 4103 | `12d382b397846765` |
 | `vercel.json` | 458 | `6a48233d3e11f9ad` |
 | `.env.example` | 4030 | `632a9076eeec7b49` |
-| `prisma/schema.prisma` | 19457 | `049a6e9f6ad98998` |
+| `prisma/schema.prisma` | 19917 | `e1bd317adfbce6af` |
 | `tailwind.config.ts` | 3665 | `9a771ad46d2b5e48` |
 | `postcss.config.mjs` | 105 | `8c4071497479b4bb` |
 | `eslint.config.mjs` | 2339 | `584214ed95aaa147` |
@@ -160,6 +160,72 @@ Arquivos locais de ambiente presentes (sem leitura de conteúdo): nenhum.
 | `.github/workflows/codeql.yml` | 638 | `f8abfa92834e9be3` |
 
 ## Implementações
+
+### 30/12/2026 14:18:44 — Importação de faturas de cartão 100% local, encargos reais e resumo informativo
+
+**ID:** `impl-20261230-141844` · **Versão:** 1.13 · **Tipo:** Funcionalidade · **Status:** Implementado (local)
+
+**Git:** branch `main` · HEAD `cce3750` · árvore com alterações locais · “docs: registra implantação da correção de hidratação e CI (v1.13)” · 27 files changed, 2155 insertions(+), 196 deletions(-)
+
+**Resumo:** Faturas de cartão em PDF com cascata local (Passagem 1 geométrica e Passagem 2 automática com OCR self-hosted), encargos reais isolados da seção própria, prova em 2 níveis BigInt com provas bônus, resumo informativo persistido em CreditCardStatement e isolado das despesas do mês, UI/i18n e migration idempotente.
+
+- Extração 100% local em cascata (credit-card-cascade.ts): Passagem 1 pdf.js com reparo de kerning em números/datas e split de colunas; Passagem 2 automática por divergência > R$ 0,01, linha suspeita ou zero compras, com estratégias de tolerância/âncora/coluna única e OCR local extractPdfOcr; seleção determinística sem piorar leitura válida e passagem vencedora exposta no preview.
+- Encargos reais lidos somente da seção Encargos
+
+**Verificações:**
+
+| Comando | Resultado | Observações |
+| --- | --- | --- |
+| `npx prisma validate` | passed | schema Prisma válido com DATABASE_URL dummy local |
+| `npm run typecheck` | passed | tsc --noEmit sem erros |
+| `npm run lint` | passed | 0 erros e 3 avisos pré-existentes |
+| `npm test` | passed | 562 testes em 58 arquivos |
+| `npm run build` | passed | build de produção Next.js 15.5.29 concluído |
+| `npx playwright test` | passed | 89 cenários em 23 arquivos no build de produção |
+| `npm run docs:pdf` | passed | Documentacao-Tecnica.pdf e Manual-do-Usuario.pdf regenerados |
+| `Validação local com 7 PDFs reais (script temporário fora do repo)` | passed | faturas A-G: Passagem 1, Nível 1/Nível 2 OK, 0 erros de console, sem PDF/PII no repositório |
+
+**Arquivos alterados:**
+
+- **Modificados (25):** `docs/Documentacao-Tecnica.pdf`, `docs/Manual-do-Usuario.pdf`, `docs/TECHNICAL_DOCS.md`, `docs/USER_MANUAL.en.md`, `docs/USER_MANUAL.md`, `prisma/schema.prisma`, `src/app/(app)/cartao/credit-card-panel.tsx`, `src/app/(app)/importar/import-diff-review-panel.tsx`, `src/app/(app)/importar/import-wizard.tsx`, `src/app/api/import/route.ts`, `src/lib/i18n/messages/en-US.ts`, `src/lib/i18n/messages/pt-BR.ts`, `src/lib/import/credit-card-reconciliation.ts`, `src/lib/import/credit-card.ts`, `src/lib/import/document.ts`, `src/lib/import/layout.ts`, `src/lib/import/metadata.ts`, `src/lib/import/parse.ts`, `src/lib/import/types.ts`, `src/lib/repository.ts`, `src/lib/types.ts`, `src/lib/validators.ts`, `tests/dashboard-history.test.ts`, `tests/import-diff.test.ts`, `tests/import-parsers.test.ts`
+- **Não rastreados (7):** `e2e/credit-card-invoice.spec.ts`, `e2e/fixtures/synthetic-invoice-pdf.ts`, `prisma/migrations/20261230000000_credit_card_statement_invoice_summary/migration.sql`, `src/lib/import/credit-card-cascade.ts`, `tests/credit-card-invoices.test.ts`, `tests/credit-card-persistence.test.ts`, `tests/fixtures/credit-card-legacy-kerning.anonymized.json`
+
+**Documentação atualizada:** `docs/Documentacao-Tecnica.pdf`, `docs/Manual-do-Usuario.pdf`, `docs/TECHNICAL_DOCS.md`, `docs/USER_MANUAL.en.md`, `docs/USER_MANUAL.md`
+
+**Configuração:** snapshot `cfg-20261230-141844`
+
+**Mudanças de configuração desde o snapshot anterior:**
+
+- Arquivos de configuração alterados: prisma/schema.prisma (alterado).
+- Migrações Prisma: +1 adicionado(s), −0 removido(s).
+
+### 28/12/2026 22:33:08 — registra implantação da correção de hidratação e CI (v1.13)
+
+**ID:** `impl-hist-cce3750-20261228-223308` · **Versão:** 1.13 · **Tipo:** Documentação · **Status:** Commitado
+
+**Git:** HEAD `cce3750` · árvore limpa · “docs: registra implantação da correção de hidratação e CI (v1.13)”
+
+**Resumo:** docs: registra implantação da correção de hidratação e CI (v1.13)
+
+### 28/12/2026 22:25:23 — corrige hidratação do Laboratório Visual e falhas de CI (v1.13)
+
+**ID:** `impl-hist-eb57982-20261228-222523` · **Versão:** 1.13 · **Tipo:** Correção · **Status:** Commitado
+
+**Git:** HEAD `eb57982` · árvore limpa · “fix: corrige hidratação do Laboratório Visual e falhas de CI (v1.13)”
+
+**Resumo:** fix: corrige hidratação do Laboratório Visual e falhas de CI (v1.13)
+
+- Normaliza a formatação de moeda compacta entre versões de ICU (Node 20 x Chromium), eliminando o erro React #418 no SSR do Laboratório Visual (Estúdio BI & 3D).
+- Atualiza resend de 4.8.0 para 6.51.2 e remove a cadeia vulnerável domutils/htmlparser2; npm audit --audit-level=high volta a 0 vulnerabilidades.
+- Centraliza o helper E2E setLocale com retry em erro transitório de rede (ECONNRESET) nos 11 specs.
+- Atualiza documentação técnica, de segurança, catálogo de ferramentas e PDFs; registra implementação/snapshot no histórico operacional.
+
+**Arquivos alterados:**
+
+- **Modificados (22):** `SECURITY.md`, `docs/Documentacao-Tecnica.pdf`, `docs/Ferramentas e Recursos.pdf`, `docs/TECHNICAL_DOCS.md`, `docs/TOOLS_AND_RESOURCES.md`, `e2e/bi-studio.spec.ts`, `e2e/dashboard-drilldown.spec.ts`, `e2e/duplicates.spec.ts`, `e2e/import-diff.spec.ts`, `e2e/import-integrity.spec.ts`, `e2e/import-multibank.spec.ts`, `e2e/insights-studio.spec.ts`, `e2e/manual-amount-override.spec.ts`, `e2e/multi-account.spec.ts`, `e2e/security-hardening.spec.ts`, `e2e/transaction-type.spec.ts`, `package-lock.json`, `package.json`, `src/components/privacy/privacy-provider.tsx`, `src/lib/i18n/index.ts`, `src/lib/utils.ts`, `tests/i18n-and-tones.test.ts`
+- **Adicionados (2):** `e2e/api-helpers.ts`, `src/lib/i18n/compact.ts`
+
+**Documentação atualizada:** `docs/Documentacao-Tecnica.pdf`, `docs/Ferramentas e Recursos.pdf`, `docs/TECHNICAL_DOCS.md`, `docs/TOOLS_AND_RESOURCES.md`
 
 ### 28/12/2026 22:25:13 — Corrige hidratação do Laboratório Visual, auditoria npm e flake E2E
 
@@ -205,6 +271,40 @@ Arquivos locais de ambiente presentes (sem leitura de conteúdo): nenhum.
 - **Dependências alteradas:** `resend 4.8.0 → 6.51.2`
 
 **Implantações vinculadas:** `dep-20261228-223300` (Produção · Concluída · 28/12/2026 22:33:00)
+
+### 28/12/2026 21:07:05 — adiciona integridade P0 na importação e registro operacional (v1.13)
+
+**ID:** `impl-hist-00ab5ef-20261228-210705` · **Versão:** 1.13 · **Tipo:** Funcionalidade · **Status:** Commitado
+
+**Git:** HEAD `00ab5ef` · árvore limpa · “feat: adiciona integridade P0 na importação e registro operacional (v1.13)”
+
+**Resumo:** feat: adiciona integridade P0 na importação e registro operacional (v1.13)
+
+- Reconstrói a importação com prova de fechamento em centavos, edição inline na pré-visualização e bloqueio fail-closed.
+- Atualiza documentação técnica, manual, referência e PDFs (v1.13), incluindo a seção de registro operacional.
+- Cria a rotina versionada de registros de implementação, implantação e configuração (scripts log:* e regras em .cursorrules, CONTRIBUTING.md e README.md).
+- Registra o histórico recente e a linha de base v1.13 em docs/IMPLEMENTATION_LOG.md e docs/operations-log.json.
+
+**Arquivos alterados:**
+
+- **Modificados (25):** `.cursorrules`, `CONTRIBUTING.md`, `README.md`, `docs/Documentacao-Tecnica.pdf`, `docs/Manual-do-Usuario.pdf`, `docs/REFERENCE.md`, `docs/TECHNICAL_DOCS.md`, `docs/USER_MANUAL.en.md`, `docs/USER_MANUAL.md`, `package.json`, `scripts/generate-docs.ts`, `src/app/(app)/importar/import-wizard.tsx`, `src/app/api/import/preview-diff/route.ts`, `src/app/api/import/route.ts`, `src/lib/i18n/messages/en-US.ts`, `src/lib/i18n/messages/pt-BR.ts`, `src/lib/import/bank-statement.ts`, `src/lib/import/credit-card.ts`, `src/lib/import/layout.ts`, `src/lib/import/parse.ts`, `src/lib/import/smart-parse.ts`, `src/lib/import/types.ts`, `src/lib/repository.ts`, `src/lib/types.ts`, `src/lib/validators.ts`
+- **Adicionados (7):** `e2e/fixtures/credit-card-divergent.csv`, `e2e/import-integrity.spec.ts`, `scripts/operations-log.mjs`, `src/lib/import/credit-card-reconciliation.ts`, `tests/import-integrity-api.test.ts`, `tests/import-integrity-prisma.test.ts`, `tests/import-integrity.test.ts`
+
+**Documentação atualizada:** `docs/Documentacao-Tecnica.pdf`, `docs/Manual-do-Usuario.pdf`, `docs/REFERENCE.md`, `docs/TECHNICAL_DOCS.md`, `docs/USER_MANUAL.en.md`, `docs/USER_MANUAL.md`
+
+### 28/12/2026 21:06:56 — adiciona catalogo de ferramentas e recursos (v1.13)
+
+**ID:** `impl-hist-76b8a47-20261228-210656` · **Versão:** 1.13 · **Tipo:** Documentação · **Status:** Commitado
+
+**Git:** HEAD `76b8a47` · árvore limpa · “docs: adiciona catalogo de ferramentas e recursos (v1.13)”
+
+**Resumo:** docs: adiciona catalogo de ferramentas e recursos (v1.13)
+
+**Arquivos alterados:**
+
+- **Adicionados (4):** `docs/Ferramentas e Recursos — Consultor Financeiro (v1.13) - Lista Gemini.pdf`, `docs/Ferramentas e Recursos.pdf`, `docs/TOOLS_AND_RESOURCES.md`, `scripts/generate-tools-pdf.mjs`
+
+**Documentação atualizada:** `docs/Ferramentas e Recursos — Consultor Financeiro (v1.13) - Lista Gemini.pdf`, `docs/Ferramentas e Recursos.pdf`, `docs/TOOLS_AND_RESOURCES.md`
 
 ### 28/12/2026 19:56:41 — Integridade rígida na importação (P0), documentação v1.13 e rotina de registro operacional
 
@@ -350,6 +450,7 @@ Motor puro em centavos/data UTC, DuplicateDismissal (migração 20261225000000),
 
 | Snapshot | Data | Versão docs | Mudanças vs anterior | Implementação |
 | --- | --- | --- | --- | --- |
+| `cfg-20261230-141844` | 30/12/2026 14:18:44 | 1.13 | Arquivos de configuração alterados: prisma/schema.prisma (alterado). Migrações Prisma: +1 adicionado(s), −0 removido(s). | Importação de faturas de cartão 100% local, encargos reais e resumo informativo |
 | `cfg-20261228-222513` | 28/12/2026 22:25:13 | 1.13 | Arquivos de configuração alterados: package.json (alterado), package-lock.json (alterado). Dependências: +0, −0, 1 versão(ões) alterada(s). | Corrige hidratação do Laboratório Visual, auditoria npm e flake E2E |
 | `cfg-20261228-195641` | 28/12/2026 19:56:41 | 1.13 | Linha de base | Integridade rígida na importação (P0), documentação v1.13 e rotina de registro operacional |
 

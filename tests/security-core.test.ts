@@ -184,7 +184,7 @@ describe("cookie de sessão __Host-cf_session", () => {
       secure: true,
       sameSite: "strict",
       path: "/",
-      maxAge: 15 * 24 * 60 * 60,
+      maxAge: 24 * 60 * 60,
     });
     expect("domain" in options).toBe(false);
     expect(getSessionCookieClearNames(env)).toEqual(["__Host-cf_session", "cf_session"]);

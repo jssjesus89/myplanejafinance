@@ -331,6 +331,9 @@ export function InvestmentsPanel() {
                 placeholder="Tesouro Selic 2029"
                 maxLength={60}
               />
+              <p className="text-[10px] leading-snug text-muted-foreground" data-testid="free-text-pii-notice">
+                {t("privacy.freeTextPiiNotice")}
+              </p>
             </div>
             <div className="space-y-1.5">
               <Label htmlFor="position-kind">{t("common.type")}</Label>

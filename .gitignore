@@ -12,16 +12,26 @@ dist/
 
 # Ambiente
 .env
-.env.local
-.env.development.local
-.env.test.local
-.env.production.local
+.env.*
 !.env.example
 
 # Prisma
 prisma/*.db
 prisma/*.db-journal
 prisma/migrations/dev.db*
+
+# Dados sensíveis / artefatos locais de banco, backup e importação
+*.sqlite
+*.sqlite3
+*.db
+*.dump
+*.sql.gz
+*.bak
+*.backup
+uploads/
+*.p12
+*.pfx
+id_rsa*
 
 # Logs
 *.log
@@ -50,6 +60,3 @@ Desktop.ini
 
 # Vercel
 .vercel
-
-.vercel
-.env*

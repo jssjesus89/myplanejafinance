@@ -17,6 +17,7 @@ import {
   reconstructStatementTable,
   repairMojibake,
   splitFutureLines,
+  type LayoutOptions,
   type PdfTextItem,
 } from "@/lib/import/layout";
 import type {
@@ -274,7 +275,7 @@ function directionFromLabel(raw: string): RawDirection | undefined {
 }
 
 const MONEY_SCAN_RE = new RegExp(
-  String.raw`(?<![\d.,/:])-?(?:R\$\s*)?${BRL_NUMBER_SOURCE}-?(?:\s*[DC])?(?![\d,]|\.\d|[/:])`,
+  String.raw`(?<![\d.,/:])-?(?:R\$\s*)?${BRL_NUMBER_SOURCE}-?(?:\s*[DC](?![A-Za-zÀ-ÿ]))?(?![\d,]|\.\d|[/:]|[A-Za-zÀ-ÿ])`,
   "gi",
 );
 
@@ -345,6 +346,11 @@ function lineValue(line: string): number | null {
 // ---------------------------------------------------------------------------
 // Extração de metadados (local, nunca enviada como texto)
 // ---------------------------------------------------------------------------
+
+/** Valor monetário assinado da linha (já com tokens de data mascarados). */
+export function extractLineMoney(line: string): number | null {
+  return lineValue(line);
+}
 
 export function extractLabeledMoney(text: string, labels: RegExp[]): number | null {
   for (const line of text.split(/\r?\n/)) {
@@ -947,7 +953,7 @@ function extractRowsFromLines(
 
 export async function extractPdfText(
   file: File,
-  options?: { maxPages?: number },
+  options?: { maxPages?: number; layout?: LayoutOptions },
 ): Promise<{ text: string; pages: number; columns: 1 | 2; statementTable: string[][] | null }> {
   const pdfjs = await import("pdfjs-dist");
   pdfjs.GlobalWorkerOptions.workerSrc = new URL(
@@ -986,7 +992,10 @@ export async function extractPdfText(
     }
 
     // Reconstrução espacial: agrupa por coordenadas e detecta 2 colunas.
-    const layout = reconstructLayout(items, { pageWidth: viewport.width });
+    const layout = reconstructLayout(items, {
+      pageWidth: viewport.width,
+      ...(options?.layout ?? {}),
+    });
     if (layout.columns === 2) columns = 2;
     pages.push(layout.lines.join("\n"));
   }
@@ -1038,8 +1047,11 @@ export function extractConsolidated(text: string): ConsolidatedValues {
   };
 }
 
-export async function parsePdf(file: File): Promise<ParsedFile> {
-  const { text, pages, columns, statementTable } = await extractPdfText(file);
+export async function parsePdf(
+  file: File,
+  options?: { maxPages?: number; layout?: LayoutOptions },
+): Promise<ParsedFile> {
+  const { text, pages, columns, statementTable } = await extractPdfText(file, options);
   const parsed = parsePdfText(text, "PDF", { referenceDate: inferReferenceDate(text) });
   const warnings = [...parsed.warnings];
   if (parsed.rows.length === 0) {

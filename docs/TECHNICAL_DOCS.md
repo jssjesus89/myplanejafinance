@@ -1,6 +1,26 @@
 # Documentação Técnica — Consultor Financeiro
 
-> **Versão:** 1.13 · **Atualizado em:** 28/12/2026
+> **Versão:** 1.13 · **Atualizado em:** 30/12/2026
+>
+> **Hardening de segurança e privacidade (30/12/2026):** sessão JWT padrão de **24 horas** configurável por `SESSION_MAX_AGE_HOURS` (1–168), logout individual com revogação de `jti` no Upstash Redis (fail-closed em produção) e verificação em `verifySession`; TOTP com anti-replay atômico (`consumeTotpCounter`) também no login; exportação LGPD completa movida para `POST /api/account/export` com senha atual no corpo, CSRF, rate limit fail-closed 5/15 min e auditoria (GET `/api/account` só metadados mínimos); 2FA exige senha atual em `start`/`enable`/`disable`; `LoginFailureLock` migrado para `emailHash` SHA-256 determinístico com backfill e remoção da coluna `email`, TTL de 60 min e limpeza no `DELETE /api/account` (migrações idempotentes em duas fases `20261230010000_login_failure_lock_hash` (expand/backfill) e `20261230020000_login_failure_lock_hash_contract` (contract/drop)); logs de erro via `src/lib/logger.ts` sem mensagem crua de exceção; IA externa do smart-parse opt-in (`SMART_PARSE_AI_ENABLED=true` + `GEMINI_API_KEY`, default local; limites reais de 14.000 caracteres/200 linhas na IA e 32 KB/500 linhas no endpoint); avisos de PII em campos livres, `.gitignore` ampliado, scanner `scripts/scan-sensitive-fixtures.mjs` no CI cobrindo `tests/`, `e2e/` e `docs/`; texto explícito de que o Modo Discreto é proteção visual e `contentHash` é SHA-256 determinístico local. Proposta de criptografia em repouso/sessões em `docs/ADR-data-encryption-and-sessions.md`.
+>
+> **Revisão P0 — Faturas de cartão 100% locais, encargos reais e resumo informativo (30/12/2026):**
+> extração local em cascata (`credit-card-cascade.ts`): Passagem 1 geométrica (pdf.js) com reparo de
+> kerning em números/datas e detecção robusta de 1/2 colunas; Passagem 2 automática por divergência
+> matemática, linha suspeita ou zero compras (estratégias de tolerância/âncora/coluna única e OCR local
+> self-hosted via `extractPdfOcr`), com seleção determinística sem piorar leitura válida e indicação da
+> passagem vencedora no preview. Encargos reais extraídos exclusivamente da seção “Encargos cobrados
+> nesta fatura” (simulações de pagamento mínimo/parcelamento ignoradas), lançados como despesas
+> separadas (`statementCharge`, categoria `seguros-taxas-assinaturas`, selo “Encargo real da fatura”)
+> e desmarcáveis individualmente sem alterar a prova original. Prova em 2 níveis em centavos `BigInt`
+> (`computeCreditCardReconciliation`): Nível 1 (compras líquidas − estornos = Lançamentos no cartão) e
+> Nível 2 (saldo financiado + lançamentos líquidos + encargos reais = total desta fatura), além de
+> provas bônus informativas de próximas faturas e limites. Novos campos nuláveis em
+> `CreditCardStatement` (`declaredPurchasesTotal`, `nextInvoiceAmount`, `otherInvoicesAmount`,
+> `previousInvoiceTotal`, `lastPaymentAmount`, `lastPaymentDate`, `financedBalance`, migração
+> idempotente `20261230000000_credit_card_statement_invoice_summary`), bloco “Resumo informativo (não
+> entra nas despesas do mês)” no wizard e card `/cartao`, i18n pt-BR/en-US. Cobertura: **562 testes
+> Vitest em 58 arquivos** e **89 cenários Playwright em 23 arquivos**.
 >
 > **Correção de hidratação e CI (28/12/2026):** formatação de moeda compacta normalizada entre
 > versões de ICU (`src/lib/i18n/compact.ts`, `formatCompactCurrencyForLocale`) para SSR e cliente
@@ -165,7 +185,7 @@ são processados no navegador e apenas um payload sanitizado chega ao backend.
 | Rate limit | Upstash Redis REST **obrigatório em produção** (fail-closed); fallback em memória apenas em dev/test/E2E local |
 | Dados remotos | AwesomeAPI (câmbio), BCB (Selic/CDI), SWR |
 | Parsers | Papaparse, SheetJS (`xlsx@0.20.3` via tarball oficial `cdn.sheetjs.com`), `pdfjs-dist` espacial com `isEvalSupported: false`, parser OFX próprio, `tesseract.js` 5.1.1 **self-hosted** em `public/ocr/` |
-| IA | Gemini 2.5 Flash (`@google/genai`, opcional via `GEMINI_API_KEY`) |
+| IA | Gemini 2.5 Flash (`@google/genai`, opt-in explícito via `SMART_PARSE_AI_ENABLED=true` + `GEMINI_API_KEY`; padrão local) |
 | Qualidade | ESLint CLI 9 (flat config `eslint.config.mjs`: TypeScript, React Hooks, Next.js e regras de segurança), Vitest 4, Playwright |
 | Deploy | Vercel + GitHub Actions (`.github/workflows/ci.yml`, `codeql.yml`) + Dependabot (`.github/dependabot.yml`) |
 
@@ -444,9 +464,12 @@ scripts/
   bytes locais — nunca o arquivo ou o nome) com índice `@@index([userId, documentType, contentHash])`;
   o lookup de reimportação é feito por `(userId, documentType, contentHash)` e, em `BANK_STATEMENT`,
   também por `accountId` (a mesma conta anonimizada).
-- **CreditCardStatement** — ciclo de fatura por `userId`/`referenceMonth`: abertura, fechamento,
-  próximo fechamento, vencimento, total da fatura, compras, encargos, limites e parcelas futuras.
-  As compras são vinculadas por `Transaction.statementId`.
+- **CreditCardStatement** - ciclo de fatura por `userId`/`referenceMonth`: abertura, fechamento,
+  próximo fechamento, vencimento, total da fatura, compras, encargos, limites e parcelas futuras,
+  além do resumo informativo opcional (`declaredPurchasesTotal`, `nextInvoiceAmount`,
+  `otherInvoicesAmount`, `previousInvoiceTotal`, `lastPaymentAmount`, `lastPaymentDate`,
+  `financedBalance`) que nunca entra nas despesas do mês. As compras são vinculadas por
+  `Transaction.statementId`.
 - **Investment** — posições da carteira (`CDB`, `TESOURO`, `FUNDO`, `ACOES`, `FII`, `POUPANCA`,
   `CRIPTO`, `OUTRO`) com valor aportado, valor atual e aporte mensal.
 - **MonthlySnapshot** — consolidado mensal (`YYYY-MM`) com receitas, despesas, fluxo, poupança,
@@ -588,13 +611,12 @@ create policy "own debts" on "Debt"
    após 2 falhas do par `(email, ipHash)` ou 15 falhas globais. Ausente/inválido → `403 CAPTCHA_FAILED`.
    Sem as chaves (dev local / E2E) o controle degrada graciosamente sem bloquear.
 5. Verificação bcrypt (com hash dummy para equalização de tempo quando o e-mail não existe).
-6. Se 2FA ativo, exige TOTP válido **ou** um código de recuperação não utilizado.
-7. Emite JWT HS256 com `sub`, `sv` (sessionVersion) e `jti`.
+6. Se 2FA ativo, exige TOTP válido (contador de 30s consumido atomicamente via `consumeTotpCounter` para impedir replay) **ou** um código de recuperação não utilizado.
+7. Emite JWT HS256 com `sub`, `sv` (sessionVersion), `jti` e expiração padrão de 24h (`SESSION_MAX_AGE_HOURS`); `verifySession` consulta revogação de `jti` no Upstash Redis (fail-closed em produção) e o logout individual revoga o token até seu `exp`.
 8. Cookie de sessão: em produção HTTPS `__Host-cf_session` (`HttpOnly`, `Secure`, `SameSite=Strict`,
-   `Path=/`, **sem `Domain`**, `maxAge` 15 dias); em dev/E2E local HTTP mantém `cf_session` sem
+   `Path=/`, **sem `Domain`**, `maxAge` padrão de 24h configurável por `SESSION_MAX_AGE_HOURS`); em dev/E2E local HTTP mantém `cf_session` sem
    `Secure`. O cookie legado `cf_session` é ignorado como credencial em produção e limpo no login.
-9. Sucesso limpa imediatamente todos os pares do e-mail (`LoginFailureLock`), o contador legado do
-   usuário e o freio global; a resposta inclui `attemptsRemaining` nas falhas (4, 3, 2, 1) e
+9. Sucesso limpa imediatamente todos os pares do e-mail (`LoginFailureLock`, indexado por `emailHash` SHA-256 determinístico) e o freio global; a resposta inclui `attemptsRemaining` nas falhas (4, 3, 2, 1) e
    `minutesRemaining`/`retryAfterSeconds` no bloqueio.
 10. **Tela `/login`:** limpa alertas antigos ao reenviar; em `429` exibe a mensagem real da API
     (pt-BR) ou a mensagem localizada equivalente (en-US, mesmas chaves de duração) e um contador
@@ -840,7 +862,7 @@ senha, token ou IP bruto.
   retornando `413 PAYLOAD_TOO_LARGE`.
 - `POST /api/import`: `MAX_IMPORT_BYTES = 2 * 1024 * 1024` (2 MB) e `MAX_IMPORT_ROWS = 5000`;
   acima de 5000 linhas → `400 PAYLOAD_TOO_LARGE`.
-- `POST /api/import/smart-parse`: `SMART_PARSE_MAX_TEXT_LENGTH = 32768` (32 KB) e
+  `SMART_PARSE_MAX_ROWS = 500`; a IA externa é opt-in (`SMART_PARSE_AI_ENABLED=true` + `GEMINI_API_KEY`) e recebe no máximo 14.000 caracteres e 200 linhas estruturadas.
   `SMART_PARSE_MAX_ROWS = 500`; excedente → `413 PAYLOAD_TOO_LARGE`.
 - `PATCH /api/transactions/bulk-category` e `bulk-scope`: `transactionIds` com `.min(1).max(500)` em
   Zod `.strict()`.
@@ -1271,7 +1293,7 @@ arquivo → parseDocument
   Nenhuma requisição sai do domínio.
 - `src/lib/import/parse.ts` também usa `pdfjs.getDocument({ data, isEvalSupported: false })` com worker
   local do bundle.
-- `src/lib/import/smart-parse.ts` classifica o documento (`AI` ou `heuristic`) e devolve linhas
+- `src/lib/import/smart-parse.ts` classifica o documento (`AI` ou `heuristic`) e devolve linhas estruturadas; sem `SMART_PARSE_AI_ENABLED=true` + `GEMINI_API_KEY` o fluxo é 100% local. Quando habilitada, a IA recebe apenas texto sanitizado (até 14.000 caracteres e 200 linhas), com rate limit de 20 req/15 min por usuário e limite de payload de 32 KB / 500 linhas no endpoint.
   estruturadas; a IA só recebe texto já sanitizado, limitado no servidor a **32 KB**
   (`SMART_PARSE_MAX_TEXT_LENGTH = 32_768`) e **500 linhas** (`SMART_PARSE_MAX_ROWS`), com rate limit de
   20 req/15 min por usuário. Excedente → `413 PAYLOAD_TOO_LARGE`; limite → `429 RATE_LIMITED` +
@@ -1305,7 +1327,7 @@ colar colunas diferentes. Isso reconstrói `14` + `5,91` → `145,91`, `15` + `,
 - `extractRowsFromLines()` registra em `skippedLines` (memória local do navegador, nunca no payload)
   toda linha datada que não virou lançamento, com motivo `DATA_SEM_VALOR`, `VALOR_INVALIDO`,
   `POSSIVEL_NOISE`, `LINHA_INCOMPLETA`, `DATA_INVALIDA`, `LIMITE_EXCEDIDO` ou `OUTRO`. Linhas de
-  cabeçalho com taxa/unidade (ex.: `30/07/2026 5.929,94/MÊS` em holerite) entram como `POSSIVEL_NOISE`
+  cabeçalho com taxa/unidade (ex.: `30/07/2030 4.200,00/MÊS` em holerite sintético) entram como `POSSIVEL_NOISE`
   não bloqueante; o bloqueio fail-closed por `skippedLines` suspeitas vale para documentos transacionais
   (não holerite/financiamentos).
 
@@ -1500,7 +1522,7 @@ warnings claros quando há baixa confiança (`< 0,55`) ou divergência de saldo 
 na camada 3 com confiança `< 0,55` e não houve override de adaptador nem mapeamento manual, o app
 envia ao endpoint existente `POST /api/import/smart-parse` apenas uma amostra compacta (cabeçalho +
 primeiras linhas, ≤ 80 linhas) já sanitizada por `redactDocumentText` (≤ 30.000 caracteres, dentro do
-limite de 32 KB / 500 linhas do servidor); se a chave `GEMINI_API_KEY` não existir ou a chamada falhar,
+limite de 32 KB / 500 linhas do servidor); a IA externa só é acionada com `SMART_PARSE_AI_ENABLED=true` + `GEMINI_API_KEY` e recebe até 14.000 caracteres e 200 linhas; sem opt-in ou em falha, o fallback heurístico é mantido imediatamente. Para arquivos tabulares (CSV/TSV/Excel/ODS) com layout
 o fallback heurístico é mantido imediatamente. Para arquivos tabulares (CSV/TSV/Excel/ODS) com layout
 inédito/ambíguo, o cartão **Mapeamento manual assistido** exibe seletores de coluna de Data, Descrição,
 Valor (ou Crédito/Débito), coluna `Tipo D/C` opcional, linha inicial (1-based), inversão de sinal e
@@ -2704,7 +2726,7 @@ Cada item calcula:
   `EXPENSE` para descontos efetivos, `TRANSFER` para adiantamento quinzenal/salarial/13º — sempre
   `TRANSFER`, nunca `EXPENSE`), sempre com `paymentMethod=PAYROLL`.
   Os consignados são controlados por `Debt.externalRef = contractRef`: contratos ativos não listados
-  na nova folha mensal são encerrados/refinanciados (`isActive=false`) e o `Valor devedor 0,00` nunca
+  na nova folha mensal são encerrados/refinanciados (`isActive=false`) e o `Valor devedor` informado no rodapé nunca
   zera o saldo de quitação. `reconcilePayslipBankTransactions` converte créditos `PIX`/`TED_DOC` do
   extrato (adiantamento, líquido e 1ª parcela/adiantamento do 13º pela base `1301` ou rubrica) em
   `TRANSFER` para não duplicar receita, em qualquer ordem de importação (holerite antes ou depois do
@@ -3105,11 +3127,7 @@ financeiro (escopo, idempotência e preservação de categorias/conta), filtros 
 último mês e janelas de 15 a 180 dias), ciclo de fatura de cartão, layouts reais de fatura em duas
 colunas e ruído de boleto/resumo, sincronização de conta/dívidas/recorrências após importação,
 reconciliação de pagamento de fatura, CRUD de investimentos, categorização por
-palavra-chave/regra/fallback, reembolso fora da RMSP, métricas do dashboard, parsing de valores, os 7
-holerites reais (Jul–Dez/2026 + Férias Jan/2027: vencimentos, PLR, férias/1/3/abono, INSS/IRRF,
-adiantamento `TRANSFER`, exclusão de `BASE / OUTROS`, FGTS informativo, provisório → definitivo,
-competência x data de caixa, reparo de mojibake CP850, dicionário legal trabalhista, saldo de
-consignado preservado com `Valor devedor 0,00` e transição de contratos 908 → 341), reconciliação de
+palavra-chave/regra/fallback, reembolso fora da RMSP, métricas do dashboard, parsing de valores, as fixtures sintéticas de holerites (valores, datas e contratos fictícios: vencimentos, PLR, férias/1/3/abono, INSS/IRRF, adiantamento `TRANSFER`, exclusão de `BASE / OUTROS`, FGTS informativo, provisório ↔ definitivo, competência x data de caixa, reparo de mojibake CP850, dicionário legal trabalhista, saldo de consignado preservado com valor devedor simbólico e transição de contratos sintéticos), reconciliação de
 TEDs salariais (adiantamento/líquido/13º base 1301), inferência de `paymentMethod`, drill-down de
 categorias com subtotais Pessoal + Profissional, consolidação e CSV anonimizado da aba Despesas de
 trabalho, categorias padrão **Outros** e **Outras Receitas** (13 categorias, fallback de categorização
@@ -3656,7 +3674,7 @@ Próximos passos planejados:
 
 <!-- BEGIN GENERATED -->
 
-<!-- Gerado automaticamente por scripts/generate-docs.ts em 2026-12-28. -->
+<!-- Gerado automaticamente por scripts/generate-docs.ts em 2026-12-30. -->
 
 ### Categorias padrão
 
@@ -3702,7 +3720,7 @@ Próximos passos planejados:
 
 | Política | Valor |
 | --- | --- |
-| Duração da sessão | 15 dias |
+| Duração da sessão | 24 horas (padrão; configurável por SESSION_MAX_AGE_HOURS entre 1 e 168) |
 | Validade da senha | 15 dias |
 | Histórico de senhas | 3 últimas |
 | Tentativas de login | 5 por (e-mail + dispositivo/IP) antes do bloqueio |

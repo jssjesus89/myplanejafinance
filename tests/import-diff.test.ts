@@ -1683,6 +1683,14 @@ describe("POST /api/import/preview-diff e POST /api/import — fluxo assistido",
           closingDate: "2026-12-10",
           dueDate: "2026-12-17",
           creditLimit: 5000,
+          declaredPurchasesTotal: 1000,
+          previousInvoiceTotal: 900,
+          lastPaymentAmount: 900,
+          lastPaymentDate: "2026-11-10",
+          financedBalance: 0,
+          nextInvoiceAmount: 200,
+          otherInvoicesAmount: 100,
+          futureInstallmentsTotal: 300,
         },
       },
       rows: [
@@ -1710,7 +1718,13 @@ describe("POST /api/import/preview-diff e POST /api/import — fluxo assistido",
     const cardPreviewRes = await postPreview({
       ...cardV1,
       contentHash: hashOf("card-2"),
-      metadata: { creditCard: { ...cardV1.metadata.creditCard, invoiceTotal: 1050 } },
+      metadata: {
+        creditCard: {
+          ...cardV1.metadata.creditCard,
+          invoiceTotal: 1050,
+          nextInvoiceAmount: 250,
+        },
+      },
       rows: [
         { ...cardV1.rows[0], amount: 550 },
         { ...cardV1.rows[1], date: "2026-12-07" },
@@ -1729,6 +1743,9 @@ describe("POST /api/import/preview-diff e POST /api/import — fluxo assistido",
     expect(
       cardPreview.metadataDiff.find((entry: any) => entry.field === "invoiceTotal"),
     ).toMatchObject({ before: 1000, after: 1050, kind: "money" });
+    expect(
+      cardPreview.metadataDiff.find((entry: any) => entry.field === "nextInvoiceAmount"),
+    ).toMatchObject({ before: 200, after: 250, kind: "money" });
 
     // FINANCING_VEHICLE
     await resetAll();

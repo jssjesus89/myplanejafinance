@@ -52,6 +52,13 @@ const DIFF_MONEY_FIELDS = new Set([
   "chargesAmount",
   "totalPurchasesAmount",
   "futureCommitted",
+  "futureInstallmentsTotal",
+  "declaredPurchasesTotal",
+  "nextInvoiceAmount",
+  "otherInvoicesAmount",
+  "previousInvoiceTotal",
+  "lastPaymentAmount",
+  "financedBalance",
   "creditLimitTotal",
   "creditLimitUsed",
   "creditLimitAvailable",
@@ -113,7 +120,9 @@ export function DiffFieldValue({
       <span>{Number.isFinite(numeric) ? formatPercent(numeric, 2) : String(value)}</span>
     );
   }
-  if (field === "date") return <span>{formatDate(String(value))}</span>;
+  if (field === "date" || field === "lastPaymentDate") {
+    return <span>{formatDate(String(value))}</span>;
+  }
   if (field === "paymentMethod") return <span>{paymentMethodLabel(value)}</span>;
   return <span className="break-words">{String(value)}</span>;
 }

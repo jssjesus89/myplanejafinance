@@ -184,7 +184,6 @@ export const MONTHLY_REFERENCE = {
 } as const;
 
 export const APP_NAME = "Consultor Financeiro";
-export const SESSION_MAX_AGE_SECONDS = 15 * 24 * 60 * 60; // 15 dias
 export const PASSWORD_MAX_AGE_DAYS = 15;
 export const PASSWORD_HISTORY_SIZE = 3;
 export const EMAIL_TOKEN_TTL_HOURS = 24;

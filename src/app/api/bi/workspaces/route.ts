@@ -1,3 +1,4 @@
+import { logFailure } from "@/lib/logger";
 import {
   apiError,
   clientIpHash,
@@ -59,7 +60,7 @@ export async function GET() {
     const workspaces = await listBiWorkspaces(auth.user.id);
     return json({ ok: true, workspaces });
   } catch (error) {
-    console.error("[bi/workspaces:get]", error);
+    logFailure("error", "bi.workspaces.get_failed", error);
     return apiError("Não foi possível carregar os painéis salvos.", 500, "INTERNAL_ERROR");
   }
 }
@@ -101,7 +102,7 @@ export async function POST(request: Request) {
     if (withCode(error) === "INVALID_LAYOUT") {
       return apiError("Layout inválido.", 422, "INVALID_LAYOUT");
     }
-    console.error("[bi/workspaces:post]", error);
+    logFailure("error", "bi.workspaces.create_failed", error);
     return apiError("Não foi possível salvar o painel.", 500, "INTERNAL_ERROR");
   }
 }
@@ -147,7 +148,7 @@ export async function PATCH(request: Request) {
     if (withCode(error) === "INVALID_LAYOUT") {
       return apiError("Layout inválido.", 422, "INVALID_LAYOUT");
     }
-    console.error("[bi/workspaces:patch]", error);
+    logFailure("error", "bi.workspaces.update_failed", error);
     return apiError("Não foi possível atualizar o painel.", 500, "INTERNAL_ERROR");
   }
 }
@@ -181,7 +182,7 @@ export async function DELETE(request: Request) {
     });
     return json({ ok: true });
   } catch (error) {
-    console.error("[bi/workspaces:delete]", error);
+    logFailure("error", "bi.workspaces.delete_failed", error);
     return apiError("Não foi possível excluir o painel.", 500, "INTERNAL_ERROR");
   }
 }

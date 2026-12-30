@@ -92,7 +92,7 @@ debts, wealth, foreign exchange and investments. Its key differentiator is **pri
 
 1. Enter email and password.
 2. If 2FA is enabled, enter the 6-digit code from your authenticator app.
-3. The session lasts **exactly 15 days**, stored in the hardened `__Host-cf_session` cookie in the
+3. The session lasts **24 hours by default** (configurable via `SESSION_MAX_AGE_HOURS`, 1–168 hours), stored in the hardened `__Host-cf_session` cookie in production
    official environment (HttpOnly, Secure, SameSite=Strict, Path=/, no Domain), and is renewed only on
    a new sign-in.
 
@@ -144,8 +144,9 @@ marks the mode. In production (`VERCEL_ENV=production`) the app **refuses to sta
 - Strong password with bcrypt hash (cost 12) and history of the last 3 passwords.
 - Optional TOTP 2FA with 10 single-use recovery codes.
 - Session in the hardened `__Host-cf_session` cookie (`HttpOnly`, `Secure`, `SameSite=Strict`,
-  `Path=/`, no `Domain`) with 15-day expiration and invalidation by session version; legacy
-  `cf_session` is ignored in production and cleared on sign-out.
+  `Path=/`, no `Domain`) with a 24-hour default expiration (configurable via `SESSION_MAX_AGE_HOURS`),
+  per-`jti` logout revocation in Upstash Redis (fail-closed in production) and invalidation by session
+  version; legacy `cf_session` is ignored in production and cleared on sign-out.
 - Temporary lock scoped to **email + device/IP**: 5 invalid attempts lock that pair for 15 minutes
   (expires automatically); IP/email rate limits and a distributed global brake (Upstash Redis) are
   enforced in production.
@@ -161,7 +162,7 @@ marks the mode. In production (`VERCEL_ENV=production`) the app **refuses to sta
   sign-ins, failed attempts, password changes, 2FA changes and LGPD exports.
 - **Visual privacy:** global **Privacy Bar** with Stealth Mode (`Ctrl+Shift+H` + auto-protection on
   tab/focus/inactivity), masking amounts across every panel, table, chart, tooltip, preview and
-  report; Base 100 Index Mode, Privacy X-Ray and sanitized exports (CWE-1236/SVG).
+  report; Base 100 Index Mode, Privacy X-Ray and sanitized exports (CWE-1236/SVG). Stealth Mode is visual anti-shoulder-surfing protection and does not remove data from the RSC payload or in-memory state.
 - **Shared session:** in-memory SWR cache is cleared on sign-out, sign-out all, account deletion and
   financial reset.
 
@@ -186,6 +187,15 @@ stored. Plain SHA-256 of a bank code is never used. The ephemeral match token (p
 exists only in memory during the request and is never persisted or logged. Data minimization means the
 server receives only clean rows and aggregated numeric metadata, never the raw document or banking
 identifiers.
+
+### 3.2.1 Privacy and session hardening (December 30, 2026)
+
+- **LGPD export with step-up:** the full JSON is generated only by `POST /api/account/export`, requiring the current password in the request body (never in a URL), CSRF/Origin validation and a fail-closed rate limit of 5 attempts/15 min; `GET /api/account` returns only minimal profile metadata.
+- **2FA with current password:** starting, enabling and disabling TOTP requires password confirmation; login rejects reuse of the same 30-second TOTP counter (anti-replay).
+- **24-hour session and revocable logout:** JWT defaults to 24h (configurable via `SESSION_MAX_AGE_HOURS`); single logout revokes the `jti` in Upstash Redis (fail-closed in production) while `logout-all` increments `sessionVersion`.
+- **Pseudonymized login lockout:** `LoginFailureLock` stores only a deterministic SHA-256 hash of the normalized email, with a 60-minute TTL and removal on account deletion.
+- **Opt-in external AI:** Gemini smart-parse is disabled by default; it only runs with `SMART_PARSE_AI_ENABLED=true` AND `GEMINI_API_KEY`, sending sanitized text/rows only (up to 14,000 characters and 200 structured rows; endpoint accepts 32 KB / 500 rows).
+- **Free-text fields and visual privacy:** do not enter full names, CPF, card, account or other personal data in investment names, categories, descriptions or notes; Stealth Mode is visual protection and `contentHash` is a deterministic SHA-256 of the local document used only for deduplication.
 
 ### 3.3 Recommended practices
 
@@ -678,7 +688,7 @@ with the payslip advance are also neutral transfers.
 A SHA-256 fingerprint (`cleanFingerprint`) over the sanitized payload prevents importing the same
 transaction twice. It is independent of the interface language. In addition, the app computes a
 SHA-256 hash of the file content **in your browser** (`contentHash`) — the file and the file name are
-never sent. When you re-import a document, the wizard compares the hash and the entries with what was
+never sent. `contentHash` is a deterministic SHA-256 of the local document used only for deduplication (not salted and not encryption). When you re-import a document, the wizard compares the hash and the entries with what was
 already imported and shows one of three statuses: **New document**, **Identical document already
 imported on [date]** or **Already imported with differences**. Re-importing an identical document
 never duplicates anything and the submit button stays disabled. See section 6.16 to review differences
@@ -708,8 +718,8 @@ row and stores only aggregated numeric counters in `ImportBatch.metadata.scopeSu
 ### 6.12 Multi-institution recognition and 4-layer architecture
 
 The app classifies the document type automatically (statement, invoice, payslip, financing or other
-expenses) using a local heuristic; when the optional `GEMINI_API_KEY` is configured, classification
-may use AI with structured output. In both cases only sanitized text is sent to the server.
+expenses) using a local heuristic. External AI is opt-in and disabled by default: it requires `SMART_PARSE_AI_ENABLED=true` **and** `GEMINI_API_KEY`;
+when both are present, classification may use Gemini with structured output (up to 14,000 characters and 200 rows). In both cases only sanitized text is sent to the server.
 
 For **bank statements**, the engine deterministically selects the adapter by confidence score across
 four layers:
@@ -726,10 +736,9 @@ four layers:
 3. **Universal heuristic fallback:** any bank/layout in PDF (1–2 columns or OCR), CSV/TSV, Excel/ODS
    and OFX, merging broken descriptions, auto-detecting ascending/descending order, filtering
    balance/noise lines and emitting low-confidence warnings — never failing silently.
-4. **Assistant + manual mapping:** when layer 3 confidence is low (< 55%) and `GEMINI_API_KEY` is
-   configured, a compact sanitized sample (≤ 80 lines and ≤ 30,000 characters, within the 32 KB / 500
-   rows server limit) may be sent to smart-parse; without the key or on AI failure, the heuristic
-   fallback is kept immediately. For ambiguous tabular files (CSV/TSV/Excel/ODS), the **Assisted
+4. **Assistant + manual mapping:** when layer 3 confidence is low (< 55%) and `SMART_PARSE_AI_ENABLED=true` + `GEMINI_API_KEY` are
+   configured, a compact sanitized sample (≤ 80 lines / 30,000 characters, within the 32 KB / 500-row endpoint limit) may be sent to smart-parse; AI input is capped at 14,000 characters and 200 rows; without opt-in or
+   on AI failure, the heuristic fallback is kept immediately. For ambiguous tabular files (CSV/TSV/Excel/ODS), the **Assisted
    manual mapping** card lets you choose the Date, Description, Amount (or Credit/Debit) columns, an
    optional D/C Type column, the first data row and invert the sign — all in the browser.
 
@@ -900,6 +909,19 @@ and documents and lets you correct amounts and types before submitting:
   **“Manually adjusted amount”** and/or **“Manually adjusted type”** badges. Audit records only anonymous
   counters (override counts and whether a divergence was consciously accepted), never amounts or
   descriptions.
+- **Credit card invoices in PDF (December 30, 2026):** reading is 100% local (pdf.js and self-hosted
+  OCR when needed), with a geometric read (Pass 1) and an automatic local re-read (Pass 2) when there
+  is a divergence, a suspect amount or no recognized purchase; the preview shows which pass won. Actual
+  charges (interest, late fee, IOF) are read only from the **“Charges billed on this invoice”** section
+  — minimum payment/installment simulations are ignored —, posted as a separate expense with the
+  **“Actual statement charge”** badge (*Insurance, Fees and Subscriptions* category) and can be
+  unchecked in the selection column. The proof has **Level 1** (net purchases − refunds = Card
+  purchases/current charges) and **Level 2** (financed balance + net purchases + actual charges =
+  statement total), plus informational proofs for next invoices and limits. The **“Informative summary
+  (does not affect monthly expenses)”** block and the card page show next invoices, other invoices,
+  future total, limits and last payment/financed balance without ever adding those values to monthly
+  expenses. Unchecking a row recalculates only the **Total to import**; the original document proof
+  remains unchanged.
 
 ---
 
@@ -1034,7 +1056,7 @@ invalidates old sessions and the new password cannot repeat the last 3 passwords
 
 ### 11.2 Enable 2FA
 
-Generate the secret key, register it in your authenticator app, confirm with a 6-digit code and save
+Enter your current password to start, register the secret key in your authenticator app, confirm with a 6-digit code (the current password is revalidated on enable) and save
 the recovery codes. Enabling 2FA returns the remaining recovery code count.
 
 ### 11.3 Disable 2FA
@@ -1052,7 +1074,7 @@ The language card lets you switch between **Português (pt-BR)** and **English (
 
 ### 11.6 Privacy and data
 
-Export a full JSON copy of your data, sign out all sessions, reset financial data (confirmation
+Export a full JSON copy of your data (current password confirmation in the request body, 5 attempts/15 min), sign out all sessions, reset financial data (confirmation
 **ZERAR** / **RESET**) or delete your account (confirmation **EXCLUIR** / **DELETE**). The
 confirmation word is always shown in the active language.
 
@@ -1117,7 +1139,7 @@ name. Both record `privacy.report_exported` in the audit trail without storing f
 `aria-label` and `title`.
 
 **Can I use the same account on multiple devices?**
-Yes, up to the session invalidation rules. Signing in again renews the 15-day session.
+Yes, up to the session invalidation rules. Signing in again renews the 24-hour session (or the configured SESSION_MAX_AGE_HOURS).
 
 **What happens when my password expires?**
 After 15 days the dashboard and APIs are blocked until you renew the password.
@@ -1593,7 +1615,7 @@ to Power BI, CDNs, remote fonts or LLMs).
 
 Consultor Financeiro is an **installable PWA**: you can add the app to your Home Screen and open it
 in **full screen (standalone mode)** with the **Finanças** icon, keeping exactly the same backend,
-authentication and security rules (15-day session, 2FA, CSRF, LGPD).
+authentication and security rules (24-hour session, 2FA, CSRF, LGPD).
 
 ### 22.1 Android (Chrome / Edge)
 

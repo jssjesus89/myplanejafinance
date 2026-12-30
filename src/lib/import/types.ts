@@ -79,6 +79,11 @@ export type RawRow = {
   /** Overrides manuais já aplicados na pré-visualização (vindos do wizard). */
   manualAmountOverride?: boolean;
   manualTypeOverride?: boolean;
+  /**
+   * Linha gerada a partir da seção real de encargos da fatura (juros, multa,
+   * IOF etc.). Entra como despesa separada e fica fora do subtotal de compras.
+   */
+  statementCharge?: boolean;
 };
 
 export type ParsedFile = {
@@ -228,8 +233,22 @@ export type CreditCardMetadata = {
   declaredInvoiceTotal?: number | null;
   /** Soma das compras efetivadas no ciclo. */
   totalPurchasesAmount?: number;
-  /** Encargos declarados explicitamente no documento (0 quando não há). */
+  /** Encargos reais cobrados na seção própria da fatura (0 quando não há). */
   chargesAmount?: number;
+  /** Subtotal declarado de "Lançamentos no cartão"/"Lançamentos atuais" (Nível 1). */
+  declaredPurchasesTotal?: number | null;
+  /** Total da fatura anterior declarado no resumo. */
+  previousInvoiceTotal?: number | null;
+  /** Valor do último pagamento efetuado declarado no resumo. */
+  lastPaymentAmount?: number | null;
+  /** Data (ISO) do último pagamento efetuado declarado no resumo. */
+  lastPaymentDate?: string | null;
+  /** Saldo financiado/rolado da fatura anterior (anterior - pago ou explícito). */
+  financedBalance?: number | null;
+  /** Valor de "Próxima fatura" (informativo; nunca entra nas despesas do mês). */
+  nextInvoiceAmount?: number | null;
+  /** Valor de "Demais faturas" (informativo; nunca entra nas despesas do mês). */
+  otherInvoicesAmount?: number | null;
   installmentTotal: number;
   futureCommitted: number;
   reversed: number;
@@ -248,7 +267,10 @@ export type CreditCardMetadata = {
   /** CET mensal/anual do rotativo ou parcelamento, quando declarado. */
   cetMonthly?: number | null;
   cetAnnual?: number | null;
-  /** Valor total das compras parceladas nas próximas faturas. */
+  /**
+   * Valor declarado de "Total para próximas faturas" (informativo). Distinto de
+   * `futureCommitted`, que é calculado a partir das parcelas compradas.
+   */
   futureInstallmentsTotal?: number | null;
 };
 

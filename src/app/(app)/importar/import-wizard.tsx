@@ -53,6 +53,7 @@ import {
 } from "@/lib/sanitizer";
 import { categorize, inferScopeWithReason, normalizeMerchantKey } from "@/lib/categorizer";
 import { parseDocument } from "@/lib/import/document";
+import type { CreditCardExtractionInfo } from "@/lib/import/credit-card-cascade";
 import { detectReconciliation } from "@/lib/import/reconcile";
 import {
   MONEY_PARSE_WARNING_INTEGER,
@@ -61,6 +62,9 @@ import {
 import {
   computeCreditCardReconciliation,
   RECONCILIATION_DEFAULT_TOLERANCE_CENTS,
+  type CreditCardProofBlock,
+  type CreditCardProofStatus,
+  type CreditCardReconciliationResult,
 } from "@/lib/import/credit-card-reconciliation";
 import {
   categoryKindForTransactionType,
@@ -255,6 +259,228 @@ function metadataPayload(
   return rest;
 }
 
+function proofStatusLabelKey(status: CreditCardProofStatus): MessageKey {
+  if (status === "OK") return "import.proof.status.ok";
+  if (status === "DIVERGENTE") return "import.proof.status.divergent";
+  return "import.proof.status.undeclared";
+}
+
+function proofStatusVariant(
+  status: CreditCardProofStatus,
+): "success" | "destructive" | "warning" {
+  if (status === "OK") return "success";
+  if (status === "DIVERGENTE") return "destructive";
+  return "warning";
+}
+
+function CreditCardProofRow({
+  labelKey,
+  block,
+  testId,
+  hintKey,
+}: {
+  labelKey: MessageKey;
+  block: CreditCardProofBlock;
+  testId: string;
+  hintKey?: MessageKey;
+}) {
+  const { t } = useI18n();
+  const { formatMoney: formatCurrency } = usePrivacy();
+  return (
+    <div className="rounded-lg border bg-background/60 p-2" data-testid={testId}>
+      <div className="flex flex-wrap items-center justify-between gap-1">
+        <span className="text-[11px] font-medium">{t(labelKey)}</span>
+        <Badge
+          variant={proofStatusVariant(block.status)}
+          className="text-[9px]"
+          data-testid={`${testId}-status`}
+        >
+          {t(proofStatusLabelKey(block.status))}
+        </Badge>
+      </div>
+      {hintKey ? (
+        <p className="mt-0.5 text-[9px] text-muted-foreground">{t(hintKey)}</p>
+      ) : null}
+      {block.status !== "NAO_DECLARADO" ? (
+        <p
+          className="mt-1 text-[10px] tabular-nums text-muted-foreground"
+          data-testid={`${testId}-values`}
+        >
+          {t("import.proof.calculated")}: {formatCurrency(block.calculatedTotal ?? 0)} ·{" "}
+          {t("import.proof.declared")}: {formatCurrency(block.declaredTotal ?? 0)}
+          {block.status === "DIVERGENTE" && block.differenceAbs !== null
+            ? ` · ${t("import.reconciliation.difference", {
+                value: formatCurrency(block.differenceAbs),
+              })}`
+            : null}
+        </p>
+      ) : null}
+    </div>
+  );
+}
+
+function CreditCardInformativeSummary({
+  metadata,
+  reconciliation,
+  extractionInfo,
+  totalToImport,
+}: {
+  metadata: DocumentMetadata;
+  reconciliation: CreditCardReconciliationResult;
+  extractionInfo: CreditCardExtractionInfo | null;
+  totalToImport: number;
+}) {
+  const { t, formatDate } = useI18n();
+  const { formatMoney: formatCurrency } = usePrivacy();
+  const card = metadata.creditCard;
+  if (!card) return null;
+  const valueOrDash = (value: number | null | undefined) =>
+    typeof value === "number" && Number.isFinite(value) ? formatCurrency(value) : "—";
+  const lastPaymentDate = card.lastPaymentDate
+    ? formatDate(
+        /^\d{4}-\d{2}-\d{2}$/.test(card.lastPaymentDate)
+          ? `${card.lastPaymentDate}T12:00:00.000Z`
+          : card.lastPaymentDate,
+      )
+    : "—";
+  return (
+    <div
+      className="mb-3 rounded-xl border border-sky-500/30 bg-sky-500/5 p-3"
+      data-testid="import-card-summary"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <p className="text-xs font-semibold">{t("import.summary.title")}</p>
+        <Badge variant="outline" className="text-[9px]">
+          {t("import.summary.informativeBadge")}
+        </Badge>
+      </div>
+      <p className="mt-0.5 text-[10px] text-muted-foreground">{t("import.summary.subtitle")}</p>
+      {extractionInfo ? (
+        <p
+          className="mt-1 text-[10px] font-medium text-sky-700 dark:text-sky-300"
+          data-testid="import-extraction-pass"
+        >
+          {t(
+            extractionInfo.pass === 1
+              ? "import.extraction.pass1"
+              : extractionInfo.method === "OCR"
+                ? "import.extraction.pass2Ocr"
+                : "import.extraction.pass2",
+          )}
+        </p>
+      ) : null}
+
+      <div className="mt-2 grid gap-x-4 gap-y-1 text-[11px] sm:grid-cols-2 lg:grid-cols-3">
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-muted-foreground">{t("import.summary.nextInvoice")}</span>
+          <strong className="tabular-nums" data-testid="import-summary-next-invoice">
+            {valueOrDash(card.nextInvoiceAmount)}
+          </strong>
+        </div>
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-muted-foreground">{t("import.summary.otherInvoices")}</span>
+          <strong className="tabular-nums" data-testid="import-summary-other-invoices">
+            {valueOrDash(card.otherInvoicesAmount)}
+          </strong>
+        </div>
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-muted-foreground">{t("import.summary.futureTotal")}</span>
+          <strong className="tabular-nums" data-testid="import-summary-future-total">
+            {valueOrDash(card.futureInstallmentsTotal)}
+          </strong>
+        </div>
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-muted-foreground">{t("import.summary.limitTotal")}</span>
+          <strong className="tabular-nums" data-testid="import-summary-limit-total">
+            {valueOrDash(card.creditLimitTotal ?? card.creditLimit)}
+          </strong>
+        </div>
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-muted-foreground">{t("import.summary.limitUsed")}</span>
+          <strong className="tabular-nums" data-testid="import-summary-limit-used">
+            {valueOrDash(card.creditLimitUsed)}
+          </strong>
+        </div>
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-muted-foreground">{t("import.summary.limitAvailable")}</span>
+          <strong className="tabular-nums" data-testid="import-summary-limit-available">
+            {valueOrDash(card.creditLimitAvailable)}
+          </strong>
+        </div>
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-muted-foreground">{t("import.summary.previousInvoice")}</span>
+          <strong className="tabular-nums" data-testid="import-summary-previous-invoice">
+            {valueOrDash(card.previousInvoiceTotal)}
+          </strong>
+        </div>
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-muted-foreground">{t("import.summary.lastPayment")}</span>
+          <strong className="tabular-nums" data-testid="import-summary-last-payment">
+            {valueOrDash(card.lastPaymentAmount)}
+            {card.lastPaymentAmount !== null && card.lastPaymentAmount !== undefined
+              ? ` · ${lastPaymentDate}`
+              : ""}
+          </strong>
+        </div>
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-muted-foreground">{t("import.summary.financedBalance")}</span>
+          <strong className="tabular-nums" data-testid="import-summary-financed">
+            {valueOrDash(card.financedBalance)}
+          </strong>
+        </div>
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-muted-foreground">{t("import.summary.declaredPurchases")}</span>
+          <strong className="tabular-nums" data-testid="import-summary-declared-purchases">
+            {valueOrDash(card.declaredPurchasesTotal)}
+          </strong>
+        </div>
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-muted-foreground">{t("import.summary.realCharges")}</span>
+          <strong className="tabular-nums" data-testid="import-summary-charges">
+            {valueOrDash(card.chargesAmount)}
+          </strong>
+        </div>
+        <div className="flex items-center justify-between gap-2 rounded-md border border-emerald-500/30 bg-emerald-500/5 px-2 py-1">
+          <span className="font-medium">{t("import.summary.totalToImport")}</span>
+          <strong className="tabular-nums" data-testid="import-included-total">
+            {formatCurrency(totalToImport)}
+          </strong>
+        </div>
+      </div>
+
+      <div className="mt-3 grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+        <CreditCardProofRow
+          labelKey="import.proof.level1"
+          block={reconciliation.level1}
+          testId="import-proof-level1"
+          hintKey="import.proof.level1Hint"
+        />
+        <CreditCardProofRow
+          labelKey="import.proof.level2"
+          block={reconciliation.level2}
+          testId="import-proof-level2"
+          hintKey="import.proof.level2Hint"
+        />
+        <CreditCardProofRow
+          labelKey="import.proof.nextInvoices"
+          block={reconciliation.bonus.nextInvoices}
+          testId="import-proof-next-invoices"
+        />
+        <CreditCardProofRow
+          labelKey="import.proof.limitUsage"
+          block={reconciliation.bonus.limitUsage}
+          testId="import-proof-limit-usage"
+        />
+        <CreditCardProofRow
+          labelKey="import.proof.limitTotal"
+          block={reconciliation.bonus.limitTotal}
+          testId="import-proof-limit-total"
+        />
+      </div>
+    </div>
+  );
+}
+
 const AMBIGUOUS_SCOPE_EXPENSE_SLUGS = new Set([
   "deslocamento-uber",
   "combustivel",
@@ -356,6 +582,7 @@ export function ImportWizard({
   const [rows, setRows] = React.useState<SanitizedRow[]>([]);
   const [futureRows, setFutureRows] = React.useState<SanitizedRow[]>([]);
   const [metadata, setMetadata] = React.useState<DocumentMetadata | null>(null);
+  const [extractionInfo, setExtractionInfo] = React.useState<CreditCardExtractionInfo | null>(null);
   const [statementInfo, setStatementInfo] = React.useState<BankStatementParseInfo | null>(null);
   const [manualTable, setManualTable] = React.useState<StatementManualTableInfo | null>(null);
   const [adapterOverride, setAdapterOverride] = React.useState<string>("");
@@ -479,25 +706,28 @@ export function ImportWizard({
             parserLayer: parserLayerForPayload,
           })
         : undefined,
-      rows: rows.map((row) => {
-        const scope = row.type === "TRANSFER" ? "PERSONAL" : rowScope(row);
-        return {
-          date: row.date,
-          description: row.description,
-          amount: row.amount,
-          type: row.type ?? "EXPENSE",
-          installmentCurrent: row.installmentCurrent ?? null,
-          installmentTotal: row.installmentTotal ?? null,
-          categorySlug: row.categorySlug,
-          scope,
-          isReimbursable: row.type === "EXPENSE" && scope === "PROFESSIONAL",
-          paymentMethod: row.paymentMethod ?? undefined,
-          reconciliationKind: row.reconciliationKind ?? null,
-          source,
-          ...(row.manualAmountOverride ? { manualAmountOverride: true } : {}),
-          ...(row.manualTypeOverride ? { manualTypeOverride: true } : {}),
-        };
-      }),
+      rows: rows
+        .filter((row) => !row.excluded)
+        .map((row) => {
+          const scope = row.type === "TRANSFER" ? "PERSONAL" : rowScope(row);
+          return {
+            date: row.date,
+            description: row.description,
+            amount: row.amount,
+            type: row.type ?? "EXPENSE",
+            installmentCurrent: row.installmentCurrent ?? null,
+            installmentTotal: row.installmentTotal ?? null,
+            categorySlug: row.categorySlug,
+            scope,
+            isReimbursable: row.type === "EXPENSE" && scope === "PROFESSIONAL",
+            paymentMethod: row.paymentMethod ?? undefined,
+            reconciliationKind: row.reconciliationKind ?? null,
+            source,
+            ...(row.statementCharge ? { statementCharge: true } : {}),
+            ...(row.manualAmountOverride ? { manualAmountOverride: true } : {}),
+            ...(row.manualTypeOverride ? { manualTypeOverride: true } : {}),
+          };
+        }),
     };
     if (contentHash) payload.contentHash = contentHash;
     if (documentType === "BANK_STATEMENT" && statementInfo) {
@@ -559,18 +789,21 @@ export function ImportWizard({
         targetAccount: importBasePayload.targetAccount ?? null,
         accountMatchKey: importBasePayload.accountMatchKey ?? null,
         contracts: importBasePayload.contracts ?? null,
-        rows: rows.map((row) => ({
-          date: row.date,
-          description: row.description,
-          amount: row.amount,
-          type: row.type ?? "EXPENSE",
-          installmentCurrent: row.installmentCurrent ?? null,
-          installmentTotal: row.installmentTotal ?? null,
-          paymentMethod: row.paymentMethod ?? null,
-          reconciliationKind: row.reconciliationKind ?? null,
-          manualAmountOverride: row.manualAmountOverride === true,
-          manualTypeOverride: row.manualTypeOverride === true,
-        })),
+        rows: rows
+          .filter((row) => !row.excluded)
+          .map((row) => ({
+            date: row.date,
+            description: row.description,
+            amount: row.amount,
+            type: row.type ?? "EXPENSE",
+            installmentCurrent: row.installmentCurrent ?? null,
+            installmentTotal: row.installmentTotal ?? null,
+            paymentMethod: row.paymentMethod ?? null,
+            reconciliationKind: row.reconciliationKind ?? null,
+            statementCharge: row.statementCharge === true,
+            manualAmountOverride: row.manualAmountOverride === true,
+            manualTypeOverride: row.manualTypeOverride === true,
+          })),
       }),
     [documentType, source, contentHash, importBasePayload, rows],
   );
@@ -628,6 +861,7 @@ export function ImportWizard({
     setRows([]);
     setFutureRows([]);
     setMetadata(null);
+    setExtractionInfo(null);
     setStatementInfo(null);
     setManualTable(null);
     setAdapterOverride("");
@@ -695,6 +929,7 @@ export function ImportWizard({
     setRows([]);
     setFutureRows([]);
     setMetadata(null);
+    setExtractionInfo(null);
     setAccountSelection("");
     setAccountMatchKey(null);
     setAccountResolveState("idle");
@@ -730,6 +965,7 @@ export function ImportWizard({
       setSource(parsed.source);
       setWarnings(parsed.warnings);
       setMetadata(parsed.metadata);
+      setExtractionInfo(parsed.extraction ?? null);
       setStatementInfo(parsed.statementInfo ?? null);
       setManualTable(parsed.manualTable ?? null);
       setManualMappingDraft(
@@ -965,6 +1201,7 @@ export function ImportWizard({
             originalCategoryName: categoryName,
             categoryAutoAdjusted: false,
             reviewKind,
+            ...(raw.statementCharge ? { statementCharge: true } : {}),
             ...(needsReview ? { needsReview: true } : {}),
           });
         }
@@ -1088,6 +1325,12 @@ export function ImportWizard({
 
   const updateRow = (index: number, patch: Partial<SanitizedRow>) => {
     setRows((list) => list.map((row, i) => (i === index ? { ...row, ...patch } : row)));
+  };
+
+  const toggleRowIncluded = (index: number) => {
+    setRows((list) =>
+      list.map((row, i) => (i === index ? { ...row, excluded: !row.excluded } : row)),
+    );
   };
 
   const clearAmountError = (index: number) => {
@@ -1461,7 +1704,13 @@ export function ImportWizard({
     () =>
       documentType === "CREDIT_CARD"
         ? computeCreditCardReconciliation({
-            rows: rows.map((row) => ({ amount: row.amount, type: row.type })),
+            // A prova real usa TODAS as linhas extraídas (mesmo desmarcadas na
+            // pré-visualização) e nunca é adulterada por exclusões manuais.
+            rows: rows.map((row) => ({
+              amount: row.amount,
+              type: row.type,
+              statementCharge: row.statementCharge === true,
+            })),
             metadata: metadata ?? null,
             toleranceCents: RECONCILIATION_DEFAULT_TOLERANCE_CENTS,
           })
@@ -1476,6 +1725,14 @@ export function ImportWizard({
     isSuspiciousSkippedLineReason(line.reason),
   );
   const mismatchBeyondTolerance = reconciliation?.status === "MISMATCH";
+  const primaryDifferenceAbs =
+    reconciliation?.level2.status === "DIVERGENTE" &&
+    reconciliation.level2.differenceAbs !== null
+      ? reconciliation.level2.differenceAbs
+      : reconciliation?.level1.status === "DIVERGENTE" &&
+          reconciliation.level1.differenceAbs !== null
+        ? reconciliation.level1.differenceAbs
+        : (reconciliation?.differenceAbs ?? null);
   const skippedBlockingEnabled =
     documentType !== "PAYSLIP" &&
     documentType !== "FINANCING_VEHICLE" &&
@@ -1486,7 +1743,9 @@ export function ImportWizard({
   );
   const amountErrorsCount = Object.keys(amountErrors).length;
   const reconciliationSignature = reconciliation
-    ? `${reconciliation.status}:${reconciliation.differenceCents ?? "null"}:${suspiciousSkippedLines.length}`
+    ? `${reconciliation.status}:${reconciliation.level1.differenceCents ?? "null"}:${
+        reconciliation.level2.differenceCents ?? "null"
+      }:${suspiciousSkippedLines.length}`
     : `none:${suspiciousSkippedLines.length}`;
 
   React.useEffect(() => {
@@ -1588,12 +1847,13 @@ export function ImportWizard({
     // despesas PROFISSIONAL (criadas como PENDING) => vincular em view=work.
     const hasProfessionalCredit = rows.some(
       (row) =>
+        !row.excluded &&
         row.type === "INCOME" &&
         rowScope(row) === "PROFESSIONAL" &&
         normalizePaymentMethod(row.paymentMethod) !== "PAYROLL",
     );
     const hasProfessionalExpense = rows.some(
-      (row) => row.type === "EXPENSE" && rowScope(row) === "PROFESSIONAL",
+      (row) => !row.excluded && row.type === "EXPENSE" && rowScope(row) === "PROFESSIONAL",
     );
 
     try {
@@ -1605,6 +1865,7 @@ export function ImportWizard({
       setRows([]);
       setFutureRows([]);
       setMetadata(null);
+      setExtractionInfo(null);
       setStatementInfo(null);
       setAccountSelection("");
       setAccountMatchKey(null);
@@ -1640,13 +1901,15 @@ export function ImportWizard({
 
   const DocumentIcon = DOCUMENT_ICONS[documentType];
   const piiTotal = findings.reduce((acc, finding) => acc + finding.count, 0);
-  const reimbursableCount = rows.filter(
+  const includedRows = rows.filter((row) => !row.excluded);
+  const includedRowCount = includedRows.length;
+  const reimbursableCount = includedRows.filter(
     (row) => row.type === "EXPENSE" && rowScope(row) === "PROFESSIONAL",
   ).length;
-  const reconciledCount = rows.filter((row) => row.reconciliationKind).length;
-  // Total do lote: entradas e saídas entram; estornos abatem; transferências
-  // são neutras (não inflam o total como compra nova).
-  const total = rows.reduce((acc, row) => {
+  const reconciledCount = includedRows.filter((row) => row.reconciliationKind).length;
+  // Total a importar: somente linhas marcadas; entradas e saídas entram,
+  // estornos abatem e transferências são neutras.
+  const total = includedRows.reduce((acc, row) => {
     const amount = Number.isFinite(row.amount) ? row.amount : 0;
     if (row.type === "INCOME" || row.type === "EXPENSE") return acc + amount;
     if (row.type === "REFUND") return acc - amount;
@@ -1795,6 +2058,10 @@ export function ImportWizard({
       <Alert variant="info" title={t("import.howTitle")}>
         {t("import.howText")}
       </Alert>
+
+      <p className="text-xs text-muted-foreground" data-testid="import-ai-notice">
+        {t("import.smartParse.aiNotice")}
+      </p>
 
       <Card>
         <CardHeader className="pb-3">
@@ -2975,13 +3242,13 @@ export function ImportWizard({
                     </p>
                   ) : null}
                   {reconciliation.status === "MISMATCH" &&
-                  reconciliation.differenceAbs !== null ? (
+                  primaryDifferenceAbs !== null ? (
                     <p
                       className="mt-2 text-xs font-semibold tabular-nums text-red-700 dark:text-red-300"
                       data-testid="import-reconciliation-difference"
                     >
                       {t("import.reconciliation.difference", {
-                        value: formatCurrency(reconciliation.differenceAbs),
+                        value: formatCurrency(primaryDifferenceAbs),
                       })}
                     </p>
                   ) : null}
@@ -3000,6 +3267,14 @@ export function ImportWizard({
                     </p>
                   ) : null}
                 </div>
+              ) : null}
+              {reconciliation && metadata?.creditCard ? (
+                <CreditCardInformativeSummary
+                  metadata={metadata}
+                  reconciliation={reconciliation}
+                  extractionInfo={extractionInfo}
+                  totalToImport={total}
+                />
               ) : null}
               {manualAmountOverrideCount > 0 ? (
                 <div
@@ -3067,9 +3342,12 @@ export function ImportWizard({
               ) : null}
               <MoneyColorLegend className="mb-2" testId="import-money-legend" />
               <div className="scroll-thin max-h-[460px] overflow-auto rounded-xl border">
-                <table className="w-full min-w-[980px] text-left text-xs">
+                <table className="w-full min-w-[1020px] text-left text-xs">
                   <thead className="sticky top-0 bg-muted/90 backdrop-blur">
                     <tr className="text-[10px] uppercase tracking-wider text-muted-foreground">
+                      <th className="w-8 px-2 py-2.5 font-medium">
+                        <span className="sr-only">{t("import.row.includeColumn")}</span>
+                      </th>
                       <th className="px-3 py-2.5 font-medium">{t("common.date")}</th>
                       <th className="px-3 py-2.5 font-medium">{t("import.cleanDescription")}</th>
                       <th className="px-3 py-2.5 font-medium">{t("common.type")}</th>
@@ -3105,10 +3383,48 @@ export function ImportWizard({
                         ? categoryName(adjustedCategory)
                         : row.categoryName ?? row.autoAdjustedCategorySlug ?? t("import.notIdentified");
                       return (
-                      <tr key={`${row.date}-${index}`} className="border-t align-top" data-testid={`import-row-${index}`}>
+                      <tr
+                        key={`${row.date}-${index}`}
+                        className={cn("border-t align-top", row.excluded && "opacity-50")}
+                        data-testid={`import-row-${index}`}
+                        data-excluded={row.excluded ? "true" : undefined}
+                      >
+                        <td className="px-2 py-2.5 align-top">
+                          <input
+                            type="checkbox"
+                            className="mt-0.5 size-3.5 cursor-pointer accent-emerald-600"
+                            checked={!row.excluded}
+                            disabled={!row.excluded && includedRowCount <= 1}
+                            onChange={() => toggleRowIncluded(index)}
+                            aria-label={t("import.row.includeAria", {
+                              description: row.description,
+                            })}
+                            title={t("import.row.includeAria", {
+                              description: row.description,
+                            })}
+                            data-testid={`import-row-include-${index}`}
+                          />
+                        </td>
                         <td className="whitespace-nowrap px-3 py-2.5 text-muted-foreground">{row.date}</td>
                         <td className="max-w-[320px] px-3 py-2.5">
                           <p className="truncate font-medium">{row.description}</p>
+                          {row.statementCharge ? (
+                            <Badge
+                              variant="warning"
+                              className="mt-1 text-[9px]"
+                              data-testid={`import-row-charge-badge-${index}`}
+                            >
+                              {t("import.row.statementChargeBadge")}
+                            </Badge>
+                          ) : null}
+                          {row.excluded ? (
+                            <p
+                              className="mt-0.5 text-[10px] text-muted-foreground"
+                              data-testid={`import-row-excluded-${index}`}
+                            >
+                              {t("import.row.excludedHint")}
+                            </p>
+                          ) : null}
                           {row.installmentTotal ? (
                             <p className="text-[10px] text-muted-foreground">
                               {t("import.installmentShort", {
@@ -3383,7 +3699,7 @@ export function ImportWizard({
                     {visibleRows.length === 0 ? (
                       <tr>
                         <td
-                          colSpan={6}
+                          colSpan={7}
                           className="px-3 py-8 text-center text-xs text-muted-foreground"
                           data-testid="import-empty-filtered"
                         >
@@ -3528,9 +3844,9 @@ export function ImportWizard({
                     data-testid="import-integrity-confirm"
                   />
                   <span>
-                    {mismatchBeyondTolerance && reconciliation?.differenceAbs != null
+                    {mismatchBeyondTolerance && primaryDifferenceAbs != null
                       ? t("import.reconciliation.confirmDifference", {
-                          value: formatCurrency(reconciliation.differenceAbs),
+                          value: formatCurrency(primaryDifferenceAbs),
                         })
                       : t("import.reconciliation.confirmSkipped", {
                           count: suspiciousSkippedLines.length,

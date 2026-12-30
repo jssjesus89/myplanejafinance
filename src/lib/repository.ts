@@ -1,3 +1,4 @@
+import { logFailure } from "@/lib/logger";
 import { randomUUID } from "node:crypto";
 import { Prisma } from "@prisma/client";
 import { DEFAULT_CATEGORIES, MONTHLY_REFERENCE } from "@/lib/constants";
@@ -109,17 +110,20 @@ import {
 import { sanitizeLegacyImportMetadata } from "@/lib/import/metadata";
 import { sanitizeDescription } from "@/lib/sanitizer";
 import { env } from "@/lib/env";
+import { hashLoginEmail } from "@/lib/auth/login-lock-hash";
 import {
   GLOBAL_LOCK_MS,
   LOGIN_GLOBAL_BACKOFF_MS,
   LOGIN_GLOBAL_FAILURE_THRESHOLD,
   LOGIN_GLOBAL_FAILURE_WINDOW_MS,
+  LOGIN_FAILURE_LOCK_TTL_MS,
   LOGIN_HARD_CAP_MS,
   LOGIN_WINDOW_MS,
   clearExpiredLock,
   evaluateLockDeadline,
   isLockActive,
   isLoginWindowExpired,
+  isStaleLoginFailureLock,
   nextFailureState,
   nextPairFailureState,
 } from "@/lib/auth/login-lock";
@@ -161,6 +165,10 @@ import type { PayslipLoanItem, PayslipMetadata, PayslipRubricItem } from "@/lib/
 import { normalizeText, monthKey } from "@/lib/utils";
 import { normalizeLocale } from "@/lib/i18n/config";
 
+/**
+ * Modo demo é single-tenant/compartilhado (memória) e só é permitido em
+ * dev/test ou E2E local explícito; `env.demoMode` aplica a guarda de escopo.
+ */
 export const isDemoMode = () => env.demoMode;
 
 export type UserRecord = AppUser & {
@@ -583,8 +591,8 @@ export type ResolvedLoginPairFailure = LoginPairFailureState & {
   windowReset: boolean;
 };
 
-function normalizeLoginEmail(email: string) {
-  return email.trim().toLowerCase();
+function loginEmailHash(email: string) {
+  return hashLoginEmail(email);
 }
 
 function emptyResolvedPairFailure(): ResolvedLoginPairFailure {
@@ -700,11 +708,11 @@ export async function getLoginPairFailure(
   email: string,
   ipHash: string,
 ): Promise<LoginPairFailureState | null> {
-  const normalizedEmail = normalizeLoginEmail(email);
+  const normalizedEmail = loginEmailHash(email);
   if (isDemoMode()) {
     const state = await getDemoState();
     const row = state.loginFailureLocks.find(
-      (item) => item.email === normalizedEmail && item.ipHash === ipHash,
+      (item) => item.emailHash === normalizedEmail && item.ipHash === ipHash,
     );
     if (!row) return null;
     return {
@@ -714,7 +722,7 @@ export async function getLoginPairFailure(
     };
   }
   const row = await db().loginFailureLock.findUnique({
-    where: { email_ipHash: { email: normalizedEmail, ipHash } },
+    where: { emailHash_ipHash: { emailHash: normalizedEmail, ipHash } },
   });
   if (!row) return null;
   return {
@@ -735,11 +743,14 @@ export async function resolveLoginPairFailure(
   ipHash: string,
   now = Date.now(),
 ): Promise<ResolvedLoginPairFailure> {
-  const normalizedEmail = normalizeLoginEmail(email);
+  const normalizedEmail = loginEmailHash(email);
   if (isDemoMode()) {
     const state = await getDemoState();
+    state.loginFailureLocks = state.loginFailureLocks.filter(
+      (item) => !(item.emailHash === normalizedEmail && isStaleLoginFailureLock(item, now)),
+    );
     const existing = state.loginFailureLocks.find(
-      (item) => item.email === normalizedEmail && item.ipHash === ipHash,
+      (item) => item.emailHash === normalizedEmail && item.ipHash === ipHash,
     );
     if (!existing) return emptyResolvedPairFailure();
     const plan = planPairResolution(
@@ -765,8 +776,16 @@ export async function resolveLoginPairFailure(
     };
   }
   return db().$transaction(async (tx) => {
+    const nowDate = new Date(now);
+    await tx.loginFailureLock.deleteMany({
+      where: {
+        emailHash: normalizedEmail,
+        lastFailedAt: { lt: new Date(now - LOGIN_FAILURE_LOCK_TTL_MS) },
+        OR: [{ lockedUntil: null }, { lockedUntil: { lt: nowDate } }],
+      },
+    });
     const existing = await tx.loginFailureLock.findUnique({
-      where: { email_ipHash: { email: normalizedEmail, ipHash } },
+      where: { emailHash_ipHash: { emailHash: normalizedEmail, ipHash } },
     });
     if (!existing) return emptyResolvedPairFailure();
     const plan = planPairResolution(
@@ -806,11 +825,11 @@ export async function markLoginPairFailure(
   newlyLocked: boolean;
   hardCapApplied?: boolean;
 }> {
-  const normalizedEmail = normalizeLoginEmail(email);
+  const normalizedEmail = loginEmailHash(email);
   if (isDemoMode()) {
     const state = await getDemoState();
     const existing = state.loginFailureLocks.find(
-      (item) => item.email === normalizedEmail && item.ipHash === ipHash,
+      (item) => item.emailHash === normalizedEmail && item.ipHash === ipHash,
     );
     const transition = nextPairFailureState(
       {
@@ -844,7 +863,7 @@ export async function markLoginPairFailure(
     } else {
       state.loginFailureLocks.push({
         id: `lfl-${randomUUID()}`,
-        email: normalizedEmail,
+        emailHash: normalizedEmail,
         ipHash,
         failedAttempts: transition.attempts,
         lockedUntil: nextLockedIso,
@@ -862,7 +881,7 @@ export async function markLoginPairFailure(
   }
   return db().$transaction(async (tx) => {
     const existing = await tx.loginFailureLock.findUnique({
-      where: { email_ipHash: { email: normalizedEmail, ipHash } },
+      where: { emailHash_ipHash: { emailHash: normalizedEmail, ipHash } },
     });
     const transition = nextPairFailureState(
       {
@@ -889,9 +908,9 @@ export async function markLoginPairFailure(
       };
     }
     const saved = await tx.loginFailureLock.upsert({
-      where: { email_ipHash: { email: normalizedEmail, ipHash } },
+      where: { emailHash_ipHash: { emailHash: normalizedEmail, ipHash } },
       create: {
-        email: normalizedEmail,
+        emailHash: normalizedEmail,
         ipHash,
         failedAttempts: transition.attempts,
         lockedUntil: transition.lockedUntil,
@@ -913,29 +932,53 @@ export async function markLoginPairFailure(
 }
 
 export async function clearLoginPairFailures(email: string, ipHash: string): Promise<void> {
-  const normalizedEmail = normalizeLoginEmail(email);
+  const normalizedEmail = loginEmailHash(email);
   if (isDemoMode()) {
     const state = await getDemoState();
     state.loginFailureLocks = state.loginFailureLocks.filter(
-      (item) => !(item.email === normalizedEmail && item.ipHash === ipHash),
+      (item) => !(item.emailHash === normalizedEmail && item.ipHash === ipHash),
     );
     return;
   }
   await db().loginFailureLock.deleteMany({
-    where: { email: normalizedEmail, ipHash },
+    where: { emailHash: normalizedEmail, ipHash },
   });
 }
 
 export async function clearLoginFailuresForEmail(email: string): Promise<void> {
-  const normalizedEmail = normalizeLoginEmail(email);
+  const normalizedEmail = loginEmailHash(email);
   if (isDemoMode()) {
     const state = await getDemoState();
     state.loginFailureLocks = state.loginFailureLocks.filter(
-      (item) => item.email !== normalizedEmail,
+      (item) => item.emailHash !== normalizedEmail,
     );
     return;
   }
-  await db().loginFailureLock.deleteMany({ where: { email: normalizedEmail } });
+  await db().loginFailureLock.deleteMany({ where: { emailHash: normalizedEmail } });
+}
+
+/**
+ * Rotina de limpeza de registros expirados (TTL): remove lockouts sem bloqueio
+ * ativo cuja última falha está fora da janela global de 60 minutos.
+ */
+export async function cleanupExpiredLoginFailureLocks(now = Date.now()): Promise<number> {
+  const nowDate = new Date(now);
+  const cutoff = new Date(now - LOGIN_FAILURE_LOCK_TTL_MS);
+  if (isDemoMode()) {
+    const state = await getDemoState();
+    const before = state.loginFailureLocks.length;
+    state.loginFailureLocks = state.loginFailureLocks.filter(
+      (item) => !isStaleLoginFailureLock(item, now),
+    );
+    return before - state.loginFailureLocks.length;
+  }
+  const result = await db().loginFailureLock.deleteMany({
+    where: {
+      lastFailedAt: { lt: cutoff },
+      OR: [{ lockedUntil: null }, { lockedUntil: { lt: nowDate } }],
+    },
+  });
+  return result.count;
 }
 
 export async function getGlobalLoginFailureStats(
@@ -943,13 +986,13 @@ export async function getGlobalLoginFailureStats(
   now = Date.now(),
   windowMs = LOGIN_GLOBAL_FAILURE_WINDOW_MS,
 ): Promise<{ count: number; latestFailedAt: string | null }> {
-  const normalizedEmail = normalizeLoginEmail(email);
+  const normalizedEmail = loginEmailHash(email);
   const cutoff = new Date(now - windowMs);
   if (isDemoMode()) {
     const state = await getDemoState();
     const rows = state.loginFailureLocks.filter(
       (item) =>
-        item.email === normalizedEmail &&
+        item.emailHash === normalizedEmail &&
         item.failedAttempts > 0 &&
         new Date(item.lastFailedAt).getTime() >= cutoff.getTime(),
     );
@@ -961,7 +1004,7 @@ export async function getGlobalLoginFailureStats(
   }
   const aggregate = await db().loginFailureLock.aggregate({
     where: {
-      email: normalizedEmail,
+      emailHash: normalizedEmail,
       lastFailedAt: { gte: cutoff },
       failedAttempts: { gt: 0 },
     },
@@ -1031,7 +1074,7 @@ export async function updateUserPassword(userId: string, passwordHash: string) {
     user.failedLoginAttempts = 0;
     user.lockedUntil = null;
     state.loginFailureLocks = state.loginFailureLocks.filter(
-      (item) => item.email !== user.email.toLowerCase(),
+      (item) => item.emailHash !== loginEmailHash(user.email),
     );
     state.passwordHistory.push({
       id: `pwd-${randomUUID()}`,
@@ -1042,9 +1085,15 @@ export async function updateUserPassword(userId: string, passwordHash: string) {
     return;
   }
   await db().$transaction(async (tx: any) => {
-    await tx.loginFailureLock.deleteMany({
-      where: { email: { equals: (await tx.user.findUnique({ where: { id: userId }, select: { email: true } }))?.email?.toLowerCase() ?? "" } },
+    const currentUser = await tx.user.findUnique({
+      where: { id: userId },
+      select: { email: true },
     });
+    if (currentUser?.email) {
+      await tx.loginFailureLock.deleteMany({
+        where: { emailHash: loginEmailHash(currentUser.email) },
+      });
+    }
     await tx.user.update({
       where: { id: userId },
       data: {
@@ -1107,7 +1156,18 @@ export async function deleteUserAccount(userId: string): Promise<void> {
     );
     return;
   }
-  await db().user.delete({ where: { id: userId } });
+  await db().$transaction(async (tx: any) => {
+    const currentUser = await tx.user.findUnique({
+      where: { id: userId },
+      select: { email: true },
+    });
+    if (currentUser?.email) {
+      await tx.loginFailureLock.deleteMany({
+        where: { emailHash: loginEmailHash(currentUser.email) },
+      });
+    }
+    await tx.user.delete({ where: { id: userId } });
+  });
 }
 
 export async function replaceRecoveryCodes(userId: string, codeHashes: string[]) {
@@ -4160,6 +4220,15 @@ function mapCreditCardStatement(row: any): CreditCardStatement {
     creditLimitAvailable: row.creditLimitAvailable == null ? null : n(row.creditLimitAvailable),
     futureInstallmentsTotal:
       row.futureInstallmentsTotal == null ? null : n(row.futureInstallmentsTotal),
+    declaredPurchasesTotal:
+      row.declaredPurchasesTotal == null ? null : n(row.declaredPurchasesTotal),
+    nextInvoiceAmount: row.nextInvoiceAmount == null ? null : n(row.nextInvoiceAmount),
+    otherInvoicesAmount: row.otherInvoicesAmount == null ? null : n(row.otherInvoicesAmount),
+    previousInvoiceTotal:
+      row.previousInvoiceTotal == null ? null : n(row.previousInvoiceTotal),
+    lastPaymentAmount: row.lastPaymentAmount == null ? null : n(row.lastPaymentAmount),
+    lastPaymentDate: iso(row.lastPaymentDate),
+    financedBalance: row.financedBalance == null ? null : n(row.financedBalance),
   };
 }
 
@@ -4780,6 +4849,13 @@ type CardStatementPlan = {
   creditLimitUsed: number | null;
   creditLimitAvailable: number | null;
   futureInstallmentsTotal: number | null;
+  declaredPurchasesTotal: number | null;
+  nextInvoiceAmount: number | null;
+  otherInvoicesAmount: number | null;
+  previousInvoiceTotal: number | null;
+  lastPaymentAmount: number | null;
+  lastPaymentDate: string | null;
+  financedBalance: number | null;
 };
 
 type SyncPlan = {
@@ -4806,6 +4882,10 @@ function deriveOpeningFromClosing(closingDate: string): string {
   return deriveCycleOpeningDate(closingDate) ?? closingDate;
 }
 
+function optionalRound2(value: unknown): number | null {
+  return typeof value === "number" && Number.isFinite(value) ? round2(value) : null;
+}
+
 function buildCardStatementPlan(card: NonNullable<DocumentMetadata["creditCard"]>): CardStatementPlan | null {
   const closingDate = card.closingDate ?? card.dueDate ?? null;
   if (!closingDate) return null;
@@ -4821,12 +4901,22 @@ function buildCardStatementPlan(card: NonNullable<DocumentMetadata["creditCard"]
     dueDate,
     totalInvoiceAmount: invoice,
     totalPurchasesAmount: purchases,
-    chargesAmount: round2(card.chargesAmount ?? Math.max(0, invoice - purchases)),
-    creditLimitTotal: card.creditLimitTotal ?? card.creditLimit ?? null,
-    creditLimitUsed: card.creditLimitUsed ?? null,
-    creditLimitAvailable: card.creditLimitAvailable ?? null,
-    futureInstallmentsTotal:
-      card.futureInstallmentsTotal ?? card.futureCommitted ?? null,
+    // Encargos nunca são fabricados por resíduo (`invoice - purchases`):
+    // somente o valor real extraído da seção própria da fatura (0 se ausente).
+    chargesAmount: round2(card.chargesAmount ?? 0),
+    creditLimitTotal: optionalRound2(card.creditLimitTotal ?? card.creditLimit),
+    creditLimitUsed: optionalRound2(card.creditLimitUsed),
+    creditLimitAvailable: optionalRound2(card.creditLimitAvailable),
+    futureInstallmentsTotal: optionalRound2(
+      card.futureInstallmentsTotal ?? card.futureCommitted,
+    ),
+    declaredPurchasesTotal: optionalRound2(card.declaredPurchasesTotal),
+    nextInvoiceAmount: optionalRound2(card.nextInvoiceAmount),
+    otherInvoicesAmount: optionalRound2(card.otherInvoicesAmount),
+    previousInvoiceTotal: optionalRound2(card.previousInvoiceTotal),
+    lastPaymentAmount: optionalRound2(card.lastPaymentAmount),
+    lastPaymentDate: card.lastPaymentDate ? card.lastPaymentDate.slice(0, 10) : null,
+    financedBalance: optionalRound2(card.financedBalance),
   };
 }
 
@@ -5019,7 +5109,7 @@ async function rebuildSnapshotsAfterReconcile(userId: string) {
     const { rebuildMonthlySnapshots } = await import("@/lib/monthly-snapshots");
     await rebuildMonthlySnapshots(userId);
   } catch (error) {
-    console.warn("[reconcile] falha ao reconstruir snapshots mensais", error);
+    logFailure("warn", "reconcile.monthly_snapshots_failed", error);
   }
 }
 
@@ -5499,6 +5589,15 @@ async function applySyncPlanPrisma(client: any, userId: string, plan: SyncPlan):
       creditLimitUsed: plan.cardStatement.creditLimitUsed,
       creditLimitAvailable: plan.cardStatement.creditLimitAvailable,
       futureInstallmentsTotal: plan.cardStatement.futureInstallmentsTotal,
+      declaredPurchasesTotal: plan.cardStatement.declaredPurchasesTotal,
+      nextInvoiceAmount: plan.cardStatement.nextInvoiceAmount,
+      otherInvoicesAmount: plan.cardStatement.otherInvoicesAmount,
+      previousInvoiceTotal: plan.cardStatement.previousInvoiceTotal,
+      lastPaymentAmount: plan.cardStatement.lastPaymentAmount,
+      lastPaymentDate: plan.cardStatement.lastPaymentDate
+        ? civilDateToNoonUtc(plan.cardStatement.lastPaymentDate)
+        : null,
+      financedBalance: plan.cardStatement.financedBalance,
     };
     const statement = await client.creditCardStatement.upsert({
       where: {
@@ -5725,6 +5824,15 @@ export async function syncEntitiesFromImport(
         creditLimitUsed: plan.cardStatement.creditLimitUsed,
         creditLimitAvailable: plan.cardStatement.creditLimitAvailable,
         futureInstallmentsTotal: plan.cardStatement.futureInstallmentsTotal,
+        declaredPurchasesTotal: plan.cardStatement.declaredPurchasesTotal,
+        nextInvoiceAmount: plan.cardStatement.nextInvoiceAmount,
+        otherInvoicesAmount: plan.cardStatement.otherInvoicesAmount,
+        previousInvoiceTotal: plan.cardStatement.previousInvoiceTotal,
+        lastPaymentAmount: plan.cardStatement.lastPaymentAmount,
+        lastPaymentDate: plan.cardStatement.lastPaymentDate
+          ? `${plan.cardStatement.lastPaymentDate}T12:00:00.000Z`
+          : null,
+        financedBalance: plan.cardStatement.financedBalance,
       };
       if (existingStatement) Object.assign(existingStatement, statement);
       else state.creditCardStatements.push(statement);
@@ -5854,6 +5962,13 @@ type CardStatementSnapshot = {
   creditLimitUsed: number | null;
   creditLimitAvailable: number | null;
   futureInstallmentsTotal: number | null;
+  declaredPurchasesTotal: number | null;
+  nextInvoiceAmount: number | null;
+  otherInvoicesAmount: number | null;
+  previousInvoiceTotal: number | null;
+  lastPaymentAmount: number | null;
+  lastPaymentDate: string | null;
+  financedBalance: number | null;
 };
 
 function toCardStatementSnapshot(raw: any): CardStatementSnapshot {
@@ -5870,6 +5985,15 @@ function toCardStatementSnapshot(raw: any): CardStatementSnapshot {
     creditLimitAvailable: raw.creditLimitAvailable == null ? null : n(raw.creditLimitAvailable),
     futureInstallmentsTotal:
       raw.futureInstallmentsTotal == null ? null : n(raw.futureInstallmentsTotal),
+    declaredPurchasesTotal:
+      raw.declaredPurchasesTotal == null ? null : n(raw.declaredPurchasesTotal),
+    nextInvoiceAmount: raw.nextInvoiceAmount == null ? null : n(raw.nextInvoiceAmount),
+    otherInvoicesAmount: raw.otherInvoicesAmount == null ? null : n(raw.otherInvoicesAmount),
+    previousInvoiceTotal:
+      raw.previousInvoiceTotal == null ? null : n(raw.previousInvoiceTotal),
+    lastPaymentAmount: raw.lastPaymentAmount == null ? null : n(raw.lastPaymentAmount),
+    lastPaymentDate: iso(raw.lastPaymentDate),
+    financedBalance: raw.financedBalance == null ? null : n(raw.financedBalance),
   };
 }
 
@@ -6919,9 +7043,71 @@ export async function buildImportDiffPreview(
       );
       pushMeta(
         makeMetadataDiffEntry(
-          "futureCommitted",
+          "futureInstallmentsTotal",
           existingCardStatement.futureInstallmentsTotal ?? null,
-          typeof card.futureCommitted === "number" ? card.futureCommitted : null,
+          typeof card.futureInstallmentsTotal === "number"
+            ? card.futureInstallmentsTotal
+            : null,
+          "money",
+        ),
+      );
+      pushMeta(
+        makeMetadataDiffEntry(
+          "declaredPurchasesTotal",
+          existingCardStatement.declaredPurchasesTotal ?? null,
+          typeof card.declaredPurchasesTotal === "number"
+            ? card.declaredPurchasesTotal
+            : null,
+          "money",
+        ),
+      );
+      pushMeta(
+        makeMetadataDiffEntry(
+          "nextInvoiceAmount",
+          existingCardStatement.nextInvoiceAmount ?? null,
+          typeof card.nextInvoiceAmount === "number" ? card.nextInvoiceAmount : null,
+          "money",
+        ),
+      );
+      pushMeta(
+        makeMetadataDiffEntry(
+          "otherInvoicesAmount",
+          existingCardStatement.otherInvoicesAmount ?? null,
+          typeof card.otherInvoicesAmount === "number" ? card.otherInvoicesAmount : null,
+          "money",
+        ),
+      );
+      pushMeta(
+        makeMetadataDiffEntry(
+          "previousInvoiceTotal",
+          existingCardStatement.previousInvoiceTotal ?? null,
+          typeof card.previousInvoiceTotal === "number" ? card.previousInvoiceTotal : null,
+          "money",
+        ),
+      );
+      pushMeta(
+        makeMetadataDiffEntry(
+          "lastPaymentAmount",
+          existingCardStatement.lastPaymentAmount ?? null,
+          typeof card.lastPaymentAmount === "number" ? card.lastPaymentAmount : null,
+          "money",
+        ),
+      );
+      pushMeta(
+        makeMetadataDiffEntry(
+          "lastPaymentDate",
+          existingCardStatement.lastPaymentDate
+            ? existingCardStatement.lastPaymentDate.slice(0, 10)
+            : null,
+          typeof card.lastPaymentDate === "string" ? card.lastPaymentDate : null,
+          "text",
+        ),
+      );
+      pushMeta(
+        makeMetadataDiffEntry(
+          "financedBalance",
+          existingCardStatement.financedBalance ?? null,
+          typeof card.financedBalance === "number" ? card.financedBalance : null,
           "money",
         ),
       );
@@ -8768,12 +8954,12 @@ export async function resolveDuplicateAction(
     try {
       reconciledCrossAccountPairs = await reconcileCrossAccountTransfers(userId);
     } catch (error) {
-      console.warn("[duplicates] reconcileCrossAccountTransfers", error);
+      logFailure("warn", "duplicates.cross_account_reconcile_failed", error);
     }
     try {
       reconciledPayslipTransactions = await reconcilePayslipBankTransactions(userId);
     } catch (error) {
-      console.warn("[duplicates] reconcilePayslipBankTransactions", error);
+      logFailure("warn", "duplicates.payslip_reconcile_failed", error);
     }
     await rebuildSnapshotsAfterReconcile(userId);
     return {
@@ -8980,12 +9166,12 @@ export async function resolveDuplicateAction(
   try {
     reconciledCrossAccountPairs = await reconcileCrossAccountTransfers(userId);
   } catch (error) {
-    console.warn("[duplicates] reconcileCrossAccountTransfers", error);
+    logFailure("warn", "duplicates.cross_account_reconcile_failed", error);
   }
   try {
     reconciledPayslipTransactions = await reconcilePayslipBankTransactions(userId);
   } catch (error) {
-    console.warn("[duplicates] reconcilePayslipBankTransactions", error);
+    logFailure("warn", "duplicates.payslip_reconcile_failed", error);
   }
   await rebuildSnapshotsAfterReconcile(userId);
 

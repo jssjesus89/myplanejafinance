@@ -65,12 +65,14 @@ export function SecurityPanel({
   user,
   passwordAgeDays,
   passwordExpiresInDays,
+  sessionMaxAgeHours,
   isDemo,
   recoveryCodesRemaining,
 }: {
   user: SettingsUser;
   passwordAgeDays: number;
   passwordExpiresInDays: number;
+  sessionMaxAgeHours: number;
   isDemo: boolean;
   recoveryCodesRemaining: number;
 }) {
@@ -89,6 +91,7 @@ export function SecurityPanel({
   const [twoFactorEnabled, setTwoFactorEnabled] = React.useState(user.twoFactorEnabled);
   const [setup, setSetup] = React.useState<TwoFactorStart | null>(null);
   const [totpCode, setTotpCode] = React.useState("");
+  const [twoFactorPassword, setTwoFactorPassword] = React.useState("");
   const [disablePassword, setDisablePassword] = React.useState("");
   const [twoFactorBusy, setTwoFactorBusy] = React.useState<"start" | "enable" | "disable" | null>(null);
   const [twoFactorError, setTwoFactorError] = React.useState<string | null>(null);
@@ -102,6 +105,7 @@ export function SecurityPanel({
   const [recoveryNotice, setRecoveryNotice] = React.useState<string | null>(null);
 
   const [exporting, setExporting] = React.useState(false);
+  const [exportPassword, setExportPassword] = React.useState("");
   const [privacyError, setPrivacyError] = React.useState<string | null>(null);
   const [privacyNotice, setPrivacyNotice] = React.useState<string | null>(null);
   const [deletePassword, setDeletePassword] = React.useState("");
@@ -158,12 +162,16 @@ export function SecurityPanel({
     }
   };
 
-  const startTwoFactor = async () => {
+  const startTwoFactor = async (event: React.FormEvent) => {
+    event.preventDefault();
     setTwoFactorBusy("start");
     setTwoFactorError(null);
     setTwoFactorNotice(null);
     try {
-      const data = await postJson<TwoFactorStart>("/api/auth/2fa", { action: "start" });
+      const data = await postJson<TwoFactorStart>("/api/auth/2fa", {
+        action: "start",
+        password: twoFactorPassword,
+      });
       setSetup(data);
       setTotpCode("");
     } catch (err) {
@@ -181,10 +189,12 @@ export function SecurityPanel({
       const data = await postJson<TwoFactorEnabled>("/api/auth/2fa", {
         action: "enable",
         code: totpCode.replace(/\s/g, ""),
+        password: twoFactorPassword,
       });
       setTwoFactorEnabled(true);
       setSetup(null);
       setTotpCode("");
+      setTwoFactorPassword("");
       setRecoveryRemaining(data.recoveryCodesRemaining ?? recoveryRemaining);
       setTwoFactorNotice(t("settings.twoFactorEnabledNotice"));
       router.refresh();
@@ -282,15 +292,25 @@ export function SecurityPanel({
     }
   };
 
-  const exportData = async () => {
+  const exportData = async (event: React.FormEvent) => {
+    event.preventDefault();
     setExporting(true);
     setPrivacyError(null);
     setPrivacyNotice(null);
     try {
-      const response = await fetch("/api/account", { method: "GET", credentials: "same-origin" });
+      const response = await fetch("/api/account/export", {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ password: exportPassword }),
+      });
       if (!response.ok) {
-        const payload = (await response.json().catch(() => ({}))) as { error?: string };
-        throw new ApiError(payload.error ?? t("settings.exportFallback"), response.status);
+        const payload = (await response.json().catch(() => ({}))) as { error?: string; code?: string };
+        throw new ApiError(
+          payload.error ?? t("settings.exportFallback"),
+          response.status,
+          payload.code,
+        );
       }
       const blob = await response.blob();
       const url = URL.createObjectURL(blob);
@@ -299,6 +319,7 @@ export function SecurityPanel({
       anchor.download = `consultor-financeiro-dados-${new Date().toISOString().slice(0, 10)}.json`;
       anchor.click();
       URL.revokeObjectURL(url);
+      setExportPassword("");
       setPrivacyNotice(t("settings.exportSuccess"));
     } catch (err) {
       setPrivacyError(err instanceof ApiError ? apiErrorMessage(err.code, locale, err.message) : t("settings.exportError"));
@@ -472,7 +493,9 @@ export function SecurityPanel({
             <CardDescription className="flex items-center gap-1.5">
               <LockKeyhole className="size-3.5" /> {t("settings.session")}
             </CardDescription>
-            <CardTitle className="text-base">{t("settings.sessionDays")}</CardTitle>
+            <CardTitle className="text-base">
+              {t("settings.sessionHours", { hours: sessionMaxAgeHours })}
+            </CardTitle>
           </CardHeader>
           <CardContent>
             <p className="text-[11px] text-muted-foreground">
@@ -624,17 +647,38 @@ export function SecurityPanel({
                     )}
                     {t("settings.confirmEnable")}
                   </Button>
-                  <Button type="button" variant="ghost" onClick={() => setSetup(null)}>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    onClick={() => {
+                      setSetup(null);
+                      setTwoFactorPassword("");
+                    }}
+                  >
                     {t("common.cancel")}
                   </Button>
                 </div>
               </form>
             ) : (
-              <div className="space-y-4">
+              <form onSubmit={startTwoFactor} className="space-y-4">
                 <Alert variant="warning" title={t("settings.recommendedTitle")}>
                   {t("settings.recommendedText")}
                 </Alert>
-                <Button onClick={startTwoFactor} disabled={twoFactorBusy === "start"}>
+                <div className="space-y-2">
+                  <Label htmlFor="twofactor-password">{t("settings.currentPassword")}</Label>
+                  <Input
+                    id="twofactor-password"
+                    type="password"
+                    autoComplete="current-password"
+                    value={twoFactorPassword}
+                    onChange={(event) => setTwoFactorPassword(event.target.value)}
+                    required
+                  />
+                  <p className="text-[11px] text-muted-foreground">
+                    {t("settings.twoFactorPasswordHint")}
+                  </p>
+                </div>
+                <Button type="submit" disabled={twoFactorBusy === "start"}>
                   {twoFactorBusy === "start" ? (
                     <Loader2 className="size-4 animate-spin" />
                   ) : (
@@ -642,7 +686,7 @@ export function SecurityPanel({
                   )}
                   {t("settings.configure2fa")}
                 </Button>
-              </div>
+              </form>
             )}
           </CardContent>
         </Card>
@@ -747,23 +791,36 @@ export function SecurityPanel({
           {privacyNotice ? <Alert variant="success">{privacyNotice}</Alert> : null}
 
           <div className="grid gap-3 sm:grid-cols-2">
-            <div className="rounded-xl border bg-muted/20 p-4">
+            <form onSubmit={exportData} className="rounded-xl border bg-muted/20 p-4">
               <p className="text-xs font-semibold">{t("settings.exportTitle")}</p>
               <p className="mt-1 text-[11px] leading-relaxed text-muted-foreground">
                 {t("settings.exportDesc")}
               </p>
+              <div className="mt-3 space-y-2">
+                <Label htmlFor="export-password">{t("settings.currentPassword")}</Label>
+                <Input
+                  id="export-password"
+                  type="password"
+                  autoComplete="current-password"
+                  value={exportPassword}
+                  onChange={(event) => setExportPassword(event.target.value)}
+                  required
+                />
+                <p className="text-[10px] text-muted-foreground">
+                  {t("settings.exportPasswordHint")}
+                </p>
+              </div>
               <Button
-                type="button"
+                type="submit"
                 variant="outline"
                 size="sm"
                 className="mt-3"
-                onClick={exportData}
-                disabled={exporting}
+                disabled={exporting || !exportPassword}
               >
                 {exporting ? <Loader2 className="size-3.5 animate-spin" /> : <Download className="size-3.5" />}
                 {t("settings.exportButton")}
               </Button>
-            </div>
+            </form>
 
             <div className="rounded-xl border bg-muted/20 p-4">
               <p className="text-xs font-semibold">{t("settings.sessionsTitle")}</p>

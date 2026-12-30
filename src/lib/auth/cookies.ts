@@ -1,10 +1,10 @@
-import { SESSION_MAX_AGE_SECONDS } from "@/lib/constants";
+import { getSessionMaxAgeSeconds } from "@/lib/auth/session-policy";
 import { isVercelProduction, type EnvLike } from "@/lib/env";
 
 /**
  * Cookies de sessão:
  * - Produção HTTPS: `__Host-cf_session` (HttpOnly, Secure, SameSite=Strict,
- *   Path=/, sem Domain, maxAge 15 dias).
+ *   Path=/, sem Domain, maxAge padrão 24h configurável por SESSION_MAX_AGE_HOURS).
  * - Desenvolvimento/E2E local em HTTP: fallback `cf_session` sem Secure.
  * - Em produção o cookie legado `cf_session` nunca é aceito como credencial.
  */
@@ -27,7 +27,7 @@ export function getSessionCookieName(source: EnvLike = process.env): string {
 
 export function getSessionCookieOptions(
   source: EnvLike = process.env,
-  maxAge = SESSION_MAX_AGE_SECONDS,
+  maxAge = getSessionMaxAgeSeconds(source),
 ) {
   return {
     httpOnly: true,

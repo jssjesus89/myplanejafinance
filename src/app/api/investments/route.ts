@@ -1,3 +1,4 @@
+import { logFailure } from "@/lib/logger";
 import {
   apiError,
   clientIpHash,
@@ -89,7 +90,7 @@ export async function GET() {
       },
     });
   } catch (error) {
-    console.error("[investments]", error);
+    logFailure("error", "investments.list_failed", error);
     return apiError("Não foi possível calcular as sugestões agora.", 500, "INTERNAL_ERROR");
   }
 }
@@ -119,7 +120,7 @@ export async function POST(request: Request) {
     revalidateFinancialPaths();
     return json({ ok: true, investment });
   } catch (error) {
-    console.error("[investments.create]", error);
+    logFailure("error", "investments.create_failed", error);
     return apiError("Não foi possível salvar a posição agora.", 500, "INTERNAL_ERROR");
   }
 }
